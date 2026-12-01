@@ -1,4 +1,4 @@
-import RolePermission from './RolePermission.js';
+import prisma from '../db/db.js';
 
 export const allClinicPermissions = [
   'dashboard:view',
@@ -222,65 +222,59 @@ const legacyPermissionKeys = new Set([
 export const seedRolesAndPermissions = async () => {
   for (const roleData of defaultRolesAndPermissions) {
     const { responsibilities, reports, ...roleDefaults } = roleData;
-    const existingRole = await RolePermission.findOne({ roleName: roleData.roleName })
-      .select('permissions')
-      .lean();
+    const existingRole = await prisma.rolePermission.findUnique({
+      where: { roleName: roleData.roleName },
+      select: { permissions: true },
+    });
     if (existingRole?.permissions?.some((permission) => legacyPermissionKeys.has(permission))) {
-      await RolePermission.updateOne(
-        { roleName: roleData.roleName },
-        { $set: { permissions: roleData.permissions } },
-      );
+      await prisma.rolePermission.update({
+        where: { roleName: roleData.roleName },
+        data: { permissions: roleData.permissions },
+      });
     }
-    await RolePermission.findOneAndUpdate(
-      { roleName: roleData.roleName },
-      {
-        $setOnInsert: roleDefaults,
-        $set: { responsibilities, reports },
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
-    );
+    await prisma.rolePermission.upsert({
+      where: { roleName: roleData.roleName },
+      create: { ...roleDefaults, responsibilities, reports },
+      update: { responsibilities, reports },
+    });
   }
-  await RolePermission.updateOne(
-    { roleName: 'Card Chief' },
-    {
-      $addToSet: {
-        permissions: {
-          $each: [
-            'dashboard:view',
-            'patients:view', 'patients:create', 'patients:edit',
-            'reports:own:view', 'reports:own:export',
-          ],
-        },
-      },
-    },
-  );
+  const appendPermissions = async (roleName, permissions) => {
+    const role = await prisma.rolePermission.findUnique({
+      where: { roleName },
+      select: { permissions: true },
+    });
+    if (!role) {
+      throw new Error(`Cannot append default permissions: role "${roleName}" was not seeded.`);
+    }
+
+    const additions = permissions.filter((permission) => !role.permissions.includes(permission));
+    if (additions.length > 0) {
+      await prisma.rolePermission.update({
+        where: { roleName },
+        data: { permissions: [...role.permissions, ...additions] },
+      });
+    }
+  };
+
+  await appendPermissions('Card Chief', [
+    'dashboard:view',
+    'patients:view', 'patients:create', 'patients:edit',
+    'reports:own:view', 'reports:own:export',
+  ]);
   const examinationRoomRole = defaultRolesAndPermissions.find(
     (role) => role.roleName === 'Examination Room',
   );
-  await RolePermission.updateOne(
-    { roleName: 'Examination Room' },
-    {
-      $addToSet: {
-        permissions: { $each: examinationRoomRole.permissions },
-      },
-    },
-  );
-  await RolePermission.updateOne(
-    { roleName: 'Doctor' },
-    {
-      $addToSet: {
-        permissions: {
-          $each: [
-            'dashboard:view',
-            'patients:view',
-            'visits_queue:view',
-            'visits_queue:send',
-            'clinical_records:view',
-            'clinical_records:create',
-          ],
-        },
-      },
-    },
-  );
+  if (!examinationRoomRole) {
+    throw new Error('Cannot append default permissions: Examination Room defaults are missing.');
+  }
+  await appendPermissions('Examination Room', examinationRoomRole.permissions);
+  await appendPermissions('Doctor', [
+    'dashboard:view',
+    'patients:view',
+    'visits_queue:view',
+    'visits_queue:send',
+    'clinical_records:view',
+    'clinical_records:create',
+  ]);
   console.log('Roles and permissions are ready.');
 };

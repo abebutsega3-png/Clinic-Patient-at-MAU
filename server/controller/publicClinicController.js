@@ -1,9 +1,16 @@
-import { Staff } from '../module/StaffAndRoster.js';
-import ClinicOperationalSettings from '../module/ClinicOperationalSettings.js';
-import User from '../module/User.js';
+import prisma from '../db/db.js';
 
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-const staffRoles = ['Doctor', 'Nurse', 'Lab', 'Lab Technician', 'Pharmacy', 'Pharmacist', 'Registration', 'Receptionist'];
+const staffRoles = new Set([
+  'Doctor',
+  'Nurse',
+  'Lab',
+  'Lab Technician',
+  'Pharmacy',
+  'Pharmacist',
+  'Registration',
+  'Receptionist',
+]);
 const supportedDepartments = ['OPD', 'Triage', 'Laboratory', 'Pharmacy', 'Registration'];
 
 const defaultWorkingHours = {
@@ -11,45 +18,60 @@ const defaultWorkingHours = {
     day,
     open: '08:00',
     close: index < 5 ? '17:00' : '12:00',
-    closed: index === 6
+    closed: index === 6,
   })),
   allDayService: false,
-  allDayDepartments: ['Emergency', 'Triage']
+  allDayDepartments: ['Emergency', 'Triage'],
+};
+
+const userMatchesStaffRole = (user) => {
+  if (!user || typeof user !== 'object') return false;
+  if (staffRoles.has(user.role) || staffRoles.has(user.activeRole) || staffRoles.has(user.position)) {
+    return true;
+  }
+  return Array.isArray(user.roles) && user.roles.some((r) => staffRoles.has(r));
 };
 
 export const getPublicClinicOverview = async (req, res) => {
   try {
-    let staffCount = await Staff.countDocuments({ status: { $ne: 'Inactive' } });
+    let staffCount = await prisma.staff.count({
+      where: { NOT: { status: 'Inactive' } },
+    });
+
     if (staffCount === 0) {
-      staffCount = await User.countDocuments({
-        status: { $ne: 'Inactive' },
-        $or: [
-          { role: { $in: staffRoles } },
-          { activeRole: { $in: staffRoles } },
-          { roles: { $in: staffRoles } },
-          { position: { $in: staffRoles } }
-        ]
+      const activeUsers = await prisma.user.findMany({
+        where: { NOT: { status: 'Inactive' } },
+        select: { role: true, activeRole: true, roles: true, position: true },
       });
+      staffCount = activeUsers.filter(userMatchesStaffRole).length;
     }
 
-    const settings = await ClinicOperationalSettings.findOne({ key: 'clinic' })
-      .select('workingHours clinicProfile.phone')
-      .lean();
+    const settings = await prisma.clinicOperationalSettings.findFirst({
+      where: { key: 'clinic' },
+      select: { workingHours: true, clinicProfile: true },
+    });
+
+    const clinicProfile =
+      settings?.clinicProfile && typeof settings.clinicProfile === 'object'
+        ? settings.clinicProfile
+        : {};
 
     return res.status(200).json({
       success: true,
       data: {
         statistics: {
           staff: staffCount,
-          departments: supportedDepartments.length
+          departments: supportedDepartments.length,
         },
         workingHours: settings?.workingHours || defaultWorkingHours,
         workingHoursConfigured: Boolean(settings?.workingHours),
-        emergencyPhone: settings?.clinicProfile?.phone || '+251583209653'
-      }
+        emergencyPhone: clinicProfile.phone || '+251583209653',
+      },
     });
   } catch (error) {
     console.error('Failed to load public clinic overview:', error);
-    return res.status(500).json({ success: false, message: 'Unable to load clinic information.' });
+    return res
+      .status(500)
+      .json({ success: false, message: 'Unable to load clinic information.' });
   }
 };

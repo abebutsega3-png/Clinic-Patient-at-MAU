@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
+import SystemAdminReportInbox from './SystemAdminReportInbox.jsx';
 
 const emptyAnalytics = {
   summary: {
@@ -679,6 +680,8 @@ const ReportsAndAnalytics = () => {
           </div>
         </details>
       </header>
+
+      <SystemAdminReportInbox />
 
       {error && <div role="alert" className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}<button type="button" onClick={() => void fetchData()} className="font-semibold underline">Retry</button></div>}
       {exportError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{exportError}</p>}

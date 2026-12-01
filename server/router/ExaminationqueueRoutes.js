@@ -1,10 +1,11 @@
-const express = require('express');
-const router = express.Router();
-const {
+import express from 'express';
+import {
   getQueueDashboard,
   addPatientToQueue,
-  updatePatientStatus
-} = require('../controllers/examinationqueueController');
+  updatePatientStatus,
+} from '../controller/ExaminationqueueController.js';
+
+const router = express.Router();
 
 // GET all queue items and stats
 router.get('/', getQueueDashboard);
@@ -15,4 +16,4 @@ router.post('/add', addPatientToQueue);
 // PATCH status (Call / Complete)
 router.patch('/:id/status', updatePatientStatus);
 
-module.exports = router;
+export default router;

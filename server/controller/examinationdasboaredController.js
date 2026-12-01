@@ -1,64 +1,113 @@
-import mongoose from 'mongoose';
-import { Queue } from '../module/AdminDashboardModels.js';
-import ClinicInventory from '../module/ClinicInventory.js';
-import ClinicVisit from '../module/ClinicVisit.js';
-import Department from '../module/Department.js';
-import Patient from '../module/Patient.js';
-import QueueCounter from '../module/QueueCounter.js';
-import ReferralLog from '../module/referralLogBook.js';
+import crypto from 'node:crypto';
+import prisma from '../db/db.js';
 import { writeAuditEvent } from '../utils/auditLogger.js';
 
 const clinicTimeZone = 'Africa/Addis_Ababa';
 const activeQueueStatuses = ['sent_to_examination', 'in_progress'];
+const activeQueueStatusSet = new Set(activeQueueStatuses);
 const priorityOrder = { Emergency: 0, Urgent: 1, Normal: 2 };
-const trimString = (value, limit = 500) => (typeof value === 'string' ? value.trim().slice(0, limit) : '');
-const choice = (value, values) => values.includes(value) ? value : '';
+
+const isValidRecordId = (value) =>
+  typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 128;
+
+const attachIdAliases = (record) => {
+  if (!record || typeof record !== 'object') return record;
+  const rawId = record.id ?? record._id;
+  return rawId !== undefined ? { ...record, id: String(rawId), _id: String(rawId) } : record;
+};
+
+const trimString = (value, limit = 500) =>
+  typeof value === 'string' ? value.trim().slice(0, limit) : '';
+
+const choice = (value, values) => (values.includes(value) ? value : '');
+
+const incrementQueueCounter = async (key, client = prisma) => {
+  const counter = await client.queueCounter.upsert({
+    where: { id: key },
+    create: { id: key, sequence: 1 },
+    update: { sequence: { increment: 1 } },
+  });
+  return counter.sequence;
+};
+
 const validateOpdFields = (opd = {}) => {
   if (opd === null || opd === undefined) return '';
   if (typeof opd !== 'object' || Array.isArray(opd)) {
     return 'OPD register fields must be provided as an object.';
   }
   const choices = [
-    ['rtaType', ['None', '1. Pedestrian', '2. Motorcyclist', '3. Vehicle occupant'], 'Select a valid road traffic accident type.'],
-    ['hivTargetCode', ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'], 'Select a valid HIV target population category.'],
+    [
+      'rtaType',
+      ['None', '1. Pedestrian', '2. Motorcyclist', '3. Vehicle occupant'],
+      'Select a valid road traffic accident type.',
+    ],
+    [
+      'hivTargetCode',
+      ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'],
+      'Select a valid HIV target population category.',
+    ],
     ['hivTestResult', ['N/A', 'P', 'N'], 'Select a valid HIV test result.'],
     ['tbScreeningResult', ['N/A', 'P', 'N'], 'Select a valid TB screening result.'],
     ['tbDiagnosticCode', ['1', '2', '3', '4', '5', '6'], 'Select a valid TB diagnostic code.'],
     ['tbResultCode', ['TB', 'No TB', 'ND'], 'Select a valid TB result code.'],
-    ['referredCode', ['1', '2', '3', '4', '5', '6', '7', '8', '9'], 'Select a valid referral code.'],
+    [
+      'referredCode',
+      ['1', '2', '3', '4', '5', '6', '7', '8', '9'],
+      'Select a valid referral code.',
+    ],
   ];
   for (const [field, values, message] of choices) {
-    if (opd[field] !== undefined && opd[field] !== '' && !values.includes(opd[field])) return message;
+    if (opd[field] !== undefined && opd[field] !== '' && !values.includes(opd[field])) {
+      return message;
+    }
   }
-  for (const field of ['roadTrafficAccident', 'hivTestOffered', 'hivTestPerformed', 'screenedForTb', 'tbScreened', 'died']) {
+  for (const field of [
+    'roadTrafficAccident',
+    'hivTestOffered',
+    'hivTestPerformed',
+    'screenedForTb',
+    'tbScreened',
+    'died',
+  ]) {
     if (opd[field] !== undefined && typeof opd[field] !== 'boolean') {
       return `The ${field} value must be true or false.`;
     }
   }
   return '';
 };
-const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const cleanList = (value, fields, limit, maxEntries = 30) => (Array.isArray(value) ? value.slice(0, maxEntries).map((entry) => {
-  if (typeof entry === 'string') return { [fields[0]]: trimString(entry, limit) };
-  if (!entry || typeof entry !== 'object') return null;
-  return Object.fromEntries(fields.map((field) => [field, trimString(entry[field], limit)]));
-}).filter((entry) => entry && Object.values(entry).some(Boolean)) : []);
+
+const cleanList = (value, fields, limit, maxEntries = 30) =>
+  Array.isArray(value)
+    ? value
+        .slice(0, maxEntries)
+        .map((entry) => {
+          if (typeof entry === 'string') return { [fields[0]]: trimString(entry, limit) };
+          if (!entry || typeof entry !== 'object') return null;
+          return Object.fromEntries(
+            fields.map((field) => [field, trimString(entry[field], limit)])
+          );
+        })
+        .filter((entry) => entry && Object.values(entry).some(Boolean))
+    : [];
 
 const getExaminationData = (body = {}, user = {}) => {
-  const referral = body.referral || {};
-  const opd = body.opd || {};
+  const referral = body.referral && typeof body.referral === 'object' ? body.referral : {};
+  const opd = body.opd && typeof body.opd === 'object' ? body.opd : {};
+
   return {
     chiefComplaint: trimString(body.chiefComplaint, 1000),
     historyOfPresentIllness: trimString(body.historyOfPresentIllness, 3000),
     physicalExamination: trimString(body.physicalExamination, 3000),
     reviewOfSystem: trimString(body.reviewOfSystem, 3000),
+    diagnosis: trimString(body.diagnosis, 2000),
     otherDiagnosis: trimString(body.otherDiagnosis, 500),
     hmisDiagnosis: trimString(body.hmisDiagnosis, 100).toUpperCase(),
     doctorNotes: trimString(body.doctorNotes, 3000),
     patientCondition: trimString(body.patientCondition, 40),
     disposition: trimString(body.disposition, 40),
     followUpDate: trimString(body.followUpDate, 20),
-    prescriptionPatientType: body.prescriptionPatientType === 'inpatient' ? 'inpatient' : 'outpatient',
+    prescriptionPatientType:
+      body.prescriptionPatientType === 'inpatient' ? 'inpatient' : 'outpatient',
     prescriber: {},
     vitals: {
       bloodPressure: trimString(body.vitals?.bloodPressure, 30),
@@ -67,20 +116,51 @@ const getExaminationData = (body = {}, user = {}) => {
       respiratoryRate: trimString(body.vitals?.respiratoryRate, 30),
       weight: trimString(body.vitals?.weight, 30),
     },
-    labRequests: cleanList(body.labRequests, ['testName', 'testCode', 'category', 'priority', 'clinicalNote'], 1000, 60)
-      .map((item) => ({
+    labRequests: cleanList(
+      body.labRequests,
+      ['testName', 'testCode', 'category', 'priority', 'clinicalNote'],
+      1000,
+      60
+    ).map((item) => {
+      const reqId = crypto.randomUUID();
+      return {
+        id: reqId,
+        _id: reqId,
         ...item,
         isRequested: true,
         priority: item.priority === 'urgent' ? 'urgent' : 'normal',
         status: 'Pending',
-      })),
-    prescriptions: cleanList(body.prescriptions, [
-      'medicine', 'strength', 'form', 'dose', 'dosage', 'frequency', 'duration', 'quantity', 'quantityUnit', 'instructions',
-    ], 300),
+      };
+    }),
+    prescriptions: cleanList(
+      body.prescriptions,
+      [
+        'medicine',
+        'strength',
+        'form',
+        'dose',
+        'dosage',
+        'frequency',
+        'duration',
+        'quantity',
+        'quantityUnit',
+        'instructions',
+      ],
+      300
+    ).map((item) => {
+      const rxId = crypto.randomUUID();
+      return { id: rxId, _id: rxId, ...item };
+    }),
     opd: {
-      roadTrafficAccident: Boolean(opd.roadTrafficAccident) || Boolean(opd.rtaType && opd.rtaType !== 'None'),
+      roadTrafficAccident:
+        Boolean(opd.roadTrafficAccident) || Boolean(opd.rtaType && opd.rtaType !== 'None'),
       accidentType: trimString(opd.rtaType || opd.accidentType, 100),
-      rtaType: choice(opd.rtaType, ['None', '1. Pedestrian', '2. Motorcyclist', '3. Vehicle occupant']),
+      rtaType: choice(opd.rtaType, [
+        'None',
+        '1. Pedestrian',
+        '2. Motorcyclist',
+        '3. Vehicle occupant',
+      ]),
       hivTestOffered: Boolean(opd.hivTestOffered),
       hivTestPerformed: Boolean(opd.hivTestPerformed),
       hivResult: trimString(opd.hivTestResult || opd.hivResult, 100),
@@ -108,55 +188,88 @@ const getExaminationData = (body = {}, user = {}) => {
       ambulanceDriver: trimString(referral.ambulanceDriver, 120),
       takeOffTime: trimString(referral.takeOffTime, 20),
       remark: trimString(referral.remark, 1000),
-      referredAt: referral.department ? new Date() : null,
+      referredAt: referral.department ? new Date().toISOString() : null,
     },
     sickLeaveDays: Number(body.sickLeaveDays || 0),
   };
 };
+
 const preserveLabResults = (existingRequests = [], requestedRequests = []) => {
-  const identity = (request) => request.testCode || request.testName;
+  const identity = (request) => request?.testCode || request?.testName;
   const requestedIds = new Set(requestedRequests.map(identity));
-  const preserved = existingRequests.filter((request) => request.status && request.status !== 'Pending'
-    && !requestedIds.has(identity(request)));
+  const preserved = existingRequests.filter(
+    (request) => request?.status && request.status !== 'Pending' && !requestedIds.has(identity(request))
+  );
   const mergedRequests = requestedRequests.map((request) => {
     const previous = existingRequests.find((item) => identity(item) === identity(request));
     return previous && previous.status !== 'Pending'
       ? {
-        ...previous.toObject?.(),
-        ...request,
-        status: previous.status,
-        result: previous.result || '',
-        unit: previous.unit || '',
-        referenceRange: previous.referenceRange || '',
-        flag: previous.flag || '',
-      }
+          ...previous,
+          ...request,
+          id: previous.id || previous._id || request.id,
+          _id: previous._id || previous.id || request._id,
+          status: previous.status,
+          result: previous.result || '',
+          unit: previous.unit || '',
+          referenceRange: previous.referenceRange || '',
+          flag: previous.flag || '',
+        }
       : request;
   });
   return [...preserved, ...mergedRequests];
 };
+
+const getClinicDateKey = (date = new Date()) => {
+  const parts = new Intl.DateTimeFormat('en', {
+    timeZone: clinicTimeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${values.year}-${values.month}-${values.day}`;
+};
+
 const preserveLabWorkflow = (visit, examinationData, user) => {
-  const previous = visit.examination || {};
-  const previousRequests = previous.labRequests || [];
+  const visitIdStr = String(visit.id ?? visit._id ?? '');
+  const previous =
+    visit.examination && typeof visit.examination === 'object' ? visit.examination : {};
+  const previousRequests = Array.isArray(previous.labRequests) ? previous.labRequests : [];
   const labRequests = preserveLabResults(previousRequests, examinationData.labRequests);
   const hasRequests = labRequests.length > 0;
-  const previousCodes = new Set(previousRequests.map((item) => item.testCode || item.testName));
-  const addedTests = examinationData.labRequests.some((item) => !previousCodes.has(item.testCode || item.testName));
-  const startNewBatch = previousRequests.length > 0 && addedTests
-    && previous.labStatus && previous.labStatus !== 'Pending';
+  const previousCodes = new Set(previousRequests.map((item) => item?.testCode || item?.testName));
+  const addedTests = examinationData.labRequests.some(
+    (item) => !previousCodes.has(item?.testCode || item?.testName)
+  );
+  const startNewBatch =
+    previousRequests.length > 0 &&
+    addedTests &&
+    previous.labStatus &&
+    previous.labStatus !== 'Pending';
+
   const requestNumber = startNewBatch
-    ? `LR-${getClinicDateKey(visit.visitDate).replace(/-/g, '')}-${String(visit._id).slice(-6).toUpperCase()}-${Date.now().toString(36).slice(-4).toUpperCase()}`
-    : previous.labRequestNumber
-      || `LR-${getClinicDateKey(visit.visitDate).replace(/-/g, '')}-${String(visit._id).slice(-6).toUpperCase()}`;
+    ? `LR-${getClinicDateKey(visit.visitDate).replace(/-/g, '')}-${visitIdStr
+        .slice(-6)
+        .toUpperCase()}-${Date.now().toString(36).slice(-4).toUpperCase()}`
+    : previous.labRequestNumber ||
+      `LR-${getClinicDateKey(visit.visitDate).replace(/-/g, '')}-${visitIdStr
+        .slice(-6)
+        .toUpperCase()}`;
+
   const workflow = startNewBatch ? {} : previous;
   return {
     ...examinationData,
     labRequests,
     labRequestNumber: hasRequests ? requestNumber : '',
-    labStatus: hasRequests ? (workflow.labStatus || 'Pending') : '',
+    labStatus: hasRequests ? workflow.labStatus || 'Pending' : '',
     labRequestedBy: hasRequests
-      ? (startNewBatch ? trimString(user?.name, 120) : workflow.labRequestedBy || trimString(user?.name, 120))
+      ? startNewBatch
+        ? trimString(user?.name, 120)
+        : workflow.labRequestedBy || trimString(user?.name, 120)
       : '',
-    labRequestedAt: hasRequests ? (workflow.labRequestedAt || new Date()) : null,
+    labRequestedAt: hasRequests
+      ? workflow.labRequestedAt || new Date().toISOString()
+      : null,
     labSampleCollectedAt: workflow.labSampleCollectedAt || null,
     labInProgressAt: workflow.labInProgressAt || null,
     labResultReadyAt: workflow.labResultReadyAt || null,
@@ -170,22 +283,38 @@ const preserveLabWorkflow = (visit, examinationData, user) => {
     labApprovedAt: workflow.labApprovedAt || null,
   };
 };
+
 const preservePrescriptionWorkflow = (visit, examinationData, user) => {
-  const previous = visit.examination || {};
-  const existingPrescriptions = previous.prescriptions || [];
-  const previousPrescriber = previous.prescriber?.toObject?.() || previous.prescriber || {};
-  const submittedPrescriptions = previous.prescriptionStatus
-    && previous.prescriptionStatus !== 'Pending'
-    ? existingPrescriptions.map((item) => item.toObject?.() || item)
-    : examinationData.prescriptions;
+  const previous =
+    visit.examination && typeof visit.examination === 'object' ? visit.examination : {};
+  const existingPrescriptions = Array.isArray(previous.prescriptions)
+    ? previous.prescriptions
+    : [];
+  const previousPrescriber =
+    previous.prescriber && typeof previous.prescriber === 'object' ? previous.prescriber : {};
+  const submittedPrescriptions =
+    previous.prescriptionStatus && previous.prescriptionStatus !== 'Pending'
+      ? existingPrescriptions
+      : examinationData.prescriptions;
+
   const prescriptions = submittedPrescriptions.map((item) => {
-    const previousItem = existingPrescriptions.find((entry) => (
-      entry.medicine?.trim().toLowerCase() === item.medicine?.trim().toLowerCase()
-      && entry.strength?.trim().toLowerCase() === item.strength?.trim().toLowerCase()
-      && entry.form?.trim().toLowerCase() === item.form?.trim().toLowerCase()
-    ));
-    return { ...item, priceCents: previousItem?.priceCents || 0 };
+    const previousItem = existingPrescriptions.find(
+      (entry) =>
+        trimString(entry?.medicine, 300).toLowerCase() ===
+          trimString(item?.medicine, 300).toLowerCase() &&
+        trimString(entry?.strength, 300).toLowerCase() ===
+          trimString(item?.strength, 300).toLowerCase() &&
+        trimString(entry?.form, 300).toLowerCase() ===
+          trimString(item?.form, 300).toLowerCase()
+    );
+    return {
+      ...item,
+      id: previousItem?.id || previousItem?._id || item.id,
+      _id: previousItem?._id || previousItem?.id || item._id,
+      priceCents: previousItem?.priceCents || 0,
+    };
   });
+
   const hasPrescriptions = prescriptions.length > 0;
   return {
     ...examinationData,
@@ -193,34 +322,31 @@ const preservePrescriptionWorkflow = (visit, examinationData, user) => {
     prescriptionStatus: hasPrescriptions
       ? previous.prescriptionStatus || 'Pending'
       : previous.prescriptionStatus || '',
-    prescriber: hasPrescriptions ? {
-      name: trimString(user?.name, 120),
-      qualification: trimString(user?.qualification, 120),
-      registration: trimString(user?.registrationNo || user?.registration || user?.licenseNumber, 120),
-      signedAt: new Date(),
-    } : previousPrescriber,
+    prescriber: hasPrescriptions
+      ? {
+          name: trimString(user?.name, 120),
+          qualification: trimString(user?.qualification, 120),
+          registration: trimString(
+            user?.registrationNo || user?.registration || user?.licenseNumber,
+            120
+          ),
+          signedAt: new Date().toISOString(),
+        }
+      : previousPrescriber,
     prescriptionEvaluatedBy: previous.prescriptionEvaluatedBy || '',
     prescriptionEvaluatedAt: previous.prescriptionEvaluatedAt || null,
     prescriptionDispensedBy: previous.prescriptionDispensedBy || '',
     prescriptionDispensedAt: previous.prescriptionDispensedAt || null,
   };
 };
-const sortQueueByPriority = (entries) => entries.sort((left, right) => (
-  Number(Boolean(right.isEmergency)) - Number(Boolean(left.isEmergency))
-  || (priorityOrder[left.priority] ?? 2) - (priorityOrder[right.priority] ?? 2)
-  || new Date(left.arrivedAt || 0) - new Date(right.arrivedAt || 0)
-));
 
-const getClinicDateKey = (date = new Date()) => {
-  const parts = new Intl.DateTimeFormat('en', {
-    timeZone: clinicTimeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(date);
-  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
-  return `${values.year}-${values.month}-${values.day}`;
-};
+const sortQueueByPriority = (entries) =>
+  entries.sort(
+    (left, right) =>
+      Number(Boolean(right.isEmergency)) - Number(Boolean(left.isEmergency)) ||
+      (priorityOrder[left.priority] ?? 2) - (priorityOrder[right.priority] ?? 2) ||
+      new Date(left.arrivedAt || 0) - new Date(right.arrivedAt || 0)
+  );
 
 const getClinicDayBounds = (date = new Date()) => {
   const clinicDate = getClinicDateKey(date);
@@ -231,54 +357,162 @@ const getClinicDayBounds = (date = new Date()) => {
 const getExaminationDepartment = async (req) => {
   const userDepartment = trimString(req.user?.department, 120);
   if (userDepartment) return userDepartment;
-  const department = await Department.findOne({
-    status: 'Active',
-    name: { $regex: 'examination', $options: 'i' },
-  }).select('name').sort({ name: 1 }).lean();
-  return department?.name || '';
+  const activeDepts = await prisma.department.findMany({
+    where: { status: 'Active' },
+    select: { name: true },
+    orderBy: { name: 'asc' },
+  });
+  const matched = activeDepts.find((d) => /examination/i.test(String(d.name || '')));
+  return matched?.name || '';
 };
 
-const populateQueueVisits = (query) => query.populate({
-  path: 'visitId',
-  select: 'visitId patientRecordId patientId patientName visitDate visitType priority status diagnosis examination emergency referred',
-  populate: { path: 'patientRecordId', select: 'cardNumber fullName age sex universityIdNumber academicDepartment governmentIdNumber phoneNumber region town woreda kebele address dormBlock allergies chronicConditions' },
-});
+const hydrateQueueAndVisits = async (queueRows, visitRows) => {
+  const allPatients = await prisma.patient.findMany({
+    select: {
+      id: true,
+      patientId: true,
+      cardNumber: true,
+      fullName: true,
+      age: true,
+      sex: true,
+      universityIdNumber: true,
+      academicDepartment: true,
+      governmentIdNumber: true,
+      phoneNumber: true,
+      region: true,
+      town: true,
+      woreda: true,
+      kebele: true,
+      address: true,
+      dormBlock: true,
+      allergies: true,
+      chronicConditions: true,
+    },
+  });
+
+  const patientsById = new Map(allPatients.map((p) => [String(p.id), p]));
+  const patientsByCode = new Map(
+    allPatients.filter((p) => p.patientId).map((p) => [p.patientId, p])
+  );
+
+  const mapPatientSummary = (patient) => {
+    if (!patient) return null;
+    const id = String(patient.id);
+    return {
+      id,
+      _id: id,
+      cardNumber: patient.cardNumber || '',
+      fullName: patient.fullName || '',
+      age: patient.age ?? null,
+      sex: patient.sex || '',
+      universityIdNumber: patient.universityIdNumber || '',
+      academicDepartment: patient.academicDepartment || '',
+      governmentIdNumber: patient.governmentIdNumber || '',
+      phoneNumber: patient.phoneNumber || '',
+      region: patient.region || '',
+      town: patient.town || '',
+      woreda: patient.woreda || '',
+      kebele: patient.kebele || '',
+      address: patient.address || '',
+      dormBlock: patient.dormBlock || '',
+      allergies: Array.isArray(patient.allergies) ? patient.allergies : [],
+      chronicConditions: Array.isArray(patient.chronicConditions) ? patient.chronicConditions : [],
+    };
+  };
+
+  const visitMap = new Map();
+  const hydratedVisits = (visitRows || []).map((rawVisit) => {
+    const v = attachIdAliases(rawVisit);
+    const p =
+      (v.patientRecordId ? patientsById.get(String(v.patientRecordId)) : null) ||
+      (v.patientId ? patientsByCode.get(v.patientId) : null) ||
+      null;
+    const enriched = {
+      ...v,
+      patientRecordId: mapPatientSummary(p),
+    };
+    visitMap.set(String(v.id), enriched);
+    return enriched;
+  });
+
+  const extraVisitIds = [
+    ...new Set(
+      (queueRows || [])
+        .map((q) => (q.visitId ? String(q.visitId) : ''))
+        .filter((vid) => vid && !visitMap.has(vid) && isValidRecordId(vid))
+    ),
+  ];
+
+  if (extraVisitIds.length) {
+    const extraVisits = await prisma.clinicVisit.findMany({
+      where: { id: { in: extraVisitIds } },
+    });
+    for (const rawV of extraVisits) {
+      const v = attachIdAliases(rawV);
+      const p =
+        (v.patientRecordId ? patientsById.get(String(v.patientRecordId)) : null) ||
+        (v.patientId ? patientsByCode.get(v.patientId) : null) ||
+        null;
+      visitMap.set(String(v.id), {
+        ...v,
+        patientRecordId: mapPatientSummary(p),
+      });
+    }
+  }
+
+  const hydratedQueue = (queueRows || []).map((rawQ) => {
+    const q = attachIdAliases(rawQ);
+    const linkedVisit = q.visitId ? visitMap.get(String(q.visitId)) || null : null;
+    return {
+      ...q,
+      visitId: linkedVisit,
+    };
+  });
+
+  return { hydratedQueue, hydratedVisits };
+};
 
 const toQueueItem = (queue, now = Date.now()) => {
   const visit = queue.visitId && typeof queue.visitId === 'object' ? queue.visitId : null;
   const arrivedAt = queue.arrivedAt ? new Date(queue.arrivedAt).getTime() : now;
-  const waitFinishedAt = queue.inProgressAt || queue.completedAt || (queue.status === 'completed' ? queue.updatedAt : null);
+  const waitFinishedAt =
+    queue.inProgressAt ||
+    queue.completedAt ||
+    (queue.status === 'completed' ? queue.updatedAt : null);
   const waitUntil = waitFinishedAt ? new Date(waitFinishedAt).getTime() : now;
+  const pRec =
+    visit?.patientRecordId && typeof visit.patientRecordId === 'object'
+      ? visit.patientRecordId
+      : null;
+
   return {
-    id: String(queue._id),
-    visitId: visit?._id ? String(visit._id) : '',
+    id: String(queue.id ?? queue._id),
+    visitId: visit?.id ? String(visit.id) : '',
     visitDate: visit?.visitDate || queue.arrivedAt || null,
     queueNumber: queue.queueNumber || '',
     patientId: queue.patientId || visit?.patientId || '',
     name: queue.patientName || visit?.patientName || 'Patient',
-    studentId: visit?.patientRecordId?.universityIdNumber || queue.patientId || visit?.patientId || '',
-    cardNumber: visit?.patientRecordId?.cardNumber || '',
-    patientRecordId: visit?.patientRecordId?._id ? String(visit.patientRecordId._id) : '',
-    age: visit?.patientRecordId?.age ?? '',
-    sex: visit?.patientRecordId?.sex || '',
-    academicDepartment: visit?.patientRecordId?.academicDepartment || '',
-    telephone: visit?.patientRecordId?.phoneNumber || '',
-    governmentIdNumber: visit?.patientRecordId?.governmentIdNumber || '',
-    region: visit?.patientRecordId?.region || '',
-    town: visit?.patientRecordId?.town || '',
-    woreda: visit?.patientRecordId?.woreda || '',
-    kebele: visit?.patientRecordId?.kebele || '',
-    address: visit?.patientRecordId?.address || '',
-    woredaKebele: [visit?.patientRecordId?.woreda, visit?.patientRecordId?.kebele].filter(Boolean).join(' / '),
-    age: visit?.patientRecordId?.age ?? null,
-    sex: visit?.patientRecordId?.sex || '',
+    studentId: pRec?.universityIdNumber || queue.patientId || visit?.patientId || '',
+    cardNumber: pRec?.cardNumber || '',
+    patientRecordId: pRec?.id ? String(pRec.id) : '',
+    age: pRec?.age ?? null,
+    sex: pRec?.sex || '',
+    academicDepartment: pRec?.academicDepartment || '',
+    telephone: pRec?.phoneNumber || '',
+    governmentIdNumber: pRec?.governmentIdNumber || '',
+    region: pRec?.region || '',
+    town: pRec?.town || '',
+    woreda: pRec?.woreda || '',
+    kebele: pRec?.kebele || '',
+    address: pRec?.address || '',
+    woredaKebele: [pRec?.woreda, pRec?.kebele].filter(Boolean).join(' / '),
     visitType: visit?.visitType || queue.visitType || '',
     labReturn: Boolean(queue.labReturn),
     department: queue.department || visit?.department || '',
     source: visit ? 'Card Room' : 'Clinic Queue',
     status: queue.status,
     priority: queue.priority,
-    emergency: queue.isEmergency || visit?.emergency || queue.priority === 'Emergency',
+    emergency: Boolean(queue.isEmergency || visit?.emergency || queue.priority === 'Emergency'),
     waitMinutes: Math.max(0, Math.floor((waitUntil - arrivedAt) / 60000)),
     arrivedAt: queue.arrivedAt,
     examination: visit?.examination || null,
@@ -289,54 +523,90 @@ export const getExaminationDashboard = async (req, res) => {
   try {
     const department = await getExaminationDepartment(req);
     const clinicDate = getClinicDateKey();
-    const queueFilter = { clinicDate, ...(department ? { department } : {}) };
     const { start, end } = getClinicDayBounds();
-    const visitFilter = { visitDate: { $gte: start, $lt: end }, ...(department ? { department } : {}) };
-    const [waiting, inConsultation, completedToday, emergency, activeQueue, completedQueue, visits, diagnosisRows, labRows, overviewRows] = await Promise.all([
-      Queue.countDocuments({ ...queueFilter, status: 'sent_to_examination' }),
-      Queue.countDocuments({ ...queueFilter, status: 'in_progress' }),
-      Queue.countDocuments({ ...queueFilter, status: 'completed' }),
-      Queue.countDocuments({ ...queueFilter, status: { $in: activeQueueStatuses }, $or: [{ priority: 'Emergency' }, { isEmergency: true }] }),
-      populateQueueVisits(Queue.find({ ...queueFilter, status: { $in: activeQueueStatuses } }).limit(250)).lean(),
-      populateQueueVisits(Queue.find({ ...queueFilter, status: 'completed' }).sort({ completedAt: -1 }).limit(250)).lean(),
-      ClinicVisit.find(visitFilter)
-        .select('patientRecordId patientId patientName visitId visitDate diagnosis referred examination status visitType priority')
-        .populate({
-          path: 'patientRecordId',
-          select: 'cardNumber fullName age sex universityIdNumber academicDepartment governmentIdNumber phoneNumber region town woreda kebele address dormBlock allergies chronicConditions',
-        })
-        .sort({ visitDate: -1 })
-        .limit(100)
-        .lean(),
-      ClinicVisit.aggregate([
-        { $match: { ...visitFilter, diagnosis: { $type: 'string', $regex: /\S/ } } },
-        { $group: { _id: '$diagnosis', count: { $sum: 1 } } },
-        { $sort: { count: -1, _id: 1 } },
-        { $limit: 5 },
-      ]),
-      ClinicVisit.aggregate([
-        { $match: visitFilter },
-        { $unwind: { path: '$examination.labRequests', preserveNullAndEmptyArrays: false } },
-        { $group: { _id: '$examination.labRequests.status', count: { $sum: 1 } } },
-      ]),
-      ClinicVisit.aggregate([
-        { $match: visitFilter },
-        {
-          $group: {
-            _id: null,
-            totalVisits: { $sum: 1 },
-            newVisits: { $sum: { $cond: [{ $eq: ['$visitType', 'New Visit'] }, 1, 0] } },
-            followUpVisits: { $sum: { $cond: [{ $eq: ['$visitType', 'Follow-up Visit'] }, 1, 0] } },
-            sickLeaveGiven: { $sum: { $cond: [{ $gt: ['$examination.sickLeaveDays', 0] }, 1, 0] } },
-          },
-        },
-      ]),
+
+    const [allDayQueues, allDayVisits] = await Promise.all([
+      prisma.queue.findMany({
+        where: { clinicDate },
+        take: 500,
+      }),
+      prisma.clinicVisit.findMany({
+        where: { visitDate: { gte: start, lt: end } },
+        orderBy: { visitDate: 'desc' },
+        take: 250,
+      }),
     ]);
-    const pendingWaitMinutes = activeQueue
+
+    const deptQueues = allDayQueues.filter((q) => !department || q.department === department);
+    const deptVisits = allDayVisits.filter((v) => !department || v.department === department);
+
+    const waiting = deptQueues.filter((q) => q.status === 'sent_to_examination').length;
+    const inConsultation = deptQueues.filter((q) => q.status === 'in_progress').length;
+    const completedToday = deptQueues.filter((q) => q.status === 'completed').length;
+    const emergency = deptQueues.filter(
+      (q) =>
+        activeQueueStatusSet.has(q.status) &&
+        (q.priority === 'Emergency' || Boolean(q.isEmergency))
+    ).length;
+
+    const activeQueueRaw = deptQueues
+      .filter((q) => activeQueueStatusSet.has(q.status))
+      .slice(0, 250);
+    const completedQueueRaw = deptQueues
+      .filter((q) => q.status === 'completed')
+      .sort((a, b) => new Date(b.completedAt || 0) - new Date(a.completedAt || 0))
+      .slice(0, 250);
+
+    const { hydratedQueue, hydratedVisits } = await hydrateQueueAndVisits(
+      [...activeQueueRaw, ...completedQueueRaw],
+      deptVisits.slice(0, 100)
+    );
+
+    const activeHydrated = hydratedQueue.filter((q) => activeQueueStatusSet.has(q.status));
+    const completedHydrated = hydratedQueue.filter((q) => q.status === 'completed');
+
+    const pendingWaitMinutes = activeHydrated
       .filter(({ status }) => status === 'sent_to_examination')
-      .map(({ arrivedAt }) => Math.max(0, (Date.now() - new Date(arrivedAt || Date.now()).getTime()) / 60000));
-    const labCounts = Object.fromEntries(labRows.map(({ _id, count }) => [_id, count]));
-    const overview = overviewRows[0] || {};
+      .map(({ arrivedAt }) =>
+        Math.max(0, (Date.now() - new Date(arrivedAt || Date.now()).getTime()) / 60000)
+      );
+
+    const diagnosisCountMap = new Map();
+    const labCountMap = new Map();
+    let totalVisits = 0;
+    let newVisits = 0;
+    let followUpVisits = 0;
+    let sickLeaveGiven = 0;
+    let referralsToday = 0;
+
+    for (const visit of deptVisits) {
+      totalVisits += 1;
+      if (visit.visitType === 'New Visit') newVisits += 1;
+      if (visit.visitType === 'Follow-up Visit') followUpVisits += 1;
+
+      const diag = typeof visit.diagnosis === 'string' ? visit.diagnosis.trim() : '';
+      if (diag) {
+        diagnosisCountMap.set(diag, (diagnosisCountMap.get(diag) || 0) + 1);
+      }
+
+      const exam =
+        visit.examination && typeof visit.examination === 'object' ? visit.examination : {};
+      if (Number(exam.sickLeaveDays || 0) > 0) sickLeaveGiven += 1;
+      if (Boolean(visit.referred) || Boolean(exam.referral?.department)) referralsToday += 1;
+
+      const labRequests = Array.isArray(exam.labRequests) ? exam.labRequests : [];
+      for (const reqItem of labRequests) {
+        const st = reqItem?.status || '';
+        if (st) {
+          labCountMap.set(st, (labCountMap.get(st) || 0) + 1);
+        }
+      }
+    }
+
+    const topDiagnoses = [...diagnosisCountMap.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+      .slice(0, 5);
 
     return res.status(200).json({
       success: true,
@@ -348,29 +618,35 @@ export const getExaminationDashboard = async (req, res) => {
           inConsultation,
           completedToday,
           emergency,
-          avgWaitingTime: pendingWaitMinutes.length ? Math.round(pendingWaitMinutes.reduce((sum, minutes) => sum + minutes, 0) / pendingWaitMinutes.length) : 0,
-          referralsToday: visits.filter(({ referred, examination }) => referred || examination?.referral?.department).length,
-          sickLeaveGiven: overview.sickLeaveGiven || 0,
-          totalVisits: overview.totalVisits || 0,
-          newVisits: overview.newVisits || 0,
-          followUpVisits: overview.followUpVisits || 0,
+          avgWaitingTime: pendingWaitMinutes.length
+            ? Math.round(
+                pendingWaitMinutes.reduce((sum, minutes) => sum + minutes, 0) /
+                  pendingWaitMinutes.length
+              )
+            : 0,
+          referralsToday,
+          sickLeaveGiven,
+          totalVisits,
+          newVisits,
+          followUpVisits,
           labRequests: {
-            pending: labCounts.Pending || 0,
-            inProgress: labCounts['In Progress'] || 0,
-            resultsReady: labCounts['Results Ready'] || 0,
+            pending: labCountMap.get('Pending') || 0,
+            inProgress: labCountMap.get('In Progress') || 0,
+            resultsReady: labCountMap.get('Results Ready') || 0,
           },
-          topDiagnoses: diagnosisRows.map(({ _id, count }) => ({ name: _id, count })),
+          topDiagnoses,
         },
-        queue: [
-          ...sortQueueByPriority(activeQueue),
-          ...completedQueue,
-        ].map((entry) => toQueueItem(entry)),
-        visits,
+        queue: [...sortQueueByPriority(activeHydrated), ...completedHydrated].map((entry) =>
+          toQueueItem(entry)
+        ),
+        visits: hydratedVisits,
       },
     });
   } catch (error) {
     console.error('Failed to load Examination Room dashboard:', error);
-    return res.status(500).json({ success: false, message: 'Unable to load the Examination Room dashboard.' });
+    return res
+      .status(500)
+      .json({ success: false, message: 'Unable to load the Examination Room dashboard.' });
   }
 };
 
@@ -384,85 +660,118 @@ export const getExaminationLabRequests = async (req, res) => {
     ].map((role) => String(role || '').toLowerCase());
     const isLabStaff = roles.some((role) => role.includes('lab'));
     const { start, end } = getClinicDayBounds();
-    const visits = await ClinicVisit.find({
-      'examination.labRequests.0': { $exists: true },
-      ...(department && !isLabStaff ? { department } : {}),
-      $or: [
-        { 'examination.labStatus': { $in: ['Pending', 'Sample Collected', 'In Progress', 'Results Ready'] } },
-        { 'examination.labRequests.status': { $in: ['Pending', 'Sample Collected', 'In Progress', 'Results Ready'] } },
-        { visitDate: { $gte: start, $lt: end } },
-      ],
-    })
-      .select([
-        'patientRecordId',
-        'patientId',
-        'patientName',
-        'visitDate',
-        'examination.labRequests',
-        'examination.labRequestNumber',
-        'examination.labStatus',
-        'examination.labRequestedBy',
-        'examination.labRequestedAt',
-        'examination.labTestedBy',
-        'examination.labTechnicianSignature',
-        'examination.labEnteredAt',
-        'examination.labTechnicianNotes',
-        'examination.labDateOfReport',
-        'examination.labResultReadyAt',
-        'examination.labApprovedBy',
-        'examination.labReviewedAt',
-        'examination.labApprovedAt',
-      ].join(' '))
-      .populate({
-        path: 'patientRecordId',
-        select: 'cardNumber fullName age sex universityIdNumber governmentIdNumber phoneNumber region town woreda kebele address',
-      })
-      .sort({ visitDate: -1 })
-      .limit(200)
-      .lean();
-    return res.status(200).json({ success: true, data: visits });
+    const activeLabStatuses = new Set([
+      'Pending',
+      'Sample Collected',
+      'In Progress',
+      'Results Ready',
+    ]);
+
+    const rawVisits = await prisma.clinicVisit.findMany({
+      orderBy: { visitDate: 'desc' },
+      take: 300,
+    });
+
+    const matchingVisits = rawVisits.filter((v) => {
+      if (department && !isLabStaff && v.department !== department) return false;
+      const exam = v.examination && typeof v.examination === 'object' ? v.examination : {};
+      const labRequests = Array.isArray(exam.labRequests) ? exam.labRequests : [];
+      if (!labRequests.length) return false;
+
+      const vDate = new Date(v.visitDate);
+      const isToday = vDate >= start && vDate < end;
+      const hasActiveHeaderStatus = activeLabStatuses.has(exam.labStatus);
+      const hasActiveItemStatus = labRequests.some((item) => activeLabStatuses.has(item?.status));
+      return hasActiveHeaderStatus || hasActiveItemStatus || isToday;
+    });
+
+    const { hydratedVisits } = await hydrateQueueAndVisits(
+      [],
+      matchingVisits.slice(0, 200)
+    );
+
+    const shaped = hydratedVisits.map((v) => {
+      const exam = v.examination && typeof v.examination === 'object' ? v.examination : {};
+      return {
+        ...v,
+        examination: {
+          labRequests: Array.isArray(exam.labRequests) ? exam.labRequests : [],
+          labRequestNumber: exam.labRequestNumber || '',
+          labStatus: exam.labStatus || '',
+          labRequestedBy: exam.labRequestedBy || '',
+          labRequestedAt: exam.labRequestedAt || null,
+          labTestedBy: exam.labTestedBy || '',
+          labTechnicianSignature: exam.labTechnicianSignature || '',
+          labEnteredAt: exam.labEnteredAt || null,
+          labTechnicianNotes: exam.labTechnicianNotes || '',
+          labDateOfReport: exam.labDateOfReport || null,
+          labResultReadyAt: exam.labResultReadyAt || null,
+          labApprovedBy: exam.labApprovedBy || '',
+          labReviewedAt: exam.labReviewedAt || null,
+          labApprovedAt: exam.labApprovedAt || null,
+        },
+      };
+    });
+
+    return res.status(200).json({ success: true, data: shaped });
   } catch (error) {
     console.error('Failed to load examination laboratory requests:', error);
-    return res.status(500).json({ success: false, message: 'Unable to load laboratory requests.' });
+    return res
+      .status(500)
+      .json({ success: false, message: 'Unable to load laboratory requests.' });
   }
 };
 
 export const getExaminationReferrals = async (req, res) => {
   try {
     const department = await getExaminationDepartment(req);
-    const search = trimString(req.query.search, 120);
-    const referralFilter = {
-      ...(department ? { department } : {}),
-      $or: [
-        { referred: true },
-        { 'examination.referral.department': { $type: 'string', $regex: /\S/ } },
-      ],
-    };
-    const visits = await ClinicVisit.find(referralFilter)
-      .select('patientRecordId patientId patientName visitId visitDate visitType priority status diagnosis department referred examination')
-      .populate({
-        path: 'patientRecordId',
-        select: 'cardNumber fullName age sex universityIdNumber governmentIdNumber address dormBlock woreda kebele',
-      })
-      .sort({ visitDate: -1 })
-      .limit(500)
-      .lean();
-    const expression = search ? new RegExp(escapeRegex(search), 'i') : null;
-    const data = visits.filter((visit) => !expression || [
-      visit.patientName,
-      visit.patientId,
-      visit.patientRecordId?.cardNumber,
-      visit.patientRecordId?.fullName,
-      visit.patientRecordId?.universityIdNumber,
-      visit.patientRecordId?.governmentIdNumber,
-      visit.examination?.referral?.department,
-      visit.examination?.referral?.reason,
-      visit.diagnosis,
-    ].some((value) => expression.test(String(value || ''))));
+    const search = trimString(req.query?.search, 120).toLowerCase();
+
+    const rawVisits = await prisma.clinicVisit.findMany({
+      orderBy: { visitDate: 'desc' },
+      take: 600,
+    });
+
+    const candidateVisits = rawVisits.filter((v) => {
+      if (department && v.department !== department) return false;
+      const exam = v.examination && typeof v.examination === 'object' ? v.examination : {};
+      const refDept =
+        typeof exam.referral?.department === 'string' && exam.referral.department.trim().length > 0;
+      return Boolean(v.referred) || refDept;
+    });
+
+    const { hydratedVisits } = await hydrateQueueAndVisits(
+      [],
+      candidateVisits.slice(0, 500)
+    );
+
+    const data = hydratedVisits.filter((visit) => {
+      if (!search) return true;
+      const pRec =
+        visit.patientRecordId && typeof visit.patientRecordId === 'object'
+          ? visit.patientRecordId
+          : null;
+      const exam =
+        visit.examination && typeof visit.examination === 'object' ? visit.examination : {};
+      return [
+        visit.patientName,
+        visit.patientId,
+        pRec?.cardNumber,
+        pRec?.fullName,
+        pRec?.universityIdNumber,
+        pRec?.governmentIdNumber,
+        exam.referral?.department,
+        exam.referral?.reason,
+        visit.diagnosis,
+      ].some((value) => String(value || '').toLowerCase().includes(search));
+    });
+
     return res.status(200).json({ success: true, data });
   } catch (error) {
     console.error('Failed to load examination referrals:', error);
-    return res.status(500).json({ success: false, message: 'Unable to load examination referrals.' });
+    return res
+      .status(500)
+      .json({ success: false, message: 'Unable to load examination referrals.' });
   }
 };
 
@@ -470,68 +779,117 @@ export const listExaminationQueue = async (req, res) => {
   try {
     const department = await getExaminationDepartment(req);
     const clinicDate = getClinicDateKey();
-    const search = trimString(req.query.search, 100);
-    const status = trimString(req.query.status, 20);
-    const filter = {
-      clinicDate,
-      ...(department ? { department } : {}),
-      ...(status === 'in_progress'
-        ? { status: 'in_progress' }
+    const search = trimString(req.query?.search, 100).toLowerCase();
+    const status = trimString(req.query?.status, 20);
+
+    const allowedStatuses =
+      status === 'in_progress'
+        ? new Set(['in_progress'])
         : status === 'completed'
-          ? { status: 'completed' }
+          ? new Set(['completed'])
           : status === 'all'
-            ? { status: { $in: [...activeQueueStatuses, 'completed'] } }
-            : { status: 'sent_to_examination' }),
-    };
-    if (search) {
-      const expression = new RegExp(escapeRegex(search), 'i');
-      filter.$or = [{ patientId: expression }, { patientName: expression }, { queueNumber: expression }];
-    }
-    const entries = await populateQueueVisits(Queue.find(filter).limit(250)).lean();
-    return res.status(200).json({ success: true, data: sortQueueByPriority(entries).map((entry) => toQueueItem(entry)) });
+            ? new Set([...activeQueueStatuses, 'completed'])
+            : new Set(['sent_to_examination']);
+
+    const rawQueue = await prisma.queue.findMany({
+      where: { clinicDate },
+      take: 300,
+    });
+
+    const filtered = rawQueue.filter((q) => {
+      if (department && q.department !== department) return false;
+      if (!allowedStatuses.has(q.status)) return false;
+      if (search) {
+        const matchesSearch = [q.patientId, q.patientName, q.queueNumber].some((val) =>
+          String(val || '').toLowerCase().includes(search)
+        );
+        if (!matchesSearch) return false;
+      }
+      return true;
+    });
+
+    const { hydratedQueue } = await hydrateQueueAndVisits(filtered.slice(0, 250), []);
+    return res
+      .status(200)
+      .json({ success: true, data: sortQueueByPriority(hydratedQueue).map((entry) => toQueueItem(entry)) });
   } catch (error) {
     console.error('Failed to load Examination Room queue:', error);
-    return res.status(500).json({ success: false, message: 'Unable to load the Examination Room queue.' });
+    return res
+      .status(500)
+      .json({ success: false, message: 'Unable to load the Examination Room queue.' });
   }
 };
 
 export const updateExaminationQueue = async (req, res) => {
-  const { id } = req.params;
+  const id = typeof req.params?.id === 'string' ? req.params.id.trim() : '';
   const action = trimString(req.body?.action, 20);
-  if (!mongoose.isValidObjectId(id) || !['call', 'skip', 'recall'].includes(action)) {
+
+  if (!isValidRecordId(id) || !['call', 'skip', 'recall'].includes(action)) {
     return res.status(400).json({ success: false, message: 'Choose a valid queue action.' });
   }
+
   try {
     const department = await getExaminationDepartment(req);
-    const baseFilter = { _id: id, clinicDate: getClinicDateKey(), ...(department ? { department } : {}) };
+    const clinicDate = getClinicDateKey();
     const currentStatus = action === 'recall' ? 'in_progress' : 'sent_to_examination';
-    const set = action === 'call'
-      ? { status: 'in_progress', inProgressAt: new Date() }
-      : action === 'recall'
-        ? { status: 'sent_to_examination', inProgressAt: null, arrivedAt: new Date() }
-        : { arrivedAt: new Date() };
-    const queue = await Queue.findOneAndUpdate(
-      { ...baseFilter, status: currentStatus },
-      { $set: set },
-      { new: true, runValidators: true },
-    );
-    if (!queue) {
-      return res.status(409).json({ success: false, message: 'This queue entry has changed. Refresh the dashboard and try again.' });
-    }
-    if (queue.visitId && action !== 'skip') {
-      await ClinicVisit.updateOne({ _id: queue.visitId }, {
-        $set: { status: action === 'call' ? 'In Service' : 'Sent to Examination' },
+
+    const existing = await prisma.queue.findUnique({ where: { id } });
+    if (
+      !existing ||
+      existing.clinicDate !== clinicDate ||
+      (department && existing.department !== department) ||
+      existing.status !== currentStatus
+    ) {
+      return res.status(409).json({
+        success: false,
+        message: 'This queue entry has changed. Refresh the dashboard and try again.',
       });
     }
+
+    const now = new Date();
+    const updateData =
+      action === 'call'
+        ? { status: 'in_progress', inProgressAt: now }
+        : action === 'recall'
+          ? { status: 'sent_to_examination', inProgressAt: null, arrivedAt: now }
+          : { arrivedAt: now };
+
+    const updatedQueue = await prisma.queue.update({
+      where: { id: existing.id },
+      data: updateData,
+    });
+
+    if (existing.visitId && action !== 'skip') {
+      await prisma.clinicVisit.updateMany({
+        where: { id: String(existing.visitId) },
+        data: { status: action === 'call' ? 'In Service' : 'Sent to Examination' },
+      });
+    }
+
     await writeAuditEvent({
       req,
       action: `EXAMINATION_QUEUE_${action.toUpperCase()}`,
       entityType: 'queue',
-      entityId: queue._id,
-      details: `Queue entry ${queue.queueNumber || queue.patientId} was ${action === 'skip' ? 'moved to the end of the queue' : action === 'call' ? 'called for consultation' : 'recalled to the queue'}.`,
+      entityId: String(updatedQueue.id),
+      details: `Queue entry ${
+        updatedQueue.queueNumber || updatedQueue.patientId
+      } was ${
+        action === 'skip'
+          ? 'moved to the end of the queue'
+          : action === 'call'
+            ? 'called for consultation'
+            : 'recalled to the queue'
+      }.`,
     });
+
+    const { hydratedQueue } = await hydrateQueueAndVisits([updatedQueue], []);
     req.app.get('io')?.emit('clinic:queue-updated');
-    return res.status(200).json({ success: true, message: 'Queue updated.', data: toQueueItem(queue) });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Queue updated.',
+      data: toQueueItem(hydratedQueue[0]),
+    });
   } catch (error) {
     console.error('Failed to update Examination Room queue:', error);
     return res.status(500).json({ success: false, message: 'Unable to update the queue.' });
@@ -539,20 +897,48 @@ export const updateExaminationQueue = async (req, res) => {
 };
 
 export const searchExaminationPatients = async (req, res) => {
-  const search = trimString(req.query.search, 100);
+  const search = trimString(req.query?.search, 100);
   if (search.length < 2) return res.status(200).json({ success: true, data: [] });
+
   try {
-    const expression = new RegExp(escapeRegex(search), 'i');
-    const patients = await Patient.find({
-      $or: [
-        { patientId: expression },
-        { cardNumber: expression },
-        { fullName: expression },
-        { universityIdNumber: expression },
-        { governmentIdNumber: expression },
-      ],
-    }).select('patientId cardNumber fullName firstName fatherName grandfatherName age sex dateOfBirth createdAt patientCategory universityIdNumber academicDepartment governmentIdNumber phoneNumber region town woreda kebele address').sort({ fullName: 1 }).limit(25).lean();
-    return res.status(200).json({ success: true, data: patients });
+    const patients = await prisma.patient.findMany({
+      where: {
+        OR: [
+          { patientId: { contains: search, mode: 'insensitive' } },
+          { cardNumber: { contains: search, mode: 'insensitive' } },
+          { fullName: { contains: search, mode: 'insensitive' } },
+          { universityIdNumber: { contains: search, mode: 'insensitive' } },
+          { governmentIdNumber: { contains: search, mode: 'insensitive' } },
+        ],
+      },
+      select: {
+        id: true,
+        patientId: true,
+        cardNumber: true,
+        fullName: true,
+        firstName: true,
+        fatherName: true,
+        grandfatherName: true,
+        age: true,
+        sex: true,
+        dateOfBirth: true,
+        createdAt: true,
+        patientCategory: true,
+        universityIdNumber: true,
+        academicDepartment: true,
+        governmentIdNumber: true,
+        phoneNumber: true,
+        region: true,
+        town: true,
+        woreda: true,
+        kebele: true,
+        address: true,
+      },
+      orderBy: { fullName: 'asc' },
+      take: 25,
+    });
+
+    return res.status(200).json({ success: true, data: patients.map(attachIdAliases) });
   } catch (error) {
     console.error('Failed to search Examination Room patients:', error);
     return res.status(500).json({ success: false, message: 'Unable to search patient records.' });
@@ -560,550 +946,915 @@ export const searchExaminationPatients = async (req, res) => {
 };
 
 export const getExaminationPatientHistory = async (req, res) => {
-  if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ success: false, message: 'Patient reference is invalid.' });
+  const id = typeof req.params?.id === 'string' ? req.params.id.trim() : '';
+  if (!isValidRecordId(id)) {
+    return res.status(400).json({ success: false, message: 'Patient reference is invalid.' });
+  }
+
   try {
-    const patient = await Patient.findById(req.params.id).select('patientId cardNumber fullName firstName fatherName grandfatherName age sex dateOfBirth createdAt patientCategory universityIdNumber academicDepartment governmentIdNumber phoneNumber region town woreda kebele address dormBlock houseNumber allergies chronicConditions').lean();
-    if (!patient) return res.status(404).json({ success: false, message: 'Patient record not found.' });
-    const visits = await ClinicVisit.find({ $or: [{ patientRecordId: patient._id }, { patientId: patient.patientId }] })
-      .select('visitId patientId patientName visitDate department visitType priority status diagnosis examination')
-      .sort({ visitDate: -1 }).limit(100).lean();
-    const legacy = await mongoose.connection.collection('patientrecords')
-      .find({ patientId: patient.patientId }, { projection: { diagnosis: 1, department: 1, doctorName: 1, createdAt: 1 } })
-      .sort({ createdAt: -1 }).limit(100).toArray();
-    return res.status(200).json({ success: true, data: { patient, visits, legacy } });
+    const rawPatient = await prisma.patient.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        patientId: true,
+        cardNumber: true,
+        fullName: true,
+        firstName: true,
+        fatherName: true,
+        grandfatherName: true,
+        age: true,
+        sex: true,
+        dateOfBirth: true,
+        createdAt: true,
+        patientCategory: true,
+        universityIdNumber: true,
+        academicDepartment: true,
+        governmentIdNumber: true,
+        phoneNumber: true,
+        region: true,
+        town: true,
+        woreda: true,
+        kebele: true,
+        address: true,
+        dormBlock: true,
+        houseNumber: true,
+        allergies: true,
+        chronicConditions: true,
+      },
+    });
+
+    if (!rawPatient) {
+      return res.status(404).json({ success: false, message: 'Patient record not found.' });
+    }
+
+    const patient = attachIdAliases(rawPatient);
+    const visits = await prisma.clinicVisit.findMany({
+      where: {
+        OR: [
+          { patientRecordId: String(patient.id) },
+          ...(patient.patientId ? [{ patientId: patient.patientId }] : []),
+        ],
+      },
+      orderBy: { visitDate: 'desc' },
+      take: 100,
+      select: {
+        id: true,
+        visitId: true,
+        patientId: true,
+        patientName: true,
+        visitDate: true,
+        department: true,
+        visitType: true,
+        priority: true,
+        status: true,
+        diagnosis: true,
+        examination: true,
+      },
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        patient,
+        visits: visits.map(attachIdAliases),
+        legacy: [],
+      },
+    });
   } catch (error) {
     console.error('Failed to load Examination Room patient history:', error);
     return res.status(500).json({ success: false, message: 'Unable to load patient history.' });
   }
 };
 
-const returnVisitToExaminationQueue = async (req, visit) => {
+const returnVisitToExaminationQueue = async (
+  req,
+  visit,
+  client = prisma,
+  { recordAudit = true } = {}
+) => {
+  const visitIdStr = String(visit.id ?? visit._id ?? '');
   const now = new Date();
   const clinicDate = getClinicDateKey(now);
-  const existingQueue = await Queue.findOne({ visitId: visit._id, clinicDate }).sort({ createdAt: -1 });
+  const actorId = String(req.user?.id ?? req.user?._id ?? '');
+
+  const matchingQueues = await client.queue.findMany({
+    where: { visitId: visitIdStr, clinicDate },
+    orderBy: { createdAt: 'desc' },
+    take: 1,
+  });
+
   let queue;
-
-  if (existingQueue) {
-    queue = await Queue.findOneAndUpdate(
-      { _id: existingQueue._id },
-      {
-        $set: {
-          status: 'sent_to_examination',
-          labReturn: true,
-          arrivedAt: now,
-          inProgressAt: null,
-          completedAt: null,
-        },
+  if (matchingQueues[0]) {
+    queue = await client.queue.update({
+      where: { id: matchingQueues[0].id },
+      data: {
+        status: 'sent_to_examination',
+        labReturn: true,
+        arrivedAt: now,
+        inProgressAt: null,
+        completedAt: null,
       },
-      { new: true, runValidators: true },
-    );
+    });
   } else {
-    let department = await Department.findOne({
-      status: 'Active',
-      name: visit.department,
-    }).select('name code').lean();
-    if (!department) {
-      department = await Department.findOne({
-        status: 'Active',
-        name: { $regex: 'examination', $options: 'i' },
-      }).select('name code').sort({ name: 1 }).lean();
-    }
-    if (!department) throw new Error('No active Examination department is configured for lab returns.');
+    const activeDepts = await client.department.findMany({
+      where: { status: 'Active' },
+      select: { id: true, name: true, code: true },
+      orderBy: { name: 'asc' },
+    });
 
-    const prefix = String(department.code || 'EXAM').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'EXAM';
-    const counter = await QueueCounter.findOneAndUpdate(
-      { _id: `department-queue-${prefix}-${clinicDate}` },
-      { $inc: { sequence: 1 } },
-      { new: true, upsert: true, setDefaultsOnInsert: true },
+    const department =
+      activeDepts.find((d) => d.name === visit.department) ||
+      activeDepts.find((d) => /examination/i.test(String(d.name || ''))) ||
+      null;
+
+    if (!department) {
+      throw new Error('No active Examination department is configured for lab returns.');
+    }
+
+    const prefix =
+      String(department.code || 'EXAM')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .slice(0, 10) || 'EXAM';
+    const sequence = await incrementQueueCounter(
+      `department-queue-${prefix}-${clinicDate}`,
+      client
     );
-    queue = await Queue.create({
-      patientId: visit.patientId,
-      patientName: visit.patientName,
-      visitId: visit._id,
-      queueNumber: `${prefix}-${String(counter.sequence).padStart(3, '0')}`,
-      clinicDate,
-      visitType: visit.visitType,
-      priority: visit.priority,
-      department: department.name,
-      status: 'sent_to_examination',
-      labReturn: true,
-      arrivedAt: now,
-      isEmergency: Boolean(visit.emergency || visit.priority === 'Emergency'),
-      createdBy: req.user?._id || null,
+
+    queue = await client.queue.create({
+      data: {
+        patientId: visit.patientId,
+        patientName: visit.patientName,
+        visitId: visitIdStr,
+        queueNumber: `${prefix}-${String(sequence).padStart(3, '0')}`,
+        clinicDate,
+        visitType: visit.visitType,
+        priority: visit.priority,
+        department: department.name,
+        status: 'sent_to_examination',
+        labReturn: true,
+        arrivedAt: now,
+        isEmergency: Boolean(visit.emergency || visit.priority === 'Emergency'),
+        ...(actorId ? { createdBy: actorId } : {}),
+      },
     });
   }
 
-  if (!queue) throw new Error('Unable to return the patient to the Examination queue.');
-  visit.status = 'Sent to Examination';
-  await visit.save();
-  await writeAuditEvent({
-    req,
-    action: 'LAB_RESULTS_RETURNED_TO_EXAMINATION',
-    entityType: 'queue',
-    entityId: queue._id,
-    details: `Approved laboratory results returned visit ${visit.visitId || visit.patientId} to the Examination queue.`,
+  await client.clinicVisit.update({
+    where: { id: visitIdStr },
+    data: { status: 'Sent to Examination' },
   });
-  return queue;
-};
 
-const createReferralLogEntry = async ({ visit, examinationData, user }) => {
-  const referralDepartment = trimString(examinationData.referral.department, 120);
-  const sickLeaveDays = Number(examinationData.sickLeaveDays || 0);
-  const isSickLeave = examinationData.patientCondition === 'Sick Leave' || sickLeaveDays > 0;
-  if (!referralDepartment && !isSickLeave) return null;
-
-  const existing = await ReferralLog.findOne({ examinationVisitId: visit._id });
-  if (existing) return existing;
-
-  let patientCardNumber = '';
-  if (visit.patientRecordId) {
-    const patient = await Patient.findById(visit.patientRecordId).select('cardNumber').lean();
-    patientCardNumber = trimString(patient?.cardNumber, 80);
-  }
-  if (!patientCardNumber) {
-    const patient = await Patient.findOne({ patientId: visit.patientId }).select('cardNumber').lean();
-    patientCardNumber = trimString(patient?.cardNumber, 80);
-  }
-  if (!patientCardNumber) patientCardNumber = trimString(visit.patientId, 80);
-
-  let patientCondition = 'Non emergency';
-  if (isSickLeave) patientCondition = 'Sick leave';
-  else if (examinationData.patientCondition === 'Emergency' || examinationData.referral.emergency) patientCondition = 'Emergency';
-
-  const lastRecord = await ReferralLog.findOne().sort({ serialNo: -1 });
-  const now = new Date();
-  const logDate = visit.visitDate ? new Date(visit.visitDate) : now;
-  const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-
-  return ReferralLog.create({
-    examinationVisitId: visit._id,
-    serialNo: lastRecord ? lastRecord.serialNo + 1 : 1,
-    date: logDate,
-    patientCardNumber,
-    diseaseHmisClassification: trimString(examinationData.hmisDiagnosis || visit.diagnosis, 500),
-    patientCondition,
-    referredByHealthProfession: trimString(examinationData.referral.referredBy || user?.name, 120),
-    referredOrAmbulanceDriver: trimString(
-      examinationData.referral.ambulanceDriver || referralDepartment,
-      120,
-    ),
-    time: examinationData.referral.takeOffTime || time,
-    remark: trimString(
-      examinationData.referral.remark
-        || (isSickLeave ? `${sickLeaveDays} day${sickLeaveDays === 1 ? '' : 's'} sick leave` : examinationData.referral.reason),
-      1000,
-    ),
-  });
-};
-
-export const submitExamination = async (req, res) => {
-  const { visitId } = req.params;
-  const examinationData = getExaminationData(req.body, req.user);
-  const diagnosis = trimString(req.body?.diagnosis, 500);
-  const opdValidationError = validateOpdFields(req.body?.opd);
-  if (opdValidationError) {
-    return res.status(400).json({ success: false, message: opdValidationError });
-  }
-  if (!mongoose.isValidObjectId(visitId) || !diagnosis || !examinationData.hmisDiagnosis
-    || !['Outpatient', 'Emergency', 'Non-emergency', 'Sick Leave'].includes(examinationData.patientCondition)
-    || !Number.isInteger(examinationData.sickLeaveDays) || examinationData.sickLeaveDays < 0 || examinationData.sickLeaveDays > 365) {
-    return res.status(400).json({ success: false, message: 'Enter the main diagnosis, HMIS diagnosis, patient condition, and a valid sick-leave duration.' });
-  }
-  const referralDepartment = examinationData.referral.department;
-  const referralReason = examinationData.referral.reason;
-  if (Boolean(referralDepartment) !== Boolean(referralReason)) {
-    return res.status(400).json({ success: false, message: 'Provide both a referral department and reason.' });
-  }
-  try {
-    const department = await getExaminationDepartment(req);
-    const queueFilter = { visitId, clinicDate: getClinicDateKey(), status: 'in_progress', ...(department ? { department } : {}) };
-    const queue = await Queue.findOne(queueFilter);
-    if (!queue) return res.status(409).json({ success: false, message: 'Call this patient into consultation before completing the examination.' });
-    const visit = await ClinicVisit.findById(visitId);
-    if (!visit) return res.status(404).json({ success: false, message: 'Clinic visit not found.' });
-    visit.diagnosis = diagnosis;
-    visit.referred = Boolean(referralDepartment);
-    visit.status = 'Completed';
-    visit.examination = preservePrescriptionWorkflow(
-      visit,
-      preserveLabWorkflow(visit, examinationData, req.user),
-      req.user,
-    );
-    visit.examination.examiner = {
-      name: trimString(req.user?.name, 120),
-      qualification: trimString(req.user?.qualification, 120),
-      registration: trimString(req.user?.registrationNo || req.user?.registration || req.user?.licenseNumber, 120),
-      signedAt: new Date(),
-    };
-    const savedVisit = await visit.save();
-    try {
-      await createReferralLogEntry({
-        visit: savedVisit,
-        examinationData,
-        user: req.user,
-      });
-    } catch (logError) {
-      console.error('Failed to create referral log entry for completed examination:', logError);
-      return res.status(500).json({
-        success: false,
-        message: 'Examination data was saved, but its Referral Log Book entry failed. Retry completing the examination.',
-      });
-    }
-    const completedQueue = await Queue.findOneAndUpdate(
-      { _id: queue._id, status: 'in_progress' },
-      { $set: { status: 'completed', completedAt: new Date() } },
-      { new: true },
-    );
-    if (!completedQueue) return res.status(409).json({ success: false, message: 'The queue changed while saving. Refresh and check this visit.' });
+  if (recordAudit) {
     await writeAuditEvent({
       req,
-      action: 'EXAMINATION_COMPLETED',
-      entityType: 'clinic_visit',
-      entityId: savedVisit._id,
-      details: `Examination completed for visit ${savedVisit.visitId || savedVisit.patientId}.`,
+      action: 'LAB_RESULTS_RETURNED_TO_EXAMINATION',
+      entityType: 'queue',
+      entityId: String(queue.id),
+      details: `Approved laboratory results returned visit ${
+        visit.visitId || visit.patientId
+      } to the Examination queue.`,
     });
-    req.app.get('io')?.emit('clinic:queue-updated');
-    if (savedVisit.examination.referral?.department) {
-      req.app.get('io')?.emit('clinic:referral-updated', { visitId: String(savedVisit._id) });
-    }
-    if (savedVisit.examination.prescriptions?.length) {
-      req.app.get('io')?.emit('clinic:prescription-updated', { visitId: String(savedVisit._id) });
-    }
-    return res.status(200).json({ success: true, message: 'Examination saved and queue completed.', data: savedVisit });
+  }
+
+  return attachIdAliases(queue);
+};
+
+const createReferralLogEntry = async ({
+  visit,
+  examinationData,
+  user,
+  client = prisma,
+}) => {
+  const visitIdStr = String(visit.id ?? visit._id ?? '');
+  const referral = examinationData.referral || {};
+  const referralDepartment = trimString(referral.department, 120);
+  if (!referralDepartment) return null;
+
+  const existing = await client.referralLog.findFirst({
+    where: { examinationVisitId: visitIdStr },
+  });
+  if (existing) return attachIdAliases(existing);
+
+  let patient = null;
+  if (visit.patientRecordId && isValidRecordId(String(visit.patientRecordId))) {
+    patient = await client.patient.findUnique({
+      where: { id: String(visit.patientRecordId) },
+      select: { cardNumber: true, patientId: true },
+    });
+  }
+  if (!patient && visit.patientId) {
+    patient = await client.patient.findFirst({
+      where: { patientId: String(visit.patientId) },
+      select: { cardNumber: true, patientId: true },
+    });
+  }
+
+  const lastRecord = await client.referralLog.findFirst({
+    orderBy: { serialNo: 'desc' },
+    select: { serialNo: true },
+  });
+  const condition = String(examinationData.patientCondition || '').toLowerCase();
+  const patientCondition = referral.emergency || condition === 'emergency'
+    ? 'Emergency'
+    : condition === 'sick leave' || Number(examinationData.sickLeaveDays || 0) > 0
+      ? 'Sick leave'
+      : 'Non emergency';
+  const referralRemark = [trimString(referral.reason, 1000), trimString(referral.remark, 1000)]
+    .filter(Boolean)
+    .join(' — ');
+  const created = await client.referralLog.create({
+    data: {
+      examinationVisitId: visitIdStr,
+      serialNo: lastRecord ? Number(lastRecord.serialNo) + 1 : 1,
+      patientCardNumber: patient?.cardNumber || patient?.patientId || visit.patientId || '',
+      diseaseHmisClassification:
+        trimString(examinationData.hmisDiagnosis, 100) ||
+        trimString(examinationData.diagnosis, 100),
+      patientCondition,
+      referredByHealthProfession: trimString(
+        [referral.referredBy || user?.name, referral.qualification || user?.qualification]
+          .filter(Boolean)
+          .join(' · '),
+        200
+      ),
+      referredOrAmbulanceDriver: trimString(
+        [referralDepartment, referral.ambulanceDriver].filter(Boolean).join(' — '),
+        200
+      ),
+      time: trimString(referral.takeOffTime, 20),
+      remark: referralRemark,
+    },
+  });
+
+  return attachIdAliases(created);
+};
+
+const getVisitByReference = async (client, visitReference) => {
+  const reference = trimString(visitReference, 128);
+  if (!isValidRecordId(reference)) return null;
+  return client.clinicVisit.findFirst({
+    where: { OR: [{ id: reference }, { visitId: reference }] },
+  });
+};
+
+const getInProgressExaminationQueue = async (client, visit, department) =>
+  client.queue.findFirst({
+    where: {
+      visitId: String(visit.id),
+      clinicDate: getClinicDateKey(),
+      status: 'in_progress',
+      ...(department ? { department } : {}),
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+
+const validateExaminationPayload = (body = {}) => {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return 'Examination fields must be provided as an object.';
+  }
+  const opdError = validateOpdFields(body.opd);
+  if (opdError) return opdError;
+  if (
+    body.referral !== undefined &&
+    body.referral !== null &&
+    (typeof body.referral !== 'object' || Array.isArray(body.referral))
+  ) {
+    return 'Referral fields must be provided as an object.';
+  }
+  if (
+    body.sickLeaveDays !== undefined &&
+    (!Number.isFinite(Number(body.sickLeaveDays)) ||
+      Number(body.sickLeaveDays) < 0 ||
+      Number(body.sickLeaveDays) > 365)
+  ) {
+    return 'Sick leave days must be a number between 0 and 365.';
+  }
+  if (body.followUpDate) {
+    const date = new Date(body.followUpDate);
+    if (Number.isNaN(date.getTime())) return 'Follow-up date must be valid.';
+  }
+  return '';
+};
+
+const buildExaminationRecord = (visit, body, user) => {
+  const previous = visit.examination && typeof visit.examination === 'object'
+    ? visit.examination
+    : {};
+  const examinationData = getExaminationData(body, user);
+  return {
+    ...previous,
+    ...examinationData,
+    ...preserveLabWorkflow(visit, examinationData, user),
+    ...preservePrescriptionWorkflow(visit, examinationData, user),
+  };
+};
+
+const sendControllerError = (res, error, fallbackMessage) => {
+  console.error(fallbackMessage, error);
+  return res.status(error.statusCode || 500).json({
+    success: false,
+    message: error.statusCode ? error.message : fallbackMessage,
+  });
+};
+
+export const getPrescriptionMedicineAvailability = async (req, res) => {
+  const search = trimString(req.query?.search, 100);
+  if (search.length < 2) {
+    return res.status(200).json({ success: true, items: [] });
+  }
+
+  try {
+    const inventory = await prisma.clinicInventory.findMany({
+      where: { itemName: { contains: search, mode: 'insensitive' } },
+      orderBy: { itemName: 'asc' },
+      take: 25,
+      select: {
+        id: true,
+        itemName: true,
+        itemCode: true,
+        category: true,
+        quantity: true,
+        unit: true,
+        expiryDate: true,
+        batches: true,
+      },
+    });
+    const now = Date.now();
+    const items = inventory.map((item) => {
+      const batches = Array.isArray(item.batches)
+        ? item.batches
+            .filter((batch) => {
+              const quantity = Number(batch?.quantity || 0);
+              const expiry = batch?.expiryDate ? new Date(batch.expiryDate).getTime() : 0;
+              return quantity > 0 && (!expiry || expiry >= now);
+            })
+            .map((batch) => ({
+              batchNumber: trimString(batch.batchNumber || batch.batchNo, 100),
+              quantity: Number(batch.quantity || 0),
+              expiryDate: batch.expiryDate || null,
+            }))
+        : [];
+      const availableQuantity = batches.length
+        ? batches.reduce((total, batch) => total + batch.quantity, 0)
+        : Number(item.quantity || 0) > 0 &&
+            (!item.expiryDate || new Date(item.expiryDate).getTime() >= now)
+          ? Number(item.quantity)
+          : 0;
+      return {
+        id: String(item.id),
+        itemName: item.itemName,
+        itemCode: item.itemCode,
+        category: item.category,
+        availableQuantity,
+        quantity: availableQuantity,
+        unit: item.unit,
+        expiryDate: item.expiryDate,
+        status: availableQuantity > 0 ? 'in_stock' : 'out_of_stock',
+        batches,
+      };
+    });
+    return res.status(200).json({ success: true, items });
   } catch (error) {
-    console.error('Failed to submit Examination Room record:', error);
-    return res.status(500).json({ success: false, message: 'Unable to save the examination.' });
+    return sendControllerError(res, error, 'Unable to check medicine availability.');
   }
 };
 
 export const saveExaminationDraft = async (req, res) => {
-  const { visitId } = req.params;
-  if (!mongoose.isValidObjectId(visitId)) {
-    return res.status(400).json({ success: false, message: 'Clinic visit reference is invalid.' });
+  const reference = trimString(req.params?.visitId, 128);
+  const validationError = validateExaminationPayload(req.body);
+  if (!isValidRecordId(reference) || validationError) {
+    return res.status(400).json({
+      success: false,
+      message: validationError || 'Visit reference is invalid.',
+    });
   }
-  const examinationData = getExaminationData(req.body, req.user);
-  const opdValidationError = validateOpdFields(req.body?.opd);
-  if (opdValidationError) {
-    return res.status(400).json({ success: false, message: opdValidationError });
-  }
-  if (!Number.isInteger(examinationData.sickLeaveDays) || examinationData.sickLeaveDays < 0 || examinationData.sickLeaveDays > 365) {
-    return res.status(400).json({ success: false, message: 'Enter a valid sick-leave duration.' });
-  }
+
   try {
     const department = await getExaminationDepartment(req);
-    const queue = await Queue.findOne({
-      visitId,
-      clinicDate: getClinicDateKey(),
-      status: 'in_progress',
-      ...(department ? { department } : {}),
+    const savedVisit = await prisma.$transaction(async (tx) => {
+      const visit = await getVisitByReference(tx, reference);
+      if (!visit) {
+        const error = new Error('Examination visit not found.');
+        error.statusCode = 404;
+        throw error;
+      }
+      const queue = await getInProgressExaminationQueue(tx, visit, department);
+      if (!queue) {
+        const error = new Error('Call this patient into consultation before saving a draft.');
+        error.statusCode = 409;
+        throw error;
+      }
+
+      const examination = buildExaminationRecord(visit, req.body, req.user);
+      return tx.clinicVisit.update({
+        where: { id: visit.id },
+        data: {
+          ...(Object.prototype.hasOwnProperty.call(req.body, 'diagnosis')
+            ? { diagnosis: trimString(req.body.diagnosis, 2000) }
+            : {}),
+          examination,
+        },
+      });
     });
-    if (!queue) return res.status(409).json({ success: false, message: 'Call this patient into consultation before saving a draft.' });
-    const visit = await ClinicVisit.findById(visitId);
-    if (!visit) return res.status(404).json({ success: false, message: 'Clinic visit not found.' });
-    visit.diagnosis = trimString(req.body?.diagnosis, 500);
-    visit.referred = Boolean(examinationData.referral.department);
-    visit.examination = preservePrescriptionWorkflow(
-      visit,
-      preserveLabWorkflow(visit, examinationData, req.user),
-      req.user,
-    );
-    const savedVisit = await visit.save();
+
     await writeAuditEvent({
       req,
       action: 'EXAMINATION_DRAFT_SAVED',
       entityType: 'clinic_visit',
-      entityId: savedVisit._id,
-      details: `Examination draft saved for visit ${savedVisit.visitId || savedVisit.patientId}.`,
+      entityId: String(savedVisit.id),
+      details: `Saved an examination draft for visit ${savedVisit.visitId || savedVisit.patientId}.`,
     });
-    if (savedVisit.examination.prescriptions?.length) {
-      req.app.get('io')?.emit('clinic:prescription-updated', { visitId: String(savedVisit._id) });
-    }
-    if (savedVisit.examination.referral?.department) {
-      req.app.get('io')?.emit('clinic:referral-updated', { visitId: String(savedVisit._id) });
-    }
-    return res.status(200).json({ success: true, message: 'Examination draft saved.', data: savedVisit });
+    req.app?.get?.('io')?.emit('clinic:queue-updated');
+    return res.status(200).json({
+      success: true,
+      message: 'Examination draft saved.',
+      data: attachIdAliases(savedVisit),
+    });
   } catch (error) {
-    console.error('Failed to save Examination Room draft:', error);
-    const message = process.env.NODE_ENV === 'production' || !(error instanceof Error)
-      ? 'Unable to save the examination draft.'
-      : `Unable to save the examination draft: ${error.name}: ${error.message}`;
-    return res.status(500).json({ success: false, message });
+    return sendControllerError(res, error, 'Unable to save the examination draft.');
+  }
+};
+
+export const submitExamination = async (req, res) => {
+  const reference = trimString(req.params?.visitId, 128);
+  const validationError = validateExaminationPayload(req.body);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const diagnosis = trimString(body.diagnosis, 2000);
+  const hmisDiagnosis = trimString(body.hmisDiagnosis, 100);
+  const referral = body.referral && typeof body.referral === 'object' ? body.referral : {};
+  const referredCode = trimString(body.opd?.referredCode, 20);
+  if (
+    !isValidRecordId(reference) ||
+    validationError ||
+    !diagnosis ||
+    !hmisDiagnosis ||
+    (body.disposition === 'Refer' &&
+      (!trimString(referral.department, 120) ||
+        !trimString(referral.reason, 1000) ||
+        !referredCode))
+  ) {
+    return res.status(400).json({
+      success: false,
+      message:
+        validationError ||
+        (!isValidRecordId(reference)
+          ? 'Visit reference is invalid.'
+          : !diagnosis
+            ? 'Enter a diagnosis before completing the examination.'
+            : !hmisDiagnosis
+              ? 'Enter the HMIS diagnosis before completing the examination.'
+              : 'Complete the referral department, reason, and referral code.'),
+    });
+  }
+
+  try {
+    const department = await getExaminationDepartment(req);
+    const now = new Date();
+    const { savedVisit, completedQueue } = await prisma.$transaction(async (tx) => {
+      const visit = await getVisitByReference(tx, reference);
+      if (!visit) {
+        const error = new Error('Examination visit not found.');
+        error.statusCode = 404;
+        throw error;
+      }
+      const queue = await getInProgressExaminationQueue(tx, visit, department);
+      if (!queue) {
+        const error = new Error('Call this patient into consultation before completing the examination.');
+        error.statusCode = 409;
+        throw error;
+      }
+      const examination = buildExaminationRecord(visit, body, req.user);
+      const updatedVisit = await tx.clinicVisit.update({
+        where: { id: visit.id },
+        data: {
+          diagnosis,
+          examination,
+          referred: Boolean(trimString(examination.referral?.department, 120)),
+          status: 'Completed',
+        },
+      });
+      const updatedQueue = await tx.queue.update({
+        where: { id: queue.id },
+        data: { status: 'completed', completedAt: now },
+      });
+      await createReferralLogEntry({
+        visit: updatedVisit,
+        examinationData: examination,
+        user: req.user,
+        client: tx,
+      });
+      return { savedVisit: updatedVisit, completedQueue: updatedQueue };
+    });
+
+    await writeAuditEvent({
+      req,
+      action: 'EXAMINATION_SUBMITTED',
+      entityType: 'clinic_visit',
+      entityId: String(savedVisit.id),
+      details: `Completed examination for visit ${savedVisit.visitId || savedVisit.patientId}.`,
+    });
+    req.app?.get?.('io')?.emit('clinic:queue-updated');
+    return res.status(200).json({
+      success: true,
+      message: 'Examination completed.',
+      data: {
+        visit: attachIdAliases(savedVisit),
+        queue: attachIdAliases(completedQueue),
+      },
+    });
+  } catch (error) {
+    return sendControllerError(res, error, 'Unable to complete the examination.');
   }
 };
 
 export const submitPrescription = async (req, res) => {
-  const { visitId } = req.params;
-  if (!mongoose.isValidObjectId(visitId)) {
-    return res.status(400).json({ success: false, message: 'Clinic visit reference is invalid.' });
+  const reference = trimString(req.params?.visitId, 128);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const prescriptions = getExaminationData(body, req.user).prescriptions;
+  if (
+    !isValidRecordId(reference) ||
+    !Array.isArray(body.prescriptions) ||
+    !prescriptions.length ||
+    prescriptions.some((item) => !trimString(item.medicine, 300))
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: !isValidRecordId(reference)
+        ? 'Visit reference is invalid.'
+        : 'Enter at least one valid medicine before submitting the prescription.',
+    });
   }
-  const prescriptions = cleanList(req.body?.prescriptions, [
-    'medicine', 'strength', 'form', 'dose', 'frequency', 'duration', 'quantity', 'quantityUnit', 'instructions',
-  ], 300, 30);
-  if (!prescriptions.length || prescriptions.some((item) => !item.medicine)) {
-    return res.status(400).json({ success: false, message: 'Add at least one medicine with a drug name before submitting.' });
-  }
-  const weight = trimString(req.body?.weight, 30);
-  const diagnosis = trimString(req.body?.diagnosis, 500);
-  const patientType = req.body?.prescriptionPatientType === 'inpatient' ? 'inpatient' : 'outpatient';
+
   try {
     const department = await getExaminationDepartment(req);
-    const queue = await Queue.findOne({
-      visitId,
-      clinicDate: getClinicDateKey(),
-      status: 'in_progress',
-      ...(department ? { department } : {}),
-    });
-    if (!queue) {
-      return res.status(409).json({ success: false, message: 'Call this patient into consultation before submitting a prescription.' });
-    }
-    const visit = await ClinicVisit.findById(visitId);
-    if (!visit) return res.status(404).json({ success: false, message: 'Clinic visit not found.' });
-    if (visit.examination?.prescriptionStatus
-      && visit.examination.prescriptionStatus !== 'Pending') {
-      return res.status(409).json({ success: false, message: 'This prescription has already been processed by the pharmacy and cannot be changed.' });
-    }
+    const savedVisit = await prisma.$transaction(async (tx) => {
+      const visit = await getVisitByReference(tx, reference);
+      if (!visit) {
+        const error = new Error('Prescription visit not found.');
+        error.statusCode = 404;
+        throw error;
+      }
+      const queue = await getInProgressExaminationQueue(tx, visit, department);
+      if (!queue) {
+        const error = new Error('Call this patient into consultation before submitting a prescription.');
+        error.statusCode = 409;
+        throw error;
+      }
 
-    const examination = visit.examination || (visit.examination = {});
-    examination.prescriptions = prescriptions.map((item) => ({
-      ...item,
-      priceCents: 0,
-    }));
-    examination.prescriptionStatus = 'Pending';
-    examination.prescriptionPatientType = patientType;
-    examination.vitals = examination.vitals || {};
-    examination.vitals.weight = weight || examination.vitals.weight || '';
-    examination.prescriber = {
-      name: trimString(req.user?.name, 120),
-      qualification: trimString(req.user?.qualification, 120),
-      registration: trimString(req.user?.registrationNo || req.user?.registration || req.user?.licenseNumber, 120),
-      signedAt: new Date(),
-    };
-    if (diagnosis) visit.diagnosis = diagnosis;
-    const savedVisit = await visit.save();
+      const previous =
+        visit.examination && typeof visit.examination === 'object' ? visit.examination : {};
+      if (
+        previous.prescriptionStatus &&
+        !['Pending', ''].includes(previous.prescriptionStatus)
+      ) {
+        const error = new Error('This prescription has already been processed and cannot be changed.');
+        error.statusCode = 409;
+        throw error;
+      }
+      const examinationData = getExaminationData(body, req.user);
+      const prescriptionWorkflow = preservePrescriptionWorkflow(
+        { ...visit, examination: previous },
+        { ...examinationData, prescriptions },
+        req.user
+      );
+      const now = new Date().toISOString();
+      const updatedExamination = {
+        ...previous,
+        ...(typeof body.diagnosis === 'string'
+          ? { diagnosis: trimString(body.diagnosis, 2000) }
+          : {}),
+        ...(typeof body.weight === 'string'
+          ? {
+              vitals: {
+                ...(previous.vitals && typeof previous.vitals === 'object'
+                  ? previous.vitals
+                  : {}),
+                weight: trimString(body.weight, 30),
+              },
+            }
+          : {}),
+        prescriptionPatientType:
+          body.prescriptionPatientType === 'inpatient' ? 'inpatient' : 'outpatient',
+        prescriptions: prescriptionWorkflow.prescriptions,
+        prescriptionStatus: 'Pending',
+        prescriber: {
+          ...prescriptionWorkflow.prescriber,
+          name: trimString(req.user?.name, 120),
+          qualification: trimString(req.user?.qualification, 120),
+          registration: trimString(
+            req.user?.registrationNo || req.user?.registration || req.user?.licenseNumber,
+            120
+          ),
+          signedAt: now,
+        },
+        prescriptionEvaluatedBy: '',
+        prescriptionEvaluatedAt: null,
+        prescriptionDispensedBy: '',
+        prescriptionDispensedAt: null,
+        prescriptionAllergyVerification: '',
+        prescriptionAllergyReviewedBy: '',
+        prescriptionAllergyReviewedAt: null,
+      };
+      return tx.clinicVisit.update({
+        where: { id: visit.id },
+        data: { examination: updatedExamination },
+      });
+    });
+
     await writeAuditEvent({
       req,
-      action: 'PRESCRIPTION_SUBMITTED',
+      action: 'EXAMINATION_PRESCRIPTION_SUBMITTED',
       entityType: 'clinic_visit',
-      entityId: savedVisit._id,
-      details: `Prescription submitted to the pharmacy for visit ${savedVisit.visitId || savedVisit.patientId}.`,
+      entityId: String(savedVisit.id),
+      details: `Submitted a prescription for visit ${savedVisit.visitId || savedVisit.patientId}.`,
     });
-    req.app.get('io')?.emit('clinic:prescription-updated', { visitId: String(savedVisit._id) });
-    return res.status(200).json({ success: true, message: 'Prescription submitted to the pharmacy queue.', data: savedVisit });
-  } catch (error) {
-    console.error('Failed to submit prescription:', error);
-    return res.status(500).json({ success: false, message: 'Unable to submit the prescription.' });
-  }
-};
-
-export const getPrescriptionMedicineAvailability = async (req, res) => {
-  const search = trimString(req.query?.search, 150);
-  const searchTerms = search.split(/\s+/).filter((term) => term.length >= 2);
-  if (search.length < 2 || !searchTerms.length) {
-    return res.status(400).json({ success: false, message: 'Enter a medicine name to check dispensary stock.' });
-  }
-  try {
-    const inventory = await ClinicInventory.find({
-      $and: searchTerms.map((term) => ({
-        itemName: { $regex: escapeRegex(term), $options: 'i' },
-      })),
-    })
-      .select('itemName quantity unit batches')
-      .sort({ itemName: 1 })
-      .limit(8)
-      .lean();
-    const now = new Date();
-    const items = inventory.map((item) => {
-      const availableFromBatches = (item.batches || [])
-        .filter((batch) => (
-          Number(batch.quantity) > 0
-          && String(batch.batchNumber || '').trim()
-          && batch.expiryDate
-          && new Date(batch.expiryDate) >= now
-        ))
-        .reduce((sum, batch) => sum + Number(batch.quantity), 0);
-      const availableQuantity = Math.min(availableFromBatches, Number(item.quantity) || 0);
-      return {
-        id: String(item._id),
-        itemName: item.itemName,
-        availableQuantity,
-        unit: item.unit || 'units',
-        inStock: availableQuantity > 0,
-      };
+    req.app?.get?.('io')?.emit('clinic:prescription-updated', {
+      visitId: String(savedVisit.id),
     });
-    return res.status(200).json({ success: true, data: { items } });
+    return res.status(201).json({
+      success: true,
+      message: 'Prescription sent to the clinic dispensary workflow.',
+      data: attachIdAliases(savedVisit),
+    });
   } catch (error) {
-    console.error('Failed to check prescription medicine availability:', error);
-    return res.status(500).json({ success: false, message: 'Unable to check dispensary stock.' });
+    return sendControllerError(res, error, 'Unable to submit the prescription.');
   }
 };
 
 export const updateLabProcessingStatus = async (req, res) => {
-  const { visitId } = req.params;
+  const reference = trimString(req.params?.visitId, 128);
   const action = trimString(req.body?.action, 40);
-  if (!mongoose.isValidObjectId(visitId) || !['collect-sample', 'start-processing'].includes(action)) {
-    return res.status(400).json({ success: false, message: 'A valid visit and lab processing action are required.' });
+  const transitions = {
+    'collect-sample': {
+      from: 'Pending',
+      to: 'Sample Collected',
+      timestamp: 'labSampleCollectedAt',
+      message: 'Laboratory sample collected.',
+    },
+    'start-processing': {
+      from: 'Sample Collected',
+      to: 'In Progress',
+      timestamp: 'labInProgressAt',
+      message: 'Laboratory processing started.',
+    },
+  };
+  const transition = transitions[action];
+  if (!isValidRecordId(reference) || !transition) {
+    return res.status(400).json({ success: false, message: 'Choose a valid laboratory action.' });
   }
+
   try {
-    const visit = await ClinicVisit.findById(visitId);
-    if (!visit) return res.status(404).json({ success: false, message: 'Clinic visit not found.' });
-    const examination = visit.examination;
-    if (!examination?.labRequests?.length) {
-      return res.status(409).json({ success: false, message: 'This visit has no laboratory requests to process.' });
-    }
-
-    const now = new Date();
-    if (action === 'collect-sample') {
-      if (examination.labStatus && examination.labStatus !== 'Pending') {
-        return res.status(409).json({ success: false, message: 'The sample has already moved past the requested stage.' });
+    const savedVisit = await prisma.$transaction(async (tx) => {
+      const visit = await getVisitByReference(tx, reference);
+      if (!visit) {
+        const error = new Error('Laboratory visit not found.');
+        error.statusCode = 404;
+        throw error;
       }
-      examination.labStatus = 'Sample Collected';
-      examination.labSampleCollectedAt = now;
-      examination.labRequests.forEach((request) => {
-        if (request.status === 'Pending') request.status = 'Sample Collected';
-      });
-    } else {
-      if (examination.labStatus !== 'Sample Collected') {
-        return res.status(409).json({ success: false, message: 'Collect the sample before starting laboratory processing.' });
+      const examination =
+        visit.examination && typeof visit.examination === 'object' ? visit.examination : {};
+      const requests = Array.isArray(examination.labRequests) ? examination.labRequests : [];
+      if (!requests.length) {
+        const error = new Error('This visit has no laboratory requests to process.');
+        error.statusCode = 409;
+        throw error;
       }
-      examination.labStatus = 'In Progress';
-      examination.labInProgressAt = now;
-      examination.labRequests.forEach((request) => {
-        if (request.status === 'Sample Collected') request.status = 'In Progress';
+      if ((examination.labStatus || 'Pending') !== transition.from) {
+        const error = new Error(
+          `Laboratory request must be ${transition.from} before this action.`
+        );
+        error.statusCode = 409;
+        throw error;
+      }
+      const now = new Date().toISOString();
+      const updatedExamination = {
+        ...examination,
+        labStatus: transition.to,
+        [transition.timestamp]: now,
+        ...(action === 'start-processing'
+          ? {
+              labTestedBy: trimString(req.user?.name, 120),
+              labTechnicianSignature: trimString(req.user?.name, 120),
+            }
+          : {}),
+        labRequests: requests.map((item) => ({ ...item, status: transition.to })),
+      };
+      return tx.clinicVisit.update({
+        where: { id: visit.id },
+        data: { examination: updatedExamination },
       });
-    }
+    });
 
-    const savedVisit = await visit.save();
     await writeAuditEvent({
       req,
-      action: action === 'collect-sample' ? 'LAB_SAMPLE_COLLECTED' : 'LAB_PROCESSING_STARTED',
+      action: `LAB_${action === 'collect-sample' ? 'SAMPLE_COLLECTED' : 'PROCESSING_STARTED'}`,
       entityType: 'clinic_visit',
-      entityId: savedVisit._id,
-      details: `${action === 'collect-sample' ? 'Sample collected for' : 'Laboratory processing started for'} request ${examination.labRequestNumber}.`,
+      entityId: String(savedVisit.id),
+      details: `${transition.message} Visit ${savedVisit.visitId || savedVisit.patientId}.`,
     });
-    req.app.get('io')?.emit('clinic:lab-request-updated', { visitId: String(savedVisit._id) });
-    return res.status(200).json({ success: true, message: 'Laboratory status updated.', data: savedVisit });
+    req.app?.get?.('io')?.emit('clinic:lab-updated', { visitId: String(savedVisit.id) });
+    return res.status(200).json({
+      success: true,
+      message: transition.message,
+      data: attachIdAliases(savedVisit),
+    });
   } catch (error) {
-    console.error('Failed to update laboratory processing status:', error);
-    return res.status(500).json({ success: false, message: 'Unable to update laboratory processing status.' });
+    return sendControllerError(res, error, 'Unable to update laboratory processing status.');
   }
 };
 
 export const saveLabResults = async (req, res) => {
-  const { visitId } = req.params;
-  const results = req.body?.results;
-  if (!mongoose.isValidObjectId(visitId) || !Array.isArray(results) || results.length > 60) {
-    return res.status(400).json({ success: false, message: 'Provide a valid visit and laboratory results.' });
-  }
-  const cleanResults = results.map((item) => ({
-    testCode: trimString(item?.testCode, 100),
-    result: trimString(item?.result, 500),
-    unit: trimString(item?.unit, 40),
-    referenceRange: trimString(item?.referenceRange, 100),
-    flag: trimString(item?.flag, 20),
-  }));
-  if (cleanResults.some((item) => !item.testCode || !item.result)
-    || new Set(cleanResults.map((item) => item.testCode)).size !== cleanResults.length) {
-    return res.status(400).json({ success: false, message: 'Enter a result for each submitted test without duplicate test codes.' });
-  }
-  if (req.body?.technicianNotes !== undefined && typeof req.body.technicianNotes !== 'string') {
-    return res.status(400).json({ success: false, message: 'Laboratory technician notes must be text.' });
-  }
-  if (req.body?.technicianSignature !== undefined && typeof req.body.technicianSignature !== 'string') {
-    return res.status(400).json({ success: false, message: 'Laboratory technician signature must be text.' });
-  }
-  const technicianNotes = trimString(req.body?.technicianNotes, 1000);
-  const technicianSignature = trimString(req.body?.technicianSignature, 120);
-  const reportDate = req.body?.dateOfReport ? new Date(req.body.dateOfReport) : new Date();
-  if (Number.isNaN(reportDate.getTime())) {
-    return res.status(400).json({ success: false, message: 'Enter a valid laboratory report date.' });
-  }
-  try {
-    const visit = await ClinicVisit.findById(visitId);
-    if (!visit) return res.status(404).json({ success: false, message: 'Clinic visit not found.' });
-    const examination = visit.examination;
-    if (!examination?.labRequests?.length || !['In Progress', 'Results Ready'].includes(examination.labStatus)) {
-      return res.status(409).json({ success: false, message: 'Start processing this laboratory request before entering results.' });
-    }
-    const requestedCodes = new Set(examination.labRequests.map((item) => item.testCode || item.testName));
-    if (cleanResults.some((item) => !requestedCodes.has(item.testCode))) {
-      return res.status(400).json({ success: false, message: 'A result references a test that was not requested.' });
-    }
-
-    const resultsByCode = new Map(cleanResults.map((item) => [item.testCode, item]));
-    examination.labRequests.forEach((request) => {
-      const result = resultsByCode.get(request.testCode || request.testName);
-      if (!result) return;
-      request.result = result.result;
-      request.unit = result.unit;
-      request.referenceRange = result.referenceRange;
-      request.flag = result.flag;
-      request.status = 'Results Ready';
+  const reference = trimString(req.params?.visitId, 128);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (!isValidRecordId(reference) || !Array.isArray(body.results)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Provide a valid visit reference and laboratory results list.',
     });
-    const allResultsEntered = examination.labRequests.every((request) => Boolean(request.result?.trim()));
-    examination.labStatus = allResultsEntered ? 'Results Ready' : 'In Progress';
-    examination.labResultReadyAt = allResultsEntered ? new Date() : null;
-    examination.labTestedBy = trimString(req.user?.name, 120);
-    examination.labTechnicianSignature = technicianSignature;
-    examination.labEnteredAt = new Date();
-    examination.labTechnicianNotes = technicianNotes;
-    examination.labDateOfReport = reportDate;
+  }
 
-    const savedVisit = await visit.save();
+  try {
+    const savedVisit = await prisma.$transaction(async (tx) => {
+      const visit = await getVisitByReference(tx, reference);
+      if (!visit) {
+        const error = new Error('Laboratory visit not found.');
+        error.statusCode = 404;
+        throw error;
+      }
+      const examination =
+        visit.examination && typeof visit.examination === 'object' ? visit.examination : {};
+      const requests = Array.isArray(examination.labRequests) ? examination.labRequests : [];
+      if (
+        !requests.length ||
+        !['In Progress', 'Results Ready'].includes(examination.labStatus)
+      ) {
+        const error = new Error('Laboratory results can only be saved while processing is active.');
+        error.statusCode = 409;
+        throw error;
+      }
+
+      const resultsByCode = new Map(
+        body.results.map((result) => [
+          trimString(result?.testCode, 300),
+          result && typeof result === 'object' ? result : {},
+        ])
+      );
+      const updatedRequests = requests.map((request) => {
+        const identity = trimString(request.testCode || request.testName, 300);
+        const result = resultsByCode.get(identity);
+        if (!result || !trimString(result.result, 300)) {
+          const error = new Error(`Enter a result for ${request.testName || identity}.`);
+          error.statusCode = 400;
+          throw error;
+        }
+        return {
+          ...request,
+          result: trimString(result.result, 300),
+          unit: trimString(result.unit, 80),
+          referenceRange: trimString(result.referenceRange, 120),
+          flag: trimString(result.flag, 30),
+          status: 'Results Ready',
+          dateOfReport: trimString(body.dateOfReport, 40),
+        };
+      });
+      const dateOfReport = trimString(body.dateOfReport, 40);
+      if (dateOfReport && Number.isNaN(new Date(dateOfReport).getTime())) {
+        const error = new Error('Date of report must be valid.');
+        error.statusCode = 400;
+        throw error;
+      }
+      const now = new Date().toISOString();
+      const updatedExamination = {
+        ...examination,
+        labRequests: updatedRequests,
+        labStatus: 'Results Ready',
+        labResultReadyAt: now,
+        labEnteredAt: now,
+        labDateOfReport: dateOfReport || now.slice(0, 10),
+        labTestedBy: trimString(req.user?.name || examination.labTestedBy, 120),
+        labTechnicianSignature: trimString(
+          body.technicianSignature || req.user?.name || examination.labTechnicianSignature,
+          120
+        ),
+        labTechnicianNotes: trimString(body.technicianNotes, 1000),
+      };
+      return tx.clinicVisit.update({
+        where: { id: visit.id },
+        data: { examination: updatedExamination },
+      });
+    });
+
     await writeAuditEvent({
       req,
       action: 'LAB_RESULTS_SAVED',
       entityType: 'clinic_visit',
-      entityId: savedVisit._id,
-      details: `Laboratory results saved for request ${examination.labRequestNumber}.`,
+      entityId: String(savedVisit.id),
+      details: `Saved laboratory results for visit ${savedVisit.visitId || savedVisit.patientId}.`,
     });
-    req.app.get('io')?.emit('clinic:lab-request-updated', { visitId: String(savedVisit._id) });
+    req.app?.get?.('io')?.emit('clinic:lab-updated', { visitId: String(savedVisit.id) });
     return res.status(200).json({
       success: true,
-      message: allResultsEntered ? 'Results saved and ready for approval.' : 'Partial results saved.',
-      data: savedVisit,
+      message: 'Laboratory results saved.',
+      data: attachIdAliases(savedVisit),
     });
   } catch (error) {
-    console.error('Failed to save laboratory results:', error);
-    return res.status(500).json({ success: false, message: 'Unable to save laboratory results.' });
+    return sendControllerError(res, error, 'Unable to save laboratory results.');
   }
 };
 
 export const approveLabResults = async (req, res) => {
-  const { visitId } = req.params;
-  if (!mongoose.isValidObjectId(visitId)) {
-    return res.status(400).json({ success: false, message: 'Clinic visit reference is invalid.' });
+  const reference = trimString(req.params?.visitId, 128);
+  if (!isValidRecordId(reference)) {
+    return res.status(400).json({ success: false, message: 'Visit reference is invalid.' });
   }
+
   try {
-    const visit = await ClinicVisit.findById(visitId);
-    if (!visit) return res.status(404).json({ success: false, message: 'Clinic visit not found.' });
-    const examination = visit.examination;
-    const alreadyReviewed = examination?.labStatus === 'Reviewed';
-    if ((!alreadyReviewed && examination?.labStatus !== 'Results Ready')
-      || !examination?.labRequests?.length
-      || examination.labRequests.some((request) => !request.result?.trim())) {
-      return res.status(409).json({ success: false, message: 'All requested test results must be saved before approval.' });
-    }
-    if (!alreadyReviewed) {
-      examination.labStatus = 'Reviewed';
-      examination.labReviewedAt = new Date();
-      examination.labApprovedAt = examination.labReviewedAt;
-      examination.labApprovedBy = trimString(req.user?.name, 120);
-      examination.labRequests.forEach((request) => { request.status = 'Reviewed'; });
-      await visit.save();
-      await writeAuditEvent({
-        req,
-        action: 'LAB_RESULTS_APPROVED',
-        entityType: 'clinic_visit',
-        entityId: visit._id,
-        details: `Laboratory results approved for request ${examination.labRequestNumber}.`,
+    const now = new Date().toISOString();
+    const { savedVisit, returnedQueue } = await prisma.$transaction(async (tx) => {
+      const visit = await getVisitByReference(tx, reference);
+      if (!visit) {
+        const error = new Error('Laboratory visit not found.');
+        error.statusCode = 404;
+        throw error;
+      }
+      const examination =
+        visit.examination && typeof visit.examination === 'object' ? visit.examination : {};
+      const requests = Array.isArray(examination.labRequests) ? examination.labRequests : [];
+      if (!requests.length || examination.labStatus !== 'Results Ready') {
+        const error = new Error('Only completed laboratory results can be approved.');
+        error.statusCode = 409;
+        throw error;
+      }
+      if (
+        requests.some(
+          (item) =>
+            !trimString(item.result, 300) ||
+            !['Results Ready', 'Reviewed'].includes(item.status)
+        )
+      ) {
+        const error = new Error('Enter and save all laboratory results before approving them.');
+        error.statusCode = 409;
+        throw error;
+      }
+      const approvedExamination = {
+        ...examination,
+        labStatus: 'Reviewed',
+        labReviewedAt: now,
+        labApprovedBy: trimString(req.user?.name, 120),
+        labApprovedAt: now,
+        labRequests: requests.map((item) => ({ ...item, status: 'Reviewed' })),
+      };
+      const updatedVisit = await tx.clinicVisit.update({
+        where: { id: visit.id },
+        data: { examination: approvedExamination },
       });
-    }
-    await returnVisitToExaminationQueue(req, visit);
-    req.app.get('io')?.emit('clinic:queue-updated');
-    req.app.get('io')?.emit('clinic:lab-request-updated', { visitId: String(visit._id) });
-    return res.status(200).json({ success: true, message: 'Laboratory results approved and patient returned to the Examination queue.', data: visit });
+      const queue = await returnVisitToExaminationQueue(
+        req,
+        updatedVisit,
+        tx,
+        { recordAudit: false }
+      );
+      return { savedVisit: updatedVisit, returnedQueue: queue };
+    });
+
+    await writeAuditEvent({
+      req,
+      action: 'LAB_RESULTS_APPROVED',
+      entityType: 'clinic_visit',
+      entityId: String(savedVisit.id),
+      details: `Approved laboratory results for visit ${savedVisit.visitId || savedVisit.patientId}.`,
+    });
+    await writeAuditEvent({
+      req,
+      action: 'LAB_RESULTS_RETURNED_TO_EXAMINATION',
+      entityType: 'queue',
+      entityId: String(returnedQueue.id),
+      details: `Approved laboratory results returned visit ${
+        savedVisit.visitId || savedVisit.patientId
+      } to the Examination queue.`,
+    });
+    req.app?.get?.('io')?.emit('clinic:lab-updated', { visitId: String(savedVisit.id) });
+    req.app?.get?.('io')?.emit('clinic:queue-updated');
+    return res.status(200).json({
+      success: true,
+      message: 'Laboratory results approved and returned to the Examination queue.',
+      data: {
+        visit: attachIdAliases(savedVisit),
+        queue: returnedQueue,
+      },
+    });
   } catch (error) {
-    console.error('Failed to approve laboratory results:', error);
-    return res.status(500).json({ success: false, message: 'Unable to approve laboratory results.' });
+    return sendControllerError(res, error, 'Unable to approve laboratory results.');
   }
+};
+
+export {
+  validateOpdFields,
+  getExaminationData,
+  preserveLabWorkflow,
+  preservePrescriptionWorkflow,
+  returnVisitToExaminationQueue,
+  createReferralLogEntry,
 };

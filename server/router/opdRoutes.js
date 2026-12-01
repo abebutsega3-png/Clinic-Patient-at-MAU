@@ -1,13 +1,14 @@
-const express = require('express');
-const router = express.Router();
-const {
+import express from 'express';
+import {
   getOpdRegister,
   createOpdRecord,
-  getOpdRecordById
-} = require('../controllers/opdController');
+  getOpdRecordById,
+} from '../controller/opdController.js';
+
+const router = express.Router();
 
 router.get('/', getOpdRegister);
 router.post('/', createOpdRecord);
 router.get('/:id', getOpdRecordById);
 
-module.exports = router;
+export default router;

@@ -1,11 +1,13 @@
-import mongoose from 'mongoose';
+import { prisma } from '../db/db.js';
 
-const queueCounterSchema = new mongoose.Schema({
-  _id: { type: String },
-  sequence: { type: Number, default: 0, min: 0 },
-}, { versionKey: false, collection: 'queuecounters' });
+export const incrementQueueCounter = async (id) => {
+  const counter = await prisma.queueCounter.upsert({
+    where: { id },
+    create: { id, sequence: 1 },
+    update: { sequence: { increment: 1 } },
+    select: { sequence: true },
+  });
+  return counter.sequence;
+};
 
-const QueueCounter = mongoose.models.QueueCounter
-  || mongoose.model('QueueCounter', queueCounterSchema);
-
-export default QueueCounter;
+export default prisma.queueCounter;

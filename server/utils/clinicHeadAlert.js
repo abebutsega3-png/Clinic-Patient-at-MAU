@@ -1,5 +1,13 @@
-import ClinicNotification from '../module/ClinicNotification.js';
-import User from '../module/User.js';
+import prisma from '../db/db.js';
+
+const isClinicHeadValue = (val) =>
+  typeof val === 'string' && val.trim().toLowerCase() === 'clinic head';
+
+const hasSystemNotificationEnabled = (user) => {
+  const prefs = user?.notificationPreferences;
+  if (!prefs || typeof prefs !== 'object') return true;
+  return prefs.systemNotification !== false;
+};
 
 export const notifyClinicHeads = async ({
   batchId,
@@ -10,48 +18,71 @@ export const notifyClinicHeads = async ({
   notificationType = 'system_announcement',
   request = null
 }) => {
-  const clinicHeadRole = /^clinic head$/i;
-  const clinicHeads = await User.find({
-    status: { $ne: 'Inactive' },
-    $or: [
-      { role: clinicHeadRole },
-      { activeRole: clinicHeadRole },
-      { roles: clinicHeadRole }
-    ],
-    'notificationPreferences.systemNotification': { $ne: false }
-  }).select('_id').lean();
-
-  if (!clinicHeads.length) return 0;
-
-  let result;
-  try {
-    result = await ClinicNotification.bulkWrite(clinicHeads.map(({ _id }) => ({
-      updateOne: {
-        filter: { batchId, recipient: _id },
-        update: {
-          $setOnInsert: {
-            recipient: _id,
-            request,
-            title,
-            message,
-            notificationType,
-            channel: 'in_app',
-            priority,
-            recipientRole: 'Clinic Head',
-            targetPath,
-            deliveryStatus: 'created',
-            batchId
-          }
-        },
-        upsert: true
+  const users = await prisma.user.findMany({
+    where: {
+      NOT: {
+        status: 'Inactive'
       }
-    })), { ordered: false });
-  } catch (error) {
-    const duplicateOnly = error.code === 11000
-      || (error.writeErrors?.length && error.writeErrors.every(({ code }) => code === 11000));
-    if (!duplicateOnly) throw error;
-    return 0;
+    },
+    select: {
+      id: true,
+      role: true,
+      activeRole: true,
+      roles: true,
+      notificationPreferences: true
+    }
+  });
+
+  const clinicHeadIds = users
+    .filter((u) => {
+      if (!hasSystemNotificationEnabled(u)) return false;
+      const roleMatch = isClinicHeadValue(u.role);
+      const activeRoleMatch = isClinicHeadValue(u.activeRole);
+      const rolesArrayMatch = Array.isArray(u.roles) && u.roles.some(isClinicHeadValue);
+      return roleMatch || activeRoleMatch || rolesArrayMatch;
+    })
+    .map((u) => u.id);
+
+  if (!clinicHeadIds.length) return 0;
+
+  let createdCount = 0;
+
+  for (const recipientId of clinicHeadIds) {
+    try {
+      const existing = await prisma.clinicNotification.findFirst({
+        where: {
+          batchId,
+          recipient: recipientId
+        },
+        select: { id: true }
+      });
+
+      if (existing) continue;
+
+      await prisma.clinicNotification.create({
+        data: {
+          recipient: recipientId,
+          request,
+          title,
+          message,
+          notificationType,
+          channel: 'in_app',
+          priority,
+          recipientRole: 'Clinic Head',
+          targetPath,
+          deliveryStatus: 'created',
+          batchId
+        }
+      });
+
+      createdCount += 1;
+    } catch (error) {
+      if (error?.code === 'P2002') {
+        continue;
+      }
+      throw error;
+    }
   }
 
-  return result.upsertedCount || 0;
+  return createdCount;
 };

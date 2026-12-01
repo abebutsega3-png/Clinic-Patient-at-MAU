@@ -2,4 +2,7 @@
 **/node_modules/
 .env
 **/.env
+server/generated/
 dist/
+
+/generated/prisma

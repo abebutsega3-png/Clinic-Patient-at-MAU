@@ -1,9 +1,10 @@
-const express = require("express");
-const router = express.Router();
-const CardRoomTransfer = require("../models/CardRoomTransferexamantion");
+import { Router } from 'express';
+import prisma from '../db/db.js';
+
+const router = Router();
 
 // POST /api/examination/send-to-card-room
-router.post("/send-to-card-room", async (req, res) => {
+router.post('/send-to-card-room', async (req, res) => {
   try {
     const {
       patientId,
@@ -33,27 +34,31 @@ router.post("/send-to-card-room", async (req, res) => {
       });
     }
 
-    const transfer = await CardRoomTransfer.create({
-      patientId,
-      mrn,
-      patientName,
-      sourceRoom,
-      destinationRoom,
-      documents: {
-        individualFolder: Boolean(documents.individualFolder),
-        prescription: Boolean(documents.prescription),
-        labResult: Boolean(documents.labResult),
+    const transfer = await prisma.cardRoomTransferExamination.create({
+      data: {
+        patientId,
+        mrn,
+        patientName,
+        sourceRoom,
+        destinationRoom,
+        documents: {
+          individualFolder: Boolean(documents.individualFolder),
+          prescription: Boolean(documents.prescription),
+          labResult: Boolean(documents.labResult),
+        },
+        snapshot,
+        remarks,
+        status: 'SENT_TO_CARD_ROOM',
+        ...(req.user?.id || req.user?._id
+          ? { sentBy: String(req.user.id ?? req.user._id) }
+          : {}),
+        sentAt: new Date(),
       },
-      snapshot,
-      remarks,
-      status: "SENT_TO_CARD_ROOM",
-      sentBy: req.user?._id || null,
-      sentAt: new Date(),
     });
 
     return res.status(201).json({
       message: "Documents sent to Card Room successfully.",
-      transfer,
+      transfer: { ...transfer, _id: transfer.id },
     });
   } catch (error) {
     console.error("Error sending to Card Room:", error);
@@ -66,8 +71,10 @@ router.post("/send-to-card-room", async (req, res) => {
 // GET /api/examination/card-room-transfers (ለ Card Room incoming list)
 router.get("/card-room-transfers", async (req, res) => {
   try {
-    const transfers = await CardRoomTransfer.find().sort({ sentAt: -1 });
-    return res.json(transfers);
+    const transfers = await prisma.cardRoomTransferExamination.findMany({
+      orderBy: { sentAt: 'desc' },
+    });
+    return res.json(transfers.map((transfer) => ({ ...transfer, _id: transfer.id })));
   } catch (error) {
     console.error("Error fetching Card Room transfers:", error);
     return res.status(500).json({
@@ -76,4 +83,4 @@ router.get("/card-room-transfers", async (req, res) => {
   }
 });
 
-module.exports = router;
+export default router;

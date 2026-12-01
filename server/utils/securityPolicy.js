@@ -1,4 +1,4 @@
-import SystemSettings from '../module/SystemSettings.js';
+import prisma from '../db/db.js';
 
 export const defaultSecurityPolicy = Object.freeze({
   minimumPasswordLength: 8,
@@ -12,7 +12,10 @@ export const defaultSecurityPolicy = Object.freeze({
 });
 
 export const getSecurityPolicy = async () => {
-  const settings = await SystemSettings.findOne({ key: 'system' }).select('security').lean();
+  const settings = await prisma.systemSettings.findUnique({
+    where: { key: 'system' },
+    select: { security: true },
+  });
   return { ...defaultSecurityPolicy, ...(settings?.security || {}) };
 };
 

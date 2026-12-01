@@ -1,8 +1,11 @@
-const express = require('express');
-const router = express.Router();
-const { createLabRequest, getLabRequests } = require('../controllers/labController');
+import { Router } from 'express';
+import {
+  createLabRequest,
+  getLabRequests,
+} from '../controller/labController.js';
 
+const router = Router();
 router.post('/request', createLabRequest);
 router.get('/', getLabRequests);
 
-module.exports = router;
+export default router;

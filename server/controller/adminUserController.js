@@ -1,16 +1,51 @@
 import { randomInt } from 'node:crypto';
 import bcrypt from 'bcrypt';
 import nodemailer from 'nodemailer';
-import User from '../module/User.js';
-import Department from '../module/Department.js';
-import RolePermission from '../module/RolePermission.js';
-import { AuditLog } from '../module/AdminDashboardModels.js';
+import prisma from '../db/db.js';
 import { writeAuditEvent } from '../utils/auditLogger.js';
 import { getSecurityPolicy, validatePasswordAgainstPolicy } from '../utils/securityPolicy.js';
 
-const userFields = 'name username email employeeId phoneNumber alternativePhone gender dateOfBirth role activeRole department departmentId status dateJoined lastLogin createdAt failedLoginAttempts loginLockedUntil mustChangePassword position qualification registration registrationNo licenseNumber';
-const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const isValidId = (value) => /^[a-f\d]{24}$/i.test(value || '');
+const managedUserSelect = {
+  id: true,
+  name: true,
+  username: true,
+  email: true,
+  employeeId: true,
+  phoneNumber: true,
+  alternativePhone: true,
+  gender: true,
+  dateOfBirth: true,
+  role: true,
+  activeRole: true,
+  roles: true,
+  department: true,
+  departmentId: true,
+  status: true,
+  dateJoined: true,
+  lastLogin: true,
+  createdAt: true,
+  failedLoginAttempts: true,
+  loginLockedUntil: true,
+  mustChangePassword: true,
+  position: true,
+  qualification: true,
+  registration: true,
+  registrationNo: true,
+  licenseNumber: true,
+  tokenVersion: true,
+};
+
+const formatManagedUser = (user) => {
+  if (!user) return null;
+  const { tokenVersion: _tv, ...rest } = user;
+  return {
+    ...rest,
+    _id: rest.id,
+  };
+};
+
+const isNonEmptyId = (value) => typeof value === 'string' && value.trim().length > 0;
+
 const isSmtpConfigured = () => Boolean(
   process.env.SMTP_HOST
   && process.env.SMTP_USER
@@ -90,34 +125,55 @@ const writeAuditLog = async (req, action, details, entityId, changes = []) => {
   }
 };
 
-const getActiveAdminCount = () => User.countDocuments({
-  status: 'Active',
-  $or: [{ role: 'Admin' }, { roles: 'Admin' }],
-});
+const getActiveAdminCount = async () => {
+  const activeUsers = await prisma.user.findMany({
+    where: { status: 'Active' },
+    select: { id: true, role: true, roles: true },
+  });
+  return activeUsers.filter((u) => {
+    const roleMatch = String(u.role || '').toLowerCase() === 'admin';
+    const rolesArrayMatch = Array.isArray(u.roles)
+      && u.roles.some((r) => String(r).toLowerCase() === 'admin');
+    return roleMatch || rolesArrayMatch;
+  }).length;
+};
 
-const validateRole = async (role) => (
-  typeof role === 'string'
-  && Boolean(role.trim())
-  && Boolean(await RolePermission.exists({
-    roleName: role.trim(),
-    $or: [{ status: 'Active' }, { status: { $exists: false } }],
-  }))
-);
+const validateRole = async (role) => {
+  if (typeof role !== 'string' || !role.trim()) return false;
+  const trimmed = role.trim();
+  const matches = await prisma.rolePermission.findMany({
+    where: {
+      roleName: { equals: trimmed, mode: 'insensitive' },
+    },
+    select: { status: true },
+  });
+  return matches.some((r) => r.status === null || r.status === undefined || r.status === 'Active');
+};
 
 export const getUserManagementOptions = async (req, res) => {
   try {
-    const [departments, seededRoles, passwordPolicy] = await Promise.all([
-      Department.find({ $or: [{ status: 'Active' }, { status: { $exists: false } }] }).select('_id name code').sort({ name: 1 }).lean(),
-      RolePermission.find({ $or: [{ status: 'Active' }, { status: { $exists: false } }] })
-        .select('roleName displayName')
-        .sort({ displayName: 1, roleName: 1 })
-        .lean(),
+    const [allDepartments, allRoles, passwordPolicy] = await Promise.all([
+      prisma.department.findMany({
+        select: { id: true, name: true, code: true, status: true },
+        orderBy: { name: 'asc' },
+      }),
+      prisma.rolePermission.findMany({
+        select: { roleName: true, displayName: true, status: true },
+        orderBy: [{ displayName: 'asc' }, { roleName: 'asc' }],
+      }),
       getSecurityPolicy(),
     ]);
-    const roles = seededRoles.map(({ roleName, displayName }) => ({
-      roleName,
-      displayName: displayName || roleName,
-    }));
+
+    const departments = allDepartments
+      .filter((d) => d.status === null || d.status === undefined || d.status === 'Active')
+      .map(({ id, name, code }) => ({ id, _id: id, name, code }));
+
+    const roles = allRoles
+      .filter((r) => r.status === null || r.status === undefined || r.status === 'Active')
+      .map(({ roleName, displayName }) => ({
+        roleName,
+        displayName: displayName || roleName,
+      }));
 
     return res.status(200).json({
       success: true,
@@ -141,41 +197,54 @@ export const listManagedUsers = async (req, res) => {
   const sortBy = ['name', 'username', 'employeeId', 'role', 'department', 'status', 'createdAt'].includes(req.query.sortBy)
     ? req.query.sortBy
     : 'name';
-  const sortDirection = req.query.sortDirection === 'desc' ? -1 : 1;
-  const filter = {};
+  const sortDirection = req.query.sortDirection === 'desc' ? 'desc' : 'asc';
 
+  const andConditions = [];
   if (search) {
-    const expression = new RegExp(escapeRegex(search), 'i');
-    filter.$or = [
-      { name: expression },
-      { username: expression },
-      { email: expression },
-      { employeeId: expression },
-    ];
+    andConditions.push({
+      OR: [
+        { name: { contains: search, mode: 'insensitive' } },
+        { username: { contains: search, mode: 'insensitive' } },
+        { email: { contains: search, mode: 'insensitive' } },
+        { employeeId: { contains: search, mode: 'insensitive' } },
+      ],
+    });
   }
-  if (typeof role === 'string' && role) filter.role = role;
-  if (typeof department === 'string' && department) filter.department = department;
-  if (['Active', 'Inactive', 'On Leave'].includes(status)) filter.status = status;
+  if (typeof role === 'string' && role) andConditions.push({ role });
+  if (typeof department === 'string' && department) andConditions.push({ department });
+  if (['Active', 'Inactive', 'On Leave'].includes(status)) andConditions.push({ status });
+
+  const where = andConditions.length ? { AND: andConditions } : {};
 
   try {
-    const [users, total, summaryRows] = await Promise.all([
-      User.find(filter).select(userFields).sort({ [sortBy]: sortDirection, _id: sortDirection }).skip((page - 1) * limit).limit(limit).lean(),
-      User.countDocuments(filter),
-      User.aggregate([{
-        $group: {
-          _id: null,
-          total: { $sum: 1 },
-          active: { $sum: { $cond: [{ $eq: ['$status', 'Active'] }, 1, 0] } },
-          inactive: { $sum: { $cond: [{ $eq: ['$status', 'Inactive'] }, 1, 0] } },
-          onLeave: { $sum: { $cond: [{ $eq: ['$status', 'On Leave'] }, 1, 0] } },
-        },
-      }]),
+    const [users, total, allStatuses] = await Promise.all([
+      prisma.user.findMany({
+        where,
+        select: managedUserSelect,
+        orderBy: [{ [sortBy]: sortDirection }, { id: sortDirection }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      prisma.user.count({ where }),
+      prisma.user.findMany({
+        select: { status: true },
+      }),
     ]);
+
+    const summary = {
+      total: allStatuses.length,
+      active: allStatuses.filter((u) => u.status === 'Active').length,
+      inactive: allStatuses.filter((u) => u.status === 'Inactive').length,
+      onLeave: allStatuses.filter((u) => u.status === 'On Leave').length,
+      pending: null,
+      pendingSupported: false,
+    };
+
     return res.status(200).json({
       success: true,
-      data: users,
+      data: users.map(formatManagedUser),
       pagination: { page, limit, total, pages: Math.ceil(total / limit) },
-      summary: { ...(summaryRows[0] || { total: 0, active: 0, inactive: 0, onLeave: 0 }), pending: null, pendingSupported: false },
+      summary,
     });
   } catch (error) {
     console.error('Failed to list managed users:', error);
@@ -185,24 +254,40 @@ export const listManagedUsers = async (req, res) => {
 
 export const getManagedUserDetails = async (req, res) => {
   try {
-    if (!isValidId(req.params.id)) {
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!isNonEmptyId(id)) {
       return res.status(400).json({ success: false, message: 'User ID is invalid.' });
     }
-    const user = await User.findById(req.params.id).select(userFields).lean();
+    const user = await prisma.user.findUnique({
+      where: { id },
+      select: managedUserSelect,
+    });
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
-    const recentActivities = await AuditLog.find({
-      $or: [
-        { entityType: 'users', entityId: user._id },
-        { entityType: 'authentication', entityId: user._id },
-      ],
-    })
-      .sort({ createdAt: -1 })
-      .limit(10)
-      .select('action details result userName userRole createdAt')
-      .lean();
+
+    const recentActivities = await prisma.auditLog.findMany({
+      where: {
+        entityId: user.id,
+        entityType: { in: ['users', 'authentication'] },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+      select: {
+        id: true,
+        action: true,
+        details: true,
+        result: true,
+        userName: true,
+        userRole: true,
+        createdAt: true,
+      },
+    });
+
     return res.status(200).json({
       success: true,
-      data: { ...user, recentActivities },
+      data: {
+        ...formatManagedUser(user),
+        recentActivities: recentActivities.map((a) => ({ ...a, _id: a.id })),
+      },
     });
   } catch (error) {
     console.error('Failed to load managed user details:', error);
@@ -227,6 +312,7 @@ export const createManagedUser = async (req, res) => {
   const cleanDateOfBirth = typeof dateOfBirth === 'string' ? dateOfBirth.trim() : '';
   const cleanQualification = typeof qualification === 'string' ? qualification.trim() : '';
   const cleanRegistrationNo = typeof registrationNo === 'string' ? registrationNo.trim() : '';
+
   const validDateOfBirth = !cleanDateOfBirth
     || (/^\d{4}-\d{2}-\d{2}$/.test(cleanDateOfBirth)
       && !Number.isNaN(Date.parse(`${cleanDateOfBirth}T00:00:00.000Z`))
@@ -263,12 +349,13 @@ export const createManagedUser = async (req, res) => {
     || typeof mustChangePassword !== 'boolean'
     || (shouldSendWelcomeEmail && !cleanEmail)
     || !['Active', 'Inactive', 'On Leave'].includes(status)
-    || typeof departmentId !== 'string' || !isValidId(departmentId)) {
+    || !isNonEmptyId(departmentId)) {
     return res.status(400).json({
       success: false,
       message: 'Provide valid account details, an active department, and an email address when sending the welcome message.',
     });
   }
+
   try {
     const passwordPolicy = await getSecurityPolicy();
     const passwordError = validatePasswordAgainstPolicy(cleanPassword, passwordPolicy);
@@ -278,42 +365,69 @@ export const createManagedUser = async (req, res) => {
     if (!(await validateRole(cleanRole))) {
       return res.status(400).json({ success: false, message: 'Choose a role from Roles & Permissions.' });
     }
-    const department = await Department.findOne({
-      _id: departmentId,
-      $or: [{ status: 'Active' }, { status: { $exists: false } }],
-    }).select('_id name').lean();
-    if (!department) return res.status(400).json({ success: false, message: 'Choose an active department.' });
-    if (await User.exists({ username: { $regex: `^${escapeRegex(cleanUsername)}$`, $options: 'i' } })) {
+
+    const department = await prisma.department.findUnique({
+      where: { id: departmentId.trim() },
+      select: { id: true, name: true, status: true },
+    });
+    if (!department || (department.status !== null && department.status !== undefined && department.status !== 'Active')) {
+      return res.status(400).json({ success: false, message: 'Choose an active department.' });
+    }
+
+    const existingUsername = await prisma.user.findFirst({
+      where: { username: { equals: cleanUsername, mode: 'insensitive' } },
+      select: { id: true },
+    });
+    if (existingUsername) {
       return res.status(409).json({ success: false, message: 'That username is already in use.' });
     }
-    if (cleanEmployeeId && await User.exists({ employeeId: { $regex: `^${escapeRegex(cleanEmployeeId)}$`, $options: 'i' } })) {
-      return res.status(409).json({ success: false, message: 'That staff ID is already in use.' });
+
+    if (cleanEmployeeId) {
+      const existingEmployeeId = await prisma.user.findFirst({
+        where: { employeeId: { equals: cleanEmployeeId, mode: 'insensitive' } },
+        select: { id: true },
+      });
+      if (existingEmployeeId) {
+        return res.status(409).json({ success: false, message: 'That staff ID is already in use.' });
+      }
     }
-    if (cleanEmail && await User.exists({ email: cleanEmail })) {
-      return res.status(409).json({ success: false, message: 'That email address is already in use.' });
+
+    if (cleanEmail) {
+      const existingEmail = await prisma.user.findFirst({
+        where: { email: cleanEmail },
+        select: { id: true },
+      });
+      if (existingEmail) {
+        return res.status(409).json({ success: false, message: 'That email address is already in use.' });
+      }
     }
-    const user = await User.create({
-      name: cleanName,
-      username: cleanUsername,
-      usernameNormalized: cleanUsername.toLowerCase(),
-      email: cleanEmail || undefined,
-      employeeId: cleanEmployeeId,
-      phoneNumber: cleanPhone,
-      qualification: cleanQualification,
-      registration: cleanRegistrationNo,
-      registrationNo: cleanRegistrationNo,
-      gender: cleanGender,
-      dateOfBirth: cleanDateOfBirth,
-      dateJoined: new Date(),
-      role: cleanRole,
-      roles: [cleanRole],
-      activeRole: cleanRole,
-      department: department.name,
-      departmentId: department._id,
-      status,
-      password: await bcrypt.hash(cleanPassword, 12),
-      mustChangePassword,
+
+    const createdUser = await prisma.user.create({
+      data: {
+        name: cleanName,
+        username: cleanUsername,
+        usernameNormalized: cleanUsername.toLowerCase(),
+        email: cleanEmail || null,
+        employeeId: cleanEmployeeId,
+        phoneNumber: cleanPhone,
+        qualification: cleanQualification,
+        registration: cleanRegistrationNo,
+        registrationNo: cleanRegistrationNo,
+        gender: cleanGender,
+        dateOfBirth: cleanDateOfBirth,
+        dateJoined: new Date(),
+        role: cleanRole,
+        roles: [cleanRole],
+        activeRole: cleanRole,
+        department: department.name,
+        departmentId: department.id,
+        status,
+        password: await bcrypt.hash(cleanPassword, 12),
+        mustChangePassword,
+      },
+      select: managedUserSelect,
     });
+
     let emailSent = false;
     if (shouldSendWelcomeEmail) {
       try {
@@ -326,18 +440,26 @@ export const createManagedUser = async (req, res) => {
         });
         emailSent = true;
       } catch (mailError) {
-        console.error(`Welcome email delivery failed for newly created user ${user._id}:`, mailError);
+        console.error(`Welcome email delivery failed for newly created user ${createdUser.id}:`, mailError);
       }
     }
-    const auditLogRecorded = await writeAuditLog(req, 'USER_CREATED', `Created account for ${user.name} (${user.username}). First-login password change ${mustChangePassword ? 'required' : 'not required'}. Welcome email ${shouldSendWelcomeEmail ? (emailSent ? 'sent' : 'failed') : 'not requested'}.`, user._id, [
-      { field: 'name', from: '', to: user.name },
-      { field: 'username', from: '', to: user.username },
-      { field: 'employeeId', from: '', to: user.employeeId || '' },
-      { field: 'email', from: '', to: user.email || '' },
-      { field: 'role', from: '', to: user.role },
-      { field: 'department', from: '', to: user.department },
-      { field: 'status', from: '', to: user.status },
-    ]);
+
+    const auditLogRecorded = await writeAuditLog(
+      req,
+      'USER_CREATED',
+      `Created account for ${createdUser.name} (${createdUser.username}). First-login password change ${mustChangePassword ? 'required' : 'not required'}. Welcome email ${shouldSendWelcomeEmail ? (emailSent ? 'sent' : 'failed') : 'not requested'}.`,
+      createdUser.id,
+      [
+        { field: 'name', from: '', to: createdUser.name },
+        { field: 'username', from: '', to: createdUser.username },
+        { field: 'employeeId', from: '', to: createdUser.employeeId || '' },
+        { field: 'email', from: '', to: createdUser.email || '' },
+        { field: 'role', from: '', to: createdUser.role },
+        { field: 'department', from: '', to: createdUser.department },
+        { field: 'status', from: '', to: createdUser.status },
+      ]
+    );
+
     return res.status(201).json({
       success: true,
       message: [
@@ -348,11 +470,12 @@ export const createManagedUser = async (req, res) => {
       auditLogRecorded,
       emailRequested: shouldSendWelcomeEmail,
       emailSent,
-      data: await User.findById(user._id).select(userFields).lean(),
+      data: formatManagedUser(createdUser),
     });
   } catch (error) {
-    if (error.code === 11000) {
-      const field = error.keyPattern?.usernameNormalized ? 'username' : 'email address';
+    if (error?.code === 'P2002') {
+      const targetMeta = JSON.stringify(error?.meta?.target || '');
+      const field = targetMeta.toLowerCase().includes('username') ? 'username' : 'email address';
       return res.status(409).json({ success: false, message: `That ${field} is already in use.` });
     }
     console.error('Failed to create managed user:', error);
@@ -384,31 +507,65 @@ export const updateManagedUser = async (req, res) => {
     || cleanEmployeeId.length > 50 || cleanPhone.length > 30
     || cleanQualification.length > 120 || cleanRegistrationNo.length > 120
     || !['', 'Male', 'Female', 'Other'].includes(cleanGender) || !validDateOfBirth
-    || typeof departmentId !== 'string' || !isValidId(departmentId)
+    || !isNonEmptyId(departmentId)
     || !['Active', 'Inactive', 'On Leave'].includes(status)) {
     return res.status(400).json({ success: false, message: 'Provide valid user details, an active department, and account status.' });
   }
 
   try {
+    const targetId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!isNonEmptyId(targetId)) return res.status(400).json({ success: false, message: 'User ID is invalid.' });
     if (!(await validateRole(cleanRole))) {
       return res.status(400).json({ success: false, message: 'Choose a role from Roles & Permissions.' });
     }
-    if (!isValidId(req.params.id)) return res.status(400).json({ success: false, message: 'User ID is invalid.' });
-    const target = await User.findById(req.params.id);
+
+    const target = await prisma.user.findUnique({
+      where: { id: targetId },
+      select: managedUserSelect,
+    });
     if (!target) return res.status(404).json({ success: false, message: 'User not found.' });
-    const department = await Department.findOne({
-      _id: departmentId,
-      $or: [{ status: 'Active' }, { status: { $exists: false } }],
-    }).select('_id name').lean();
-    if (!department) return res.status(400).json({ success: false, message: 'Choose an active department.' });
-    const isSelf = target._id.equals(req.user._id);
-    const isAdmin = target.role === 'Admin' || target.roles?.includes('Admin');
+
+    const department = await prisma.department.findUnique({
+      where: { id: departmentId.trim() },
+      select: { id: true, name: true, status: true },
+    });
+    if (!department || (department.status !== null && department.status !== undefined && department.status !== 'Active')) {
+      return res.status(400).json({ success: false, message: 'Choose an active department.' });
+    }
+
+    const currentReqUserId = String(req.user?.id ?? req.user?._id ?? '');
+    const isSelf = String(target.id) === currentReqUserId;
+    const isAdmin = String(target.role || '').toLowerCase() === 'admin'
+      || (Array.isArray(target.roles) && target.roles.some((r) => String(r).toLowerCase() === 'admin'));
+
     if (isSelf && (cleanRole !== target.role || status !== target.status)) {
       return res.status(403).json({ success: false, message: 'You cannot change your own role or account status.' });
     }
     if (isAdmin && target.status === 'Active' && (cleanRole !== 'Admin' || status !== 'Active')
       && await getActiveAdminCount() <= 1) {
       return res.status(409).json({ success: false, message: 'The last active administrator cannot be demoted or deactivated.' });
+    }
+
+    const duplicateUsername = await prisma.user.findFirst({
+      where: {
+        NOT: { id: target.id },
+        username: { equals: cleanUsername, mode: 'insensitive' },
+      },
+      select: { id: true },
+    });
+    if (duplicateUsername) return res.status(409).json({ success: false, message: 'That username is already in use.' });
+
+    if (cleanEmployeeId) {
+      const duplicateEmployeeId = await prisma.user.findFirst({
+        where: {
+          NOT: { id: target.id },
+          employeeId: { equals: cleanEmployeeId, mode: 'insensitive' },
+        },
+        select: { id: true },
+      });
+      if (duplicateEmployeeId) {
+        return res.status(409).json({ success: false, message: 'That staff ID is already in use.' });
+      }
     }
 
     const before = {
@@ -425,45 +582,44 @@ export const updateManagedUser = async (req, res) => {
       department: target.department || '',
       status: target.status,
     };
-    target.name = cleanName;
-    target.username = cleanUsername;
-    target.usernameNormalized = cleanUsername.toLowerCase();
-    target.email = cleanEmail || undefined;
-    target.employeeId = cleanEmployeeId;
-    target.phoneNumber = cleanPhone;
-    target.qualification = cleanQualification;
-    target.registration = cleanRegistrationNo;
-    target.registrationNo = cleanRegistrationNo;
-    target.gender = cleanGender;
-    target.dateOfBirth = cleanDateOfBirth;
-    target.role = cleanRole;
-    target.roles = [cleanRole];
-    target.activeRole = cleanRole;
-    target.department = department.name;
-    target.departmentId = department._id;
-    target.status = status;
-    if (status !== 'Active' || cleanRole !== before.role || cleanUsername !== before.username) {
-      target.tokenVersion = (target.tokenVersion || 0) + 1;
-    }
-    const duplicateUsername = await User.findOne({
-      _id: { $ne: target._id },
-      username: { $regex: `^${escapeRegex(cleanUsername)}$`, $options: 'i' },
-    }).select('_id');
-    if (duplicateUsername) return res.status(409).json({ success: false, message: 'That username is already in use.' });
-    if (cleanEmployeeId && await User.exists({
-      _id: { $ne: target._id },
-      employeeId: { $regex: `^${escapeRegex(cleanEmployeeId)}$`, $options: 'i' },
-    })) {
-      return res.status(409).json({ success: false, message: 'That staff ID is already in use.' });
-    }
-    await target.save();
+
+    const nextTokenVersion = (status !== 'Active' || cleanRole !== before.role || cleanUsername !== before.username)
+      ? (target.tokenVersion || 0) + 1
+      : (target.tokenVersion || 0);
+
+    const updatedUser = await prisma.user.update({
+      where: { id: target.id },
+      data: {
+        name: cleanName,
+        username: cleanUsername,
+        usernameNormalized: cleanUsername.toLowerCase(),
+        email: cleanEmail || null,
+        employeeId: cleanEmployeeId,
+        phoneNumber: cleanPhone,
+        qualification: cleanQualification,
+        registration: cleanRegistrationNo,
+        registrationNo: cleanRegistrationNo,
+        gender: cleanGender,
+        dateOfBirth: cleanDateOfBirth,
+        role: cleanRole,
+        roles: [cleanRole],
+        activeRole: cleanRole,
+        department: department.name,
+        departmentId: department.id,
+        status,
+        tokenVersion: nextTokenVersion,
+      },
+      select: managedUserSelect,
+    });
+
     const changes = Object.entries(before)
-      .filter(([field, value]) => String(value) !== String(target[field] || ''))
+      .filter(([field, value]) => String(value) !== String(updatedUser[field] || ''))
       .map(([field, from]) => ({
         field,
         from: ['gender', 'dateOfBirth'].includes(field) ? '[redacted]' : from,
-        to: ['gender', 'dateOfBirth'].includes(field) ? '[redacted]' : String(target[field] || ''),
+        to: ['gender', 'dateOfBirth'].includes(field) ? '[redacted]' : String(updatedUser[field] || ''),
       }));
+
     const auditAction = status !== before.status
       ? 'USER_STATUS_CHANGED'
       : cleanRole !== before.role
@@ -471,17 +627,25 @@ export const updateManagedUser = async (req, res) => {
         : department.name !== before.department
           ? 'USER_DEPARTMENT_CHANGED'
           : 'USER_UPDATED';
-    const auditLogRecorded = await writeAuditLog(req, auditAction,
-      `Updated account for ${target.name} (${target.username}).`, target._id, changes);
+
+    const auditLogRecorded = await writeAuditLog(
+      req,
+      auditAction,
+      `Updated account for ${updatedUser.name} (${updatedUser.username}).`,
+      updatedUser.id,
+      changes
+    );
+
     return res.status(200).json({
       success: true,
       message: auditLogRecorded ? 'User account updated.' : 'User account updated, but the audit event could not be recorded.',
       auditLogRecorded,
-      data: await User.findById(target._id).select(userFields).lean(),
+      data: formatManagedUser(updatedUser),
     });
   } catch (error) {
-    if (error.code === 11000) {
-      const field = error.keyPattern?.usernameNormalized ? 'username' : 'email address';
+    if (error?.code === 'P2002') {
+      const targetMeta = JSON.stringify(error?.meta?.target || '');
+      const field = targetMeta.toLowerCase().includes('username') ? 'username' : 'email address';
       return res.status(409).json({ success: false, message: `That ${field} is already in use.` });
     }
     console.error('Failed to update managed user:', error);
@@ -496,31 +660,55 @@ export const setManagedUserStatus = async (req, res) => {
   }
 
   try {
-    if (!isValidId(req.params.id)) return res.status(400).json({ success: false, message: 'User ID is invalid.' });
-    const target = await User.findById(req.params.id);
+    const targetId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!isNonEmptyId(targetId)) return res.status(400).json({ success: false, message: 'User ID is invalid.' });
+
+    const target = await prisma.user.findUnique({
+      where: { id: targetId },
+      select: managedUserSelect,
+    });
     if (!target) return res.status(404).json({ success: false, message: 'User not found.' });
-    if (target._id.equals(req.user._id)) {
+
+    const currentReqUserId = String(req.user?.id ?? req.user?._id ?? '');
+    if (String(target.id) === currentReqUserId) {
       return res.status(403).json({ success: false, message: 'You cannot change your own account status.' });
     }
-    const isAdmin = target.role === 'Admin' || target.roles?.includes('Admin');
+
+    const isAdmin = String(target.role || '').toLowerCase() === 'admin'
+      || (Array.isArray(target.roles) && target.roles.some((r) => String(r).toLowerCase() === 'admin'));
     if (isAdmin && target.status === 'Active' && status !== 'Active' && await getActiveAdminCount() <= 1) {
       return res.status(409).json({ success: false, message: 'The last active administrator cannot be deactivated.' });
     }
 
     const previousStatus = target.status;
-    target.status = status;
-    if (status !== 'Active') target.tokenVersion = (target.tokenVersion || 0) + 1;
-    await target.save();
-    const auditLogRecorded = await writeAuditLog(req, 'USER_STATUS_CHANGED', `Changed ${target.username} status to ${status}.`, target._id, [
-      { field: 'status', from: previousStatus, to: status },
-    ]);
+    const nextTokenVersion = status !== 'Active'
+      ? (target.tokenVersion || 0) + 1
+      : (target.tokenVersion || 0);
+
+    const updatedUser = await prisma.user.update({
+      where: { id: target.id },
+      data: {
+        status,
+        tokenVersion: nextTokenVersion,
+      },
+      select: managedUserSelect,
+    });
+
+    const auditLogRecorded = await writeAuditLog(
+      req,
+      'USER_STATUS_CHANGED',
+      `Changed ${updatedUser.username} status to ${status}.`,
+      updatedUser.id,
+      [{ field: 'status', from: previousStatus, to: status }]
+    );
+
     return res.status(200).json({
       success: true,
       message: auditLogRecorded
         ? `User account set to ${status}.`
         : `User account set to ${status}, but the audit event could not be recorded.`,
       auditLogRecorded,
-      data: await User.findById(target._id).select(userFields).lean(),
+      data: formatManagedUser(updatedUser),
     });
   } catch (error) {
     console.error('Failed to change managed user status:', error);
@@ -531,12 +719,24 @@ export const setManagedUserStatus = async (req, res) => {
 export const resetManagedUserPassword = async (req, res) => {
   const { sendWelcomeEmail: shouldSendWelcomeEmail = true } = req.body || {};
   try {
-    if (!isValidId(req.params.id)) return res.status(400).json({ success: false, message: 'User ID is invalid.' });
+    const targetId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!isNonEmptyId(targetId)) return res.status(400).json({ success: false, message: 'User ID is invalid.' });
     if (typeof shouldSendWelcomeEmail !== 'boolean') {
       return res.status(400).json({ success: false, message: 'Choose whether to email the temporary password.' });
     }
-    const target = await User.findById(req.params.id);
+
+    const target = await prisma.user.findUnique({
+      where: { id: targetId },
+      select: {
+        id: true,
+        name: true,
+        username: true,
+        email: true,
+        tokenVersion: true,
+      },
+    });
     if (!target) return res.status(404).json({ success: false, message: 'User not found.' });
+
     if (shouldSendWelcomeEmail && (!target.email || !isSmtpConfigured())) {
       return res.status(503).json({
         success: false,
@@ -545,6 +745,7 @@ export const resetManagedUserPassword = async (req, res) => {
           : 'This account has no email address. Turn off email delivery to show the temporary password once.',
       });
     }
+
     const passwordPolicy = await getSecurityPolicy();
     const temporaryPassword = generateTemporaryPassword(passwordPolicy);
     const passwordError = validatePasswordAgainstPolicy(temporaryPassword, passwordPolicy);
@@ -552,13 +753,19 @@ export const resetManagedUserPassword = async (req, res) => {
       console.error('Generated reset password does not satisfy the configured security policy:', passwordError);
       return res.status(500).json({ success: false, message: 'Unable to generate a password that satisfies the current security policy.' });
     }
-    target.password = await bcrypt.hash(temporaryPassword, 12);
-    target.passwordChangedAt = new Date();
-    target.mustChangePassword = true;
-    target.failedLoginAttempts = 0;
-    target.loginLockedUntil = null;
-    target.tokenVersion = (target.tokenVersion || 0) + 1;
-    await target.save();
+
+    await prisma.user.update({
+      where: { id: target.id },
+      data: {
+        password: await bcrypt.hash(temporaryPassword, 12),
+        passwordChangedAt: new Date(),
+        mustChangePassword: true,
+        failedLoginAttempts: 0,
+        loginLockedUntil: null,
+        tokenVersion: (target.tokenVersion || 0) + 1,
+      },
+    });
+
     let emailSent = false;
     if (shouldSendWelcomeEmail) {
       try {
@@ -570,15 +777,17 @@ export const resetManagedUserPassword = async (req, res) => {
         });
         emailSent = true;
       } catch (mailError) {
-        console.error(`Password reset email delivery failed for user ${target._id}:`, mailError);
+        console.error(`Password reset email delivery failed for user ${target.id}:`, mailError);
       }
     }
+
     const auditLogRecorded = await writeAuditLog(
       req,
       'USER_PASSWORD_RESET',
       `Reset password for ${target.username}. Email ${shouldSendWelcomeEmail ? (emailSent ? 'sent' : 'failed') : 'not requested'}.`,
-      target._id
+      target.id
     );
+
     return res.status(200).json({
       success: true,
       message: auditLogRecorded

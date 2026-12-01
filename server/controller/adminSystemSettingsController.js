@@ -1,6 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import mongoose from 'mongoose';
-import SystemSettings from '../module/SystemSettings.js';
+import prisma from '../db/db.js';
 import { writeAuditEvent } from '../utils/auditLogger.js';
 import { defaultSecurityPolicy } from '../utils/securityPolicy.js';
 
@@ -14,14 +13,15 @@ const defaultGeneral = Object.freeze({
 });
 
 const readSettings = async () => {
-  let settings = await SystemSettings.findOne({ key: 'system' }).lean();
-  if (!settings) {
-    settings = (await SystemSettings.create({
+  const settings = await prisma.systemSettings.upsert({
+    where: { key: 'system' },
+    create: {
       key: 'system',
       general: defaultGeneral,
       security: defaultSecurityPolicy,
-    })).toObject();
-  }
+    },
+    update: {},
+  });
   return {
     general: { ...defaultGeneral, ...(settings.general || {}) },
     security: { ...defaultSecurityPolicy, ...(settings.security || {}) },
@@ -106,19 +106,33 @@ export const updateAdminSystemSettings = async (req, res) => {
     if (!changes.length) {
       return res.status(200).json({ success: true, message: 'No settings changed.', data: current });
     }
-    const saved = await SystemSettings.findOneAndUpdate(
-      { key: 'system' },
-      { $set: { [section]: values }, $setOnInsert: { key: 'system' } },
-      { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true },
-    ).lean();
+
+    const mergedSectionValue = {
+      ...current[section],
+      ...values,
+    };
+
+    const saved = await prisma.systemSettings.upsert({
+      where: { key: 'system' },
+      create: {
+        key: 'system',
+        general: section === 'general' ? mergedSectionValue : current.general,
+        security: section === 'security' ? mergedSectionValue : current.security,
+      },
+      update: {
+        [section]: mergedSectionValue,
+      },
+    });
+
     await writeAuditEvent({
       req,
       action: 'SYSTEM_SETTINGS_UPDATED',
       details: `Updated ${section} system settings.`,
       entityType: 'system_settings',
-      entityId: saved._id,
+      entityId: saved.id,
       changes: changes.map(({ field, from, to }) => ({ field: `${section}.${field}`, from, to })),
     });
+
     return res.status(200).json({
       success: true,
       message: `${section === 'general' ? 'General' : 'Security'} settings saved.`,
@@ -142,12 +156,19 @@ export const getAdminSystemHealth = async (req, res) => {
     } catch (error) {
       console.error('Unable to read server application version:', error.message);
     }
+    let databaseStatus = 'unavailable';
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      databaseStatus = 'connected';
+    } catch (error) {
+      console.error('System Admin database health check failed:', error);
+    }
     return res.status(200).json({
       success: true,
       data: {
         application: { status: 'available', version },
         database: {
-          status: mongoose.connection.readyState === 1 ? 'connected' : 'unavailable',
+          status: databaseStatus,
           checkedAt: new Date().toISOString(),
         },
         api: { status: 'available', checkedAt: new Date().toISOString() },

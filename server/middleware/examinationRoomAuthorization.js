@@ -15,6 +15,7 @@ const getUserRoleNames = (user) => [
 const isExaminationRole = (role) => (
   role.includes('examination') || role.includes('exam room') || role.includes('doctor')
 );
+
 const isLaboratoryRole = (role) => role.includes('lab') || role.includes('laboratory');
 
 const requireRole = (isAllowed, message) => (req, res, next) => {

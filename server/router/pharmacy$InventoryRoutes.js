@@ -1,9 +1,12 @@
-const express = require('express');
-const router = express.Router();
-const { getPharmacyOverview, getDispensingReport } = require('../controllers/pharmacyController');
-const { verifyToken, isClinicHead } = require('../middleware/authMiddleware');
+import { Router } from 'express';
+import {
+  getPharmacyOverview,
+  getDispensingReport,
+} from '../controller/pharmacy $InventoryController.js';
+import verifyUser, { isClinicHead } from '../middleware/authmiddleware.js';
 
-router.get('/overview', verifyToken, isClinicHead, getPharmacyOverview);
-router.get('/dispensing-report', verifyToken, isClinicHead, getDispensingReport);
+const router = Router();
+router.get('/overview', verifyUser, isClinicHead, getPharmacyOverview);
+router.get('/dispensing-report', verifyUser, isClinicHead, getDispensingReport);
 
-module.exports = router;
+export default router;

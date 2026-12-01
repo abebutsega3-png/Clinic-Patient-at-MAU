@@ -1,8 +1,12 @@
-const express = require('express');
-const router = express.Router();
-const { getCardRoomRequests, createRequest } = require('../controllers/RequestsAndProcurementController');
+import { Router } from 'express';
+import {
+  getCardRoomRequests,
+  createRequest,
+} from '../controller/RequestsAndProcurementController.js';
+
+const router = Router();
 
 router.get('/', getCardRoomRequests);
 router.post('/', createRequest);
 
-module.exports = router;
+export default router;

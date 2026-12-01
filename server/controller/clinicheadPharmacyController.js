@@ -1,9 +1,10 @@
-import ClinicInventory from '../module/ClinicInventory.js';
-import ApprovalRequest from '../module/ClinicheadApproval.js';
-import ClinicDispensingLog from '../module/ClinicDispensingLog.js';
-import ClinicOperationalSettings from '../module/ClinicOperationalSettings.js';
+import prisma from '../db/db.js';
 
-const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const attachIdAliases = (record) => {
+  if (!record || typeof record !== 'object') return record;
+  const rawId = record.id ?? record._id;
+  return rawId !== undefined ? { ...record, id: String(rawId), _id: String(rawId) } : record;
+};
 
 const parseDateRange = (startDate, endDate) => {
   if (!startDate && !endDate) return null;
@@ -24,63 +25,97 @@ const parseDateRange = (startDate, endDate) => {
 
 export const getPharmacyOverview = async (req, res) => {
   try {
-    const { search = '', statusFilter = 'all' } = req.query;
+    const search = typeof req.query?.search === 'string' ? req.query.search : '';
+    const statusFilter = typeof req.query?.statusFilter === 'string' ? req.query.statusFilter : 'all';
     const now = new Date();
+
     if (!['all', 'in_stock', 'low_stock', 'out_of_stock', 'expired', 'expiring_soon'].includes(statusFilter)) {
       return res.status(400).json({ success: false, message: 'Choose a valid inventory status filter.' });
     }
 
-    const [inventoryItems, purchaseRequests, pendingPurchaseRequestCount, settings] = await Promise.all([
-      ClinicInventory.find().sort({ itemName: 1 }).lean(),
-      ApprovalRequest.find({ requestType: 'purchase_request' })
-        .select('requestNumber applicantName applicantId department reason priority purchase status fulfillmentStatus createdAt')
-        .sort({ createdAt: -1 })
-        .limit(100)
-        .lean(),
-      ApprovalRequest.countDocuments({ requestType: 'purchase_request', status: 'pending' }),
-      ClinicOperationalSettings.findOne({ key: 'clinic' }).select('inventoryRules').lean()
+    const [inventoryItems, allPurchaseRequests, settings] = await Promise.all([
+      prisma.clinicInventory.findMany({
+        orderBy: { itemName: 'asc' },
+      }),
+      prisma.clinicApproval.findMany({
+        where: { requestType: 'purchase_request' },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        select: {
+          id: true,
+          requestNumber: true,
+          applicantName: true,
+          applicantId: true,
+          department: true,
+          reason: true,
+          priority: true,
+          purchase: true,
+          status: true,
+          fulfillmentStatus: true,
+          createdAt: true,
+        },
+      }),
+      prisma.clinicOperationalSettings.findUnique({
+        where: { key: 'clinic' },
+        select: { inventoryRules: true },
+      }),
     ]);
+
+    const purchaseRequests = allPurchaseRequests.map(attachIdAliases);
+    const pendingPurchaseRequestCount = purchaseRequests.filter(
+      (reqItem) => reqItem.status === 'pending'
+    ).length;
+
     const expiryWarningDays = settings?.inventoryRules?.expiryWarningDays || 90;
-    const expiryWarningDate = new Date(now.getTime() + (expiryWarningDays * 24 * 60 * 60 * 1000));
+    const expiryWarningDate = new Date(now.getTime() + expiryWarningDays * 24 * 60 * 60 * 1000);
     const categoryThresholds = new Map(
-      (settings?.inventoryRules?.categoryThresholds || [])
-        .map(({ category, threshold }) => [category.trim().toLocaleLowerCase(), threshold])
+      (Array.isArray(settings?.inventoryRules?.categoryThresholds)
+        ? settings.inventoryRules.categoryThresholds
+        : []
+      ).map(({ category, threshold }) => [String(category || '').trim().toLocaleLowerCase(), threshold])
     );
     const defaultThreshold = settings?.inventoryRules?.defaultThreshold ?? 20;
 
-    const stockTable = inventoryItems.map((item) => {
+    const stockTable = inventoryItems.map((rawItem) => {
+      const item = attachIdAliases(rawItem);
       const batches = Array.isArray(item.batches) ? item.batches : [];
       const datedBatches = batches
-        .filter((batch) => batch.expiryDate && Number(batch.quantity) > 0)
+        .filter((batch) => batch?.expiryDate && Number(batch?.quantity) > 0)
         .map((batch) => ({
           batchNumber: batch.batchNumber || '',
           quantity: batch.quantity,
-          expiryDate: batch.expiryDate
+          expiryDate: batch.expiryDate,
         }))
         .sort((left, right) => new Date(left.expiryDate) - new Date(right.expiryDate));
-      const expiryEntries = (datedBatches.length
-        ? datedBatches
-        : Number(item.quantity) > 0 && item.expiryDate
-          ? [{ batchNumber: '', quantity: item.quantity, expiryDate: item.expiryDate }]
-          : [])
-        .map((batch) => {
-          const expiryDate = new Date(batch.expiryDate);
-          return {
-            ...batch,
-            expired: expiryDate < now,
-            expiringSoon: expiryDate >= now && expiryDate <= expiryWarningDate
-          };
-        });
+
+      const expiryEntries = (
+        datedBatches.length
+          ? datedBatches
+          : Number(item.quantity) > 0 && item.expiryDate
+            ? [{ batchNumber: '', quantity: item.quantity, expiryDate: item.expiryDate }]
+            : []
+      ).map((batch) => {
+        const expiryDate = new Date(batch.expiryDate);
+        return {
+          ...batch,
+          expired: expiryDate < now,
+          expiringSoon: expiryDate >= now && expiryDate <= expiryWarningDate,
+        };
+      });
+
       const expiryDates = expiryEntries.map(({ expiryDate }) => expiryDate);
       const expired = expiryEntries.some(({ expired: isExpired }) => isExpired);
       const expiringSoon = expiryEntries.some(({ expiringSoon: isExpiringSoon }) => isExpiringSoon);
-      const categoryThreshold = categoryThresholds.get(String(item.category || '').trim().toLocaleLowerCase());
+      const categoryThreshold = categoryThresholds.get(
+        String(item.category || '').trim().toLocaleLowerCase()
+      );
       const effectiveReorderLevel = categoryThreshold ?? defaultThreshold ?? Number(item.reorderLevel);
-      const computedStatus = Number(item.quantity) <= 0
-        ? 'out_of_stock'
-        : Number(item.quantity) <= effectiveReorderLevel
-          ? 'low_stock'
-          : 'in_stock';
+      const computedStatus =
+        Number(item.quantity) <= 0
+          ? 'out_of_stock'
+          : Number(item.quantity) <= effectiveReorderLevel
+            ? 'low_stock'
+            : 'in_stock';
 
       return {
         ...item,
@@ -90,22 +125,24 @@ export const getPharmacyOverview = async (req, res) => {
         expired,
         expiringSoon,
         effectiveReorderLevel,
-        computedStatus
+        computedStatus,
       };
     });
+
     const summaryCards = {
       totalItems: inventoryItems.length,
       lowStockCount: stockTable.filter((item) => item.computedStatus === 'low_stock').length,
       expiringSoonCount: stockTable.filter((item) => item.expiringSoon).length,
       outOfStockCount: stockTable.filter((item) => item.computedStatus === 'out_of_stock').length,
       expiredCount: stockTable.filter((item) => item.expired).length,
-      pendingPurchaseRequestCount
+      pendingPurchaseRequestCount,
     };
-    const matchingSearch = search.trim()
-      ? new RegExp(escapeRegex(search.trim()), 'i')
-      : null;
+
+    const searchNeedle = search.trim().toLocaleLowerCase();
     const filteredStock = stockTable.filter((item) => {
-      if (matchingSearch && !matchingSearch.test(item.itemName)) return false;
+      if (searchNeedle && !String(item.itemName || '').toLocaleLowerCase().includes(searchNeedle)) {
+        return false;
+      }
       if (statusFilter === 'expired') return item.expired;
       if (statusFilter === 'expiring_soon') return item.expiringSoon;
       return statusFilter === 'all' || item.computedStatus === statusFilter;
@@ -116,7 +153,7 @@ export const getPharmacyOverview = async (req, res) => {
       summaryCards,
       expiryWarningDays,
       stockTable: filteredStock,
-      purchaseRequests
+      purchaseRequests,
     });
   } catch (error) {
     console.error('Failed to load clinic-head pharmacy overview:', error);
@@ -125,41 +162,61 @@ export const getPharmacyOverview = async (req, res) => {
 };
 
 export const getDispensingReport = async (req, res) => {
-  const range = parseDateRange(req.query.startDate, req.query.endDate);
-  if ((req.query.startDate || req.query.endDate) && !range) {
+  const startDate = typeof req.query?.startDate === 'string' ? req.query.startDate : '';
+  const endDate = typeof req.query?.endDate === 'string' ? req.query.endDate : '';
+  const range = parseDateRange(startDate, endDate);
+  if ((startDate || endDate) && !range) {
     return res.status(400).json({ success: false, message: 'Provide a valid start and end date for the report.' });
   }
 
   try {
-    const match = range ? { dispensedAt: { $gte: range.start, $lte: range.end } } : {};
-    const report = await ClinicDispensingLog.aggregate([
-      { $match: match },
-      {
-        $group: {
-          _id: '$medicineName',
-          totalQuantityDispensed: { $sum: '$quantityDispensed' },
-          totalTimesDispensed: { $sum: 1 },
-          patientCount: { $addToSet: '$dispensedToPatientId' }
-        }
-      },
-      {
-        $project: {
-          _id: 1,
-          totalQuantityDispensed: 1,
-          totalTimesDispensed: 1,
-          patientCount: {
-            $size: {
-              $filter: {
-                input: '$patientCount',
-                as: 'patientId',
-                cond: { $ne: ['$$patientId', ''] }
-              }
-            }
+    const logs = await prisma.clinicDispensingLog.findMany({
+      ...(range
+        ? {
+            where: {
+              dispensedAt: {
+                gte: range.start,
+                lte: range.end,
+              },
+            },
           }
-        }
+        : {}),
+      select: {
+        medicineName: true,
+        quantityDispensed: true,
+        dispensedToPatientId: true,
       },
-      { $sort: { totalQuantityDispensed: -1, _id: 1 } }
-    ]);
+    });
+
+    const groupedMap = new Map();
+    for (const log of logs) {
+      const medName = log.medicineName || 'Unknown Medicine';
+      const entry = groupedMap.get(medName) || {
+        _id: medName,
+        totalQuantityDispensed: 0,
+        totalTimesDispensed: 0,
+        patientIds: new Set(),
+      };
+      entry.totalQuantityDispensed += Number(log.quantityDispensed || 0);
+      entry.totalTimesDispensed += 1;
+      if (typeof log.dispensedToPatientId === 'string' && log.dispensedToPatientId.trim() !== '') {
+        entry.patientIds.add(log.dispensedToPatientId.trim());
+      }
+      groupedMap.set(medName, entry);
+    }
+
+    const report = [...groupedMap.values()]
+      .map(({ _id, totalQuantityDispensed, totalTimesDispensed, patientIds }) => ({
+        _id,
+        totalQuantityDispensed,
+        totalTimesDispensed,
+        patientCount: patientIds.size,
+      }))
+      .sort(
+        (left, right) =>
+          right.totalQuantityDispensed - left.totalQuantityDispensed ||
+          String(left._id).localeCompare(String(right._id))
+      );
 
     return res.status(200).json({ success: true, data: report });
   } catch (error) {

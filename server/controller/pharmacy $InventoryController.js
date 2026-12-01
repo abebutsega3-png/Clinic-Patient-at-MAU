@@ -1,106 +1,147 @@
-const { Medicine, DispensingLog } = require('../models/Pharmacy$ Inventery');
-const ApprovalRequest = require('../models/ApprovalRequest'); // የቀድሞው የመግዣ ጥያቄ ሞዴል
+import prisma from '../db/db.js';
+
+const attachIdAliases = (record) => {
+  if (!record || typeof record !== 'object') return record;
+  const rawId = record.id ?? record._id;
+  return rawId !== undefined ? { ...record, id: String(rawId), _id: String(rawId) } : record;
+};
 
 // 1. የክሊኒክ ኃላፊው የሚያያቸው የፋርማሲ መረጃዎች (Dashboard & Stock View)
-exports.getPharmacyOverview = async (req, res) => {
+export const getPharmacyOverview = async (req, res) => {
   try {
-    const { search, statusFilter } = req.query;
+    const search = typeof req.query?.search === 'string' ? req.query.search.trim() : '';
+    const statusFilter =
+      typeof req.query?.statusFilter === 'string' ? req.query.statusFilter.trim() : '';
+
     const now = new Date();
     const threeMonthsLater = new Date();
     threeMonthsLater.setMonth(now.getMonth() + 3);
 
-    // A. Stock Query Filter
-    let stockQuery = {};
-    if (search) {
-      stockQuery.name = { $regex: search, $options: 'i' };
-    }
+    // A. Stock Query Filter & Purchase Requests
+    const [allMedicinesRows, purchaseRequestRows] = await Promise.all([
+      prisma.medicine.findMany({
+        ...(search
+          ? {
+              where: {
+                name: { contains: search, mode: 'insensitive' },
+              },
+            }
+          : {}),
+        orderBy: { name: 'asc' },
+      }),
+      prisma.clinicApproval.findMany({
+        where: { requestType: 'purchase' },
+        select: {
+          id: true,
+          purchaseDetails: true,
+          status: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+      }),
+    ]);
 
-    const allMedicines = await Medicine.find(stockQuery).sort({ name: 1 });
+    const allMedicines = allMedicinesRows.map(attachIdAliases);
 
     // B. Calculate Dynamic Metrics (Summary Cards)
-    let totalItems = allMedicines.length;
+    const totalItems = allMedicines.length;
     let lowStockCount = 0;
     let expiringSoonCount = 0;
     let outOfStockCount = 0;
 
-    const medicinesWithStatus = allMedicines.map(med => {
+    const medicinesWithStatus = allMedicines.map((med) => {
       let status = 'in_stock';
-      
-      if (med.quantity === 0) {
+      const qty = Number(med.quantity ?? 0);
+      const reorderLevel = Number(med.minReorderLevel ?? 0);
+
+      if (qty === 0) {
         status = 'out_of_stock';
-        outOfStockCount++;
-      } else if (med.quantity <= med.minReorderLevel) {
+        outOfStockCount += 1;
+      } else if (qty <= reorderLevel) {
         status = 'low_stock';
-        lowStockCount++;
+        lowStockCount += 1;
       }
 
-      if (new Date(med.expiryDate) <= threeMonthsLater && med.quantity > 0) {
-        expiringSoonCount++;
+      if (med.expiryDate && new Date(med.expiryDate) <= threeMonthsLater && qty > 0) {
+        expiringSoonCount += 1;
       }
 
       return {
-        ...med._doc,
-        computedStatus: status
+        ...med,
+        computedStatus: status,
       };
     });
 
     // C. Status Filter
-    let filteredMedicines = medicinesWithStatus;
-    if (statusFilter && statusFilter !== 'all') {
-      filteredMedicines = medicinesWithStatus.filter(m => m.computedStatus === statusFilter);
-    }
+    const filteredMedicines =
+      statusFilter && statusFilter !== 'all'
+        ? medicinesWithStatus.filter((m) => m.computedStatus === statusFilter)
+        : medicinesWithStatus;
 
-    // D. Fetch Purchase Requests Status (Read-Only)
-    const purchaseRequests = await ApprovalRequest.find({ requestType: 'purchase' })
-      .select('purchaseDetails status createdAt')
-      .sort({ createdAt: -1 })
-      .limit(10);
+    // D. Purchase Requests Status (Read-Only)
+    const purchaseRequests = purchaseRequestRows.map(attachIdAliases);
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       summaryCards: {
         totalItems,
         lowStockCount,
         expiringSoonCount,
-        outOfStockCount
+        outOfStockCount,
       },
       stockTable: filteredMedicines,
-      purchaseRequests
+      purchaseRequests,
     });
-
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 
 // 2. የመድኃኒት ስርጭት ሪፖርት (Dispensing Report with Date Filter)
-exports.getDispensingReport = async (req, res) => {
+export const getDispensingReport = async (req, res) => {
   try {
-    const { startDate, endDate } = req.query;
+    const startDate = typeof req.query?.startDate === 'string' ? req.query.startDate.trim() : '';
+    const endDate = typeof req.query?.endDate === 'string' ? req.query.endDate.trim() : '';
 
-    let query = {};
-    if (startDate && endDate) {
-      query.dispensedAt = { 
-        $gte: new Date(startDate), 
-        $lte: new Date(endDate) 
-      };
-    }
+    const logs = await prisma.dispensingLog.findMany({
+      ...(startDate && endDate
+        ? {
+            where: {
+              dispensedAt: {
+                gte: new Date(startDate),
+                lte: new Date(endDate),
+              },
+            },
+          }
+        : {}),
+      select: {
+        medicineName: true,
+        quantityDispensed: true,
+      },
+    });
 
     // Grouping & Aggregating Total Quantities Dispensed Per Medicine
-    const report = await DispensingLog.aggregate([
-      { $match: query },
-      {
-        $group: {
-          _id: '$medicineName',
-          totalQuantityDispensed: { $sum: '$quantityDispensed' },
-          totalTimesDispensed: { $sum: 1 }
-        }
-      },
-      { $sort: { totalQuantityDispensed: -1 } }
-    ]);
+    const groupedMap = new Map();
+    for (const log of logs) {
+      const key = log.medicineName || 'Unknown Medicine';
+      const current = groupedMap.get(key) || {
+        _id: key,
+        medicineName: key,
+        totalQuantityDispensed: 0,
+        totalTimesDispensed: 0,
+      };
+      current.totalQuantityDispensed += Number(log.quantityDispensed ?? 0);
+      current.totalTimesDispensed += 1;
+      groupedMap.set(key, current);
+    }
 
-    res.status(200).json({ success: true, data: report });
+    const report = [...groupedMap.values()].sort(
+      (a, b) => b.totalQuantityDispensed - a.totalQuantityDispensed
+    );
+
+    return res.status(200).json({ success: true, data: report });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };

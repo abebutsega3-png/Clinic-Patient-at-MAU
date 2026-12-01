@@ -1,52 +1,62 @@
-const LabRequest = require('../models/LabRequest');
-const PatientQueue = require('../models/PatientQueue');
+import prisma from '../db/db.js';
+
+const attachIdAliases = (record) => {
+  if (!record || typeof record !== 'object') return record;
+  const rawId = record.id ?? record._id;
+  return rawId !== undefined ? { ...record, id: String(rawId), _id: String(rawId) } : record;
+};
 
 // @desc    Create a new lab request and add patient to lab queue
-const createLabRequest = async (req, res) => {
+export const createLabRequest = async (req, res) => {
   try {
-    const { patientId, mrn, studentId, patientName, age, gender, requestBy, tests } = req.body;
+    const { patientId, mrn, studentId, patientName, age, gender, requestBy, tests } = req.body || {};
 
-    const newLabRequest = new LabRequest({
-      patientId,
-      mrn,
-      studentId,
-      patientName,
-      age,
-      gender,
-      requestBy,
-      tests,
-      status: 'Pending'
+    const parsedAge =
+      age === '' || age === undefined || age === null || Number.isNaN(Number(age))
+        ? null
+        : Number(age);
+
+    const createdRequest = await prisma.labRequest.create({
+      data: {
+        ...(patientId !== undefined ? { patientId: String(patientId).trim() } : {}),
+        ...(mrn !== undefined ? { mrn: String(mrn).trim() } : {}),
+        ...(studentId !== undefined ? { studentId: String(studentId).trim() } : {}),
+        ...(patientName !== undefined ? { patientName: String(patientName).trim() } : {}),
+        ...(parsedAge !== null ? { age: parsedAge } : {}),
+        ...(gender !== undefined ? { gender } : {}),
+        ...(requestBy !== undefined ? { requestBy: String(requestBy).trim() } : {}),
+        ...(tests !== undefined ? { tests } : {}),
+        status: 'Pending',
+      },
     });
 
-    const savedRequest = await newLabRequest.save();
+    if (studentId) {
+      await prisma.examinationPatientQueue.updateMany({
+        where: { studentId: String(studentId).trim() },
+        data: { status: 'Waiting for Lab' },
+      });
+    }
 
-    // Update patient status in consultation queue to 'Waiting for Lab'
-    await PatientQueue.findOneAndUpdate(
-      { studentId },
-      { status: 'Waiting for Lab' }
-    );
-
-    res.status(201).json({
+    const savedRequest = attachIdAliases(createdRequest);
+    return res.status(201).json({
       success: true,
       message: 'Laboratory request submitted successfully and sent to lab queue.',
-      data: savedRequest
+      data: savedRequest,
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    return res.status(500).json({ success: false, error: error.message });
   }
 };
 
 // @desc    Get lab requests by patient or status
-const getLabRequests = async (req, res) => {
+export const getLabRequests = async (req, res) => {
   try {
-    const requests = await LabRequest.find().sort({ createdAt: -1 });
-    res.status(200).json({ success: true, count: requests.length, data: requests });
+    const requests = await prisma.labRequest.findMany({
+      orderBy: { createdAt: 'desc' },
+    });
+    const formatted = requests.map(attachIdAliases);
+    return res.status(200).json({ success: true, count: formatted.length, data: formatted });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    return res.status(500).json({ success: false, error: error.message });
   }
-};
-
-module.exports = {
-  createLabRequest,
-  getLabRequests
 };

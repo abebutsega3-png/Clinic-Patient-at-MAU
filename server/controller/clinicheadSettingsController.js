@@ -1,4 +1,4 @@
-import ClinicOperationalSettings from '../module/ClinicOperationalSettings.js';
+import prisma from '../db/db.js';
 
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const shifts = ['morning', 'afternoon', 'night'];
@@ -13,6 +13,12 @@ const isImageData = (value) => (
 
 const validTime = (value) => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 const finiteNumber = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
+
+const attachIdAliases = (record) => {
+  if (!record || typeof record !== 'object') return record;
+  const rawId = record.id ?? record._id;
+  return rawId !== undefined ? { ...record, id: String(rawId), _id: String(rawId) } : record;
+};
 
 const defaultSettings = () => ({
   key: 'clinic',
@@ -123,9 +129,15 @@ const validateSettings = (input) => {
 
 export const getClinicOperationalSettings = async (req, res) => {
   try {
-    let settings = await ClinicOperationalSettings.findOne({ key: 'clinic' }).lean();
-    if (!settings) settings = (await ClinicOperationalSettings.create(defaultSettings())).toObject();
-    return res.status(200).json({ success: true, data: settings });
+    let settings = await prisma.clinicOperationalSettings.findUnique({
+      where: { key: 'clinic' }
+    });
+    if (!settings) {
+      settings = await prisma.clinicOperationalSettings.create({
+        data: defaultSettings()
+      });
+    }
+    return res.status(200).json({ success: true, data: attachIdAliases(settings) });
   } catch (error) {
     console.error('Failed to load clinic operational settings:', error);
     return res.status(500).json({ success: false, message: 'Unable to load clinic settings.' });
@@ -137,7 +149,7 @@ export const updateClinicOperationalSettings = async (req, res) => {
   if (validationError) return res.status(400).json({ success: false, message: validationError });
 
   const { clinicProfile, workingHours, officialMarks, rosterRules, inventoryRules } = req.body;
-  const settings = {
+  const settingsData = {
     clinicProfile: {
       name: clinicProfile.name.trim(),
       address: clinicProfile.address.trim(),
@@ -175,12 +187,15 @@ export const updateClinicOperationalSettings = async (req, res) => {
   };
 
   try {
-    const saved = await ClinicOperationalSettings.findOneAndUpdate(
-      { key: 'clinic' },
-      { $set: settings, $setOnInsert: { key: 'clinic' } },
-      { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
-    ).lean();
-    return res.status(200).json({ success: true, data: saved, message: 'Clinic settings saved.' });
+    const saved = await prisma.clinicOperationalSettings.upsert({
+      where: { key: 'clinic' },
+      create: {
+        key: 'clinic',
+        ...settingsData
+      },
+      update: settingsData
+    });
+    return res.status(200).json({ success: true, data: attachIdAliases(saved), message: 'Clinic settings saved.' });
   } catch (error) {
     console.error('Failed to save clinic operational settings:', error);
     return res.status(500).json({ success: false, message: 'Unable to save clinic settings.' });

@@ -2,13 +2,24 @@ import { useEffect, useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import {
   Activity, ArrowLeft, ArrowRight, CalendarDays, Clock3,
-  FileClock, Filter, Plus, Printer, Search, Users, X,
+  FileClock, Filter, Plus, Printer, RefreshCw, Search, Users, X,
 } from 'lucide-react';
 import { useShiftManagement } from './useShiftManagement.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import {
   DEPARTMENTS, WEEKDAYS, getShiftName, getShiftTime, getStaff, shiftTimesOverlap,
 } from './shiftManagementData.js';
+import { createShift, getShift, listAllShifts, listShifts, updateShift as saveShift, updateShiftStatus } from './shiftApi.js';
+import {
+  cancelShiftAssignment,
+  createShiftAssignment,
+  getActiveDepartments,
+  getAvailableShifts,
+  getAvailableStaff,
+  getShiftAssignment,
+  listShiftAssignments,
+  updateShiftAssignment,
+} from './shiftAssignmentApi.js';
 
 const basePath = '/clinic-head/shift-management';
 const buttonClass = 'inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50';
@@ -41,7 +52,7 @@ const PageHeading = ({ title, description, action }) => (
     {action}
   </div>
 );
-const TableEmpty = ({ message }) => <tr><td colSpan="12" className="px-4 py-10 text-center text-sm text-slate-500">{message}</td></tr>;
+const TableEmpty = ({ message, colSpan = 12 }) => <tr><td colSpan={colSpan} className="px-4 py-10 text-center text-sm text-slate-500">{message}</td></tr>;
 const TableWrapper = ({ children }) => <div className={`${panelClass} overflow-hidden p-0`}><div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm">{children}</table></div></div>;
 const TableHead = ({ children }) => <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500"><tr>{children}</tr></thead>;
 const Th = ({ children }) => <th className="whitespace-nowrap px-4 py-3 font-semibold">{children}</th>;
@@ -133,235 +144,438 @@ function ShiftDashboard() {
 }
 
 function ShiftList() {
-  const { shifts, assignments, addShift, updateShift } = useShiftManagement();
+  const { token } = useAuth();
+  const [shifts, setShifts] = useState([]);
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [sortKey, setSortKey] = useState('name');
   const [sortDirection, setSortDirection] = useState('asc');
   const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ total: 0, filteredCount: 0, totalPages: 1 });
+  const [loading, setLoading] = useState(true);
   const [formShift, setFormShift] = useState(null);
   const [notice, setNotice] = useState('');
-  const pageSize = 5;
-  const filtered = shifts.filter((shift) => `${shift.name} ${shift.id}`.toLowerCase().includes(query.toLowerCase()) && (statusFilter === 'All' || shift.status === statusFilter))
-    .sort((a, b) => String(a[sortKey]).localeCompare(String(b[sortKey])) * (sortDirection === 'asc' ? 1 : -1));
-  const pageItems = filtered.slice((page - 1) * pageSize, page * pageSize);
-  const changeSort = (key) => { if (sortKey === key) setSortDirection((value) => value === 'asc' ? 'desc' : 'asc'); else { setSortKey(key); setSortDirection('asc'); } };
-  const submit = (event) => {
+  const [error, setError] = useState('');
+  const [refreshKey, setRefreshKey] = useState(0);
+  const pageSize = 10;
+
+  useEffect(() => {
+    if (!token) return undefined;
+    let active = true;
+    setLoading(true);
+    setError('');
+    const timer = window.setTimeout(() => {
+      listShifts(token, { page, limit: pageSize, status: statusFilter, search: query, sort: sortKey, direction: sortDirection })
+        .then((result) => {
+          if (!active) return;
+          setShifts(result.data || []);
+          setPagination(result.pagination || { total: 0, filteredCount: 0, totalPages: 1 });
+        })
+        .catch((requestError) => {
+          if (active) setError(requestError.message || 'Unable to load shifts.');
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    }, 250);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [token, page, pageSize, statusFilter, query, sortKey, sortDirection, refreshKey]);
+
+  const changeSort = (key) => {
+    if (sortKey === key) setSortDirection((value) => value === 'asc' ? 'desc' : 'asc');
+    else { setSortKey(key); setSortDirection('asc'); }
+  };
+  const submit = async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const name = String(form.get('name') || '').trim();
+    const shiftName = String(form.get('shiftName') || '').trim();
     const startTime = String(form.get('startTime') || '').trim();
     const endTime = String(form.get('endTime') || '').trim();
-    if (!name || !calculateDuration(startTime, endTime)) { setNotice('Enter a shift name and valid, different Ethiopian clock start and end times.'); return; }
     const workingDays = form.getAll('workingDays');
-    if (!workingDays.length) { setNotice('Select at least one working day.'); return; }
+    if (!shiftName) { setError('Shift name is required.'); return; }
+    if (!/^([1-9]|1[0-2]):[0-5]\d$/.test(startTime) || !/^([1-9]|1[0-2]):[0-5]\d$/.test(endTime)) {
+      setError('Enter valid Ethiopian clock times from 1:00 to 12:59.');
+      return;
+    }
+    if (!calculateDuration(startTime, endTime)) { setError('Start time and end time must be different.'); return; }
+    if (!workingDays.length) { setError('Select at least one working day.'); return; }
     const payload = {
-      ...(formShift || {}),
-      name, startTime, endTime,
+      shiftName,
+      startTime,
+      endTime,
       breakDuration: Number(form.get('breakDuration')),
       gracePeriod: Number(form.get('gracePeriod')),
       workingDays,
       description: String(form.get('description') || ''),
       status: String(form.get('status') || 'Active'),
-      duration: calculateDuration(startTime, endTime),
     };
-    if (formShift?.id) updateShift(payload); else addShift(payload);
-    setFormShift(null);
-    setNotice('Shift saved successfully.');
+    if (payload.breakDuration < 0 || payload.gracePeriod < 0) { setError('Break duration and grace period cannot be negative.'); return; }
+    try {
+      setError('');
+      if (formShift.id) await saveShift(token, formShift.id, payload);
+      else await createShift(token, payload);
+      setNotice(formShift.id ? 'Shift updated successfully.' : 'Shift created successfully.');
+      setFormShift(null);
+      setRefreshKey((value) => value + 1);
+    } catch (requestError) {
+      setError(requestError.message || 'Unable to save shift.');
+    }
   };
-  const deactivate = (shift) => {
-    if (window.confirm(`Deactivate ${shift.name}?`)) { updateShift({ ...shift, status: 'Inactive' }); setNotice(`${shift.name} deactivated.`); }
+  const openDetails = async (shift) => {
+    try {
+      const result = await getShift(token, shift.id);
+      setFormShift({ ...result.data, viewOnly: true });
+    } catch (requestError) {
+      setError(requestError.message || 'Unable to load shift details.');
+    }
+  };
+  const changeStatus = async (shift) => {
+    if (shift.status === 'Active' && !window.confirm(`Deactivate ${shift.shiftName}?`)) return;
+    try {
+      await updateShiftStatus(token, shift.id, shift.status === 'Active' ? 'Inactive' : 'Active');
+      setNotice(`${shift.shiftName} ${shift.status === 'Active' ? 'deactivated' : 'activated'} successfully.`);
+      setRefreshKey((value) => value + 1);
+    } catch (requestError) {
+      setError(requestError.message || 'Unable to update shift status.');
+    }
   };
   return (
     <div>
-      <PageHeading title="Shift List" description="Create, review, and manage clinic shift definitions." action={<button className={buttonClass} type="button" onClick={() => { setNotice(''); setFormShift({}); }}><Plus size={16} /> Create New Shift</button>} />
+      <PageHeading title="Shift List" description="Create, review, and manage clinic shift definitions." action={<button className={buttonClass} type="button" onClick={() => { setNotice(''); setError(''); setFormShift({}); }}><Plus size={16} /> Create New Shift</button>} />
       <ShiftManagementTabs />
       {notice && <p role="status" className="mb-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{notice}</p>}
-      <div className={`${panelClass} mb-4 flex flex-wrap gap-3`}>
-        <label className="relative min-w-48 flex-1"><Search className="absolute left-3 top-2.5 text-slate-400" size={16} /><input className={`${inputClass} pl-9`} value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Search shifts" aria-label="Search shifts" /></label>
+      {error && <p role="alert" className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
+      <div className={`${panelClass} mb-4 flex flex-wrap items-end gap-3`}>
+        <label className="relative min-w-48 flex-1"><span className="sr-only">Search shifts</span><Search className="absolute left-3 top-2.5 text-slate-400" size={16} /><input className={`${inputClass} pl-9`} value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Search by Shift ID or name" /></label>
         <label className="flex items-center gap-2 text-xs text-slate-500"><Filter size={15} /><select className={inputClass} value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }} aria-label="Filter by shift status"><option>All</option><option>Active</option><option>Inactive</option></select></label>
+        <button type="button" className={secondaryButtonClass} onClick={() => setRefreshKey((value) => value + 1)}><RefreshCw size={15} /> Refresh</button>
       </div>
       <TableWrapper>
-        <TableHead><Th>Shift ID</Th><Th><button onClick={() => changeSort('name')}>Shift Name {sortKey === 'name' ? (sortDirection === 'asc' ? '↑' : '↓') : ''}</button></Th><Th>Start Time (Ethiopian clock)</Th><Th>End Time (Ethiopian clock)</Th><Th>Duration</Th><Th>Break</Th><Th>Grace</Th><Th>Working Days</Th><Th>Assigned</Th><Th>Status</Th><Th>Actions</Th></TableHead>
-        <tbody>{pageItems.length ? pageItems.map((shift) => <tr key={shift.id} className="hover:bg-slate-50/70"><Td>{shift.id}</Td><Td className="font-semibold">{shift.name}</Td><Td>{shift.startTime}</Td><Td>{shift.endTime}</Td><Td>{shift.duration || '—'}</Td><Td>{shift.breakDuration} min</Td><Td>{shift.gracePeriod} min</Td><Td>{shift.workingDays.join(', ')}</Td><Td>{assignments.filter((item) => item.shiftId === shift.id && item.status === 'Active').length}</Td><Td><StatusBadge status={shift.status} /></Td><Td><div className="flex gap-2"><button className="text-xs font-semibold text-blue-700" onClick={() => setFormShift({ ...shift, viewOnly: true })}>View</button><button className="text-xs font-semibold text-blue-700" onClick={() => setFormShift(shift)}>Edit</button><button className="text-xs font-semibold text-rose-600" onClick={() => deactivate(shift)} disabled={shift.status !== 'Active'}>Deactivate</button></div></Td></tr>) : <TableEmpty message="No shifts match these filters." />}</tbody>
+        <TableHead><Th>Shift ID</Th><Th><button type="button" onClick={() => changeSort('name')}>Shift Name {sortKey === 'name' ? (sortDirection === 'asc' ? '↑' : '↓') : ''}</button></Th><Th><button type="button" onClick={() => changeSort('startTime')}>Start Time {sortKey === 'startTime' ? (sortDirection === 'asc' ? '↑' : '↓') : ''}</button></Th><Th>End Time</Th><Th>Duration</Th><Th>Break Duration</Th><Th>Grace Period</Th><Th>Working Days</Th><Th>Assigned Staff</Th><Th>Status</Th><Th>Actions</Th></TableHead>
+        <tbody>{loading ? <TableEmpty colSpan={11} message="Loading shifts..." /> : shifts.length ? shifts.map((shift) => <tr key={shift.id} className="hover:bg-slate-50/70"><Td>{shift.shiftId}</Td><Td className="font-semibold">{shift.shiftName}</Td><Td>{shift.startTime}</Td><Td>{shift.endTime}</Td><Td>{shift.duration}</Td><Td>{shift.breakDuration} min</Td><Td>{shift.gracePeriod} min</Td><Td>{shift.workingDays.join(', ')}</Td><Td>{shift.assignedStaff}</Td><Td><StatusBadge status={shift.status} /></Td><Td><div className="flex gap-2"><button type="button" className="text-xs font-semibold text-blue-700" onClick={() => openDetails(shift)}>View</button><button type="button" className="text-xs font-semibold text-blue-700" onClick={() => { setError(''); setNotice(''); setFormShift({ ...shift }); }}>Edit</button><button type="button" className={`text-xs font-semibold ${shift.status === 'Active' ? 'text-rose-600' : 'text-emerald-700'}`} onClick={() => changeStatus(shift)}>{shift.status === 'Active' ? 'Deactivate' : 'Activate'}</button></div></Td></tr>) : <TableEmpty colSpan={11} message="No shifts match these filters." />}</tbody>
       </TableWrapper>
-      <div className="mt-3 flex items-center justify-between text-sm text-slate-500"><span>{filtered.length ? `Showing ${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, filtered.length)} of ${filtered.length}` : 'No results'}</span><div className="flex gap-2"><button className={secondaryButtonClass} disabled={page === 1} onClick={() => setPage((value) => value - 1)}>Previous</button><button className={secondaryButtonClass} disabled={page * pageSize >= filtered.length} onClick={() => setPage((value) => value + 1)}>Next</button></div></div>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-500"><span>{pagination.filteredCount ? `Showing ${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, pagination.filteredCount)} of ${pagination.filteredCount} filtered (${pagination.total} total)` : 'No results'}</span><div className="flex gap-2"><button type="button" className={secondaryButtonClass} disabled={page === 1} onClick={() => setPage((value) => value - 1)}>Previous</button><button type="button" className={secondaryButtonClass} disabled={page >= pagination.totalPages} onClick={() => setPage((value) => value + 1)}>Next</button></div></div>
       {formShift && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="dialog" aria-modal="true" aria-label={formShift.viewOnly ? 'Shift details' : 'Shift form'}><form onSubmit={submit} className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl"><div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-bold text-slate-900">{formShift.viewOnly ? 'Shift Details' : formShift.id ? 'Edit Shift' : 'Create New Shift'}</h2><button type="button" onClick={() => setFormShift(null)} aria-label="Close"><X size={20} /></button></div>
-        <fieldset disabled={formShift.viewOnly} className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-semibold text-slate-600">Shift Name<input name="name" required defaultValue={formShift.name || ''} className={`${inputClass} mt-1`} /></label><label className="text-xs font-semibold text-slate-600">Start Time (Ethiopian clock)<input name="startTime" required defaultValue={formShift.startTime || ''} className={`${inputClass} mt-1`} placeholder="2:30" /></label><label className="text-xs font-semibold text-slate-600">End Time (Ethiopian clock)<input name="endTime" required defaultValue={formShift.endTime || ''} className={`${inputClass} mt-1`} placeholder="6:30" /></label><label className="text-xs font-semibold text-slate-600">Break Duration (minutes)<input name="breakDuration" type="number" min="0" required defaultValue={formShift.breakDuration ?? 30} className={`${inputClass} mt-1`} /></label><label className="text-xs font-semibold text-slate-600">Grace Period (minutes)<input name="gracePeriod" type="number" min="0" required defaultValue={formShift.gracePeriod ?? 10} className={`${inputClass} mt-1`} /></label><label className="text-xs font-semibold text-slate-600">Status<select name="status" defaultValue={formShift.status || 'Active'} className={`${inputClass} mt-1`}><option>Active</option><option>Inactive</option></select></label><div className="sm:col-span-2"><p className="mb-2 text-xs font-semibold text-slate-600">Working Days</p><div className="flex flex-wrap gap-3">{WEEKDAYS.map((day) => <label key={day} className="flex items-center gap-1 text-xs text-slate-600"><input name="workingDays" type="checkbox" value={day} defaultChecked={(formShift.workingDays || []).includes(day)} />{day.slice(0, 3)}</label>)}</div></div><label className="text-xs font-semibold text-slate-600 sm:col-span-2">Description<textarea name="description" rows="3" defaultValue={formShift.description || ''} className={`${inputClass} mt-1`} /></label></fieldset>
-        <div className="mt-5 flex justify-end gap-2"><button type="button" className={secondaryButtonClass} onClick={() => setFormShift(null)}>Cancel</button>{!formShift.viewOnly && <button className={buttonClass} type="submit">Save Shift</button>}</div>
+        <fieldset disabled={formShift.viewOnly} className="grid gap-3 sm:grid-cols-2">
+          {formShift.viewOnly && <label className="text-xs font-semibold text-slate-600">Shift ID<input value={formShift.shiftId || ''} readOnly className={`${inputClass} mt-1`} /></label>}
+          <label className="text-xs font-semibold text-slate-600">Shift Name<input name="shiftName" required defaultValue={formShift.shiftName || ''} className={`${inputClass} mt-1`} /></label>
+          <label className="text-xs font-semibold text-slate-600">Start Time (Ethiopian clock)<input name="startTime" required defaultValue={formShift.startTime || ''} className={`${inputClass} mt-1`} placeholder="2:30" /></label>
+          <label className="text-xs font-semibold text-slate-600">End Time (Ethiopian clock)<input name="endTime" required defaultValue={formShift.endTime || ''} className={`${inputClass} mt-1`} placeholder="6:30" /></label>
+          {formShift.viewOnly && <label className="text-xs font-semibold text-slate-600">Duration<input value={formShift.duration || ''} readOnly className={`${inputClass} mt-1`} /></label>}
+          <label className="text-xs font-semibold text-slate-600">Break Duration (minutes)<input name="breakDuration" type="number" min="0" required defaultValue={formShift.breakDuration ?? 30} className={`${inputClass} mt-1`} /></label>
+          <label className="text-xs font-semibold text-slate-600">Grace Period (minutes)<input name="gracePeriod" type="number" min="0" required defaultValue={formShift.gracePeriod ?? 10} className={`${inputClass} mt-1`} /></label>
+          <label className="text-xs font-semibold text-slate-600">Status<select name="status" defaultValue={formShift.status || 'Active'} className={`${inputClass} mt-1`}><option>Active</option><option>Inactive</option></select></label>
+          {formShift.viewOnly && <label className="text-xs font-semibold text-slate-600">Assigned Staff<input value={formShift.assignedStaff ?? 0} readOnly className={`${inputClass} mt-1`} /></label>}
+          <div className="sm:col-span-2"><p className="mb-2 text-xs font-semibold text-slate-600">Working Days</p><div className="flex flex-wrap gap-3">{WEEKDAYS.map((day) => <label key={day} className="flex items-center gap-1 text-xs text-slate-600"><input name="workingDays" type="checkbox" value={day} defaultChecked={(formShift.workingDays || []).includes(day)} />{day.slice(0, 3)}</label>)}</div></div>
+          <label className="text-xs font-semibold text-slate-600 sm:col-span-2">Description<textarea name="description" rows="3" defaultValue={formShift.description || ''} className={`${inputClass} mt-1`} /></label>
+          {formShift.viewOnly && <div className="sm:col-span-2 grid grid-cols-2 gap-3 text-xs text-slate-600"><p><strong>Created:</strong> {formShift.createdAt ? new Date(formShift.createdAt).toLocaleString() : '—'}</p><p><strong>Last updated:</strong> {formShift.updatedAt ? new Date(formShift.updatedAt).toLocaleString() : '—'}</p></div>}
+        </fieldset>
+        <div className="mt-5 flex justify-end gap-2"><button type="button" className={secondaryButtonClass} onClick={() => setFormShift(null)}>{formShift.viewOnly ? 'Close' : 'Cancel'}</button>{!formShift.viewOnly && <button className={buttonClass} type="submit">Save Shift</button>}</div>
       </form></div>}
     </div>
   );
 }
 
 function AssignStaff() {
-  const { staff, shifts, assignments, addAssignment, deactivateAssignment, upsertStaff } = useShiftManagement();
   const { token } = useAuth();
   const [eligibleStaff, setEligibleStaff] = useState([]);
-  const [staffLoading, setStaffLoading] = useState(true);
-  const [staffError, setStaffError] = useState('');
-  const [staffRetry, setStaffRetry] = useState(0);
-  const [selectedId, setSelectedId] = useState('');
-  const [editId, setEditId] = useState('');
+  const [departmentOptions, setDepartmentOptions] = useState([]);
+  const [shifts, setShifts] = useState([]);
+  const [assignments, setAssignments] = useState([]);
+  const [staffAssignments, setStaffAssignments] = useState([]);
+  const [conflictLookupError, setConflictLookupError] = useState('');
+  const [optionsLoading, setOptionsLoading] = useState(true);
+  const [optionsError, setOptionsError] = useState('');
+  const [formAssignment, setFormAssignment] = useState(null);
+  const [selectedStaffId, setSelectedStaffId] = useState('');
+  const [formValues, setFormValues] = useState({
+    shiftId: '',
+    startDate: '',
+    endDate: '',
+    workingDays: [],
+    assignmentType: 'Regular',
+    notes: '',
+  });
+  const [details, setDetails] = useState(null);
+  const [query, setQuery] = useState('');
+  const [departmentFilter, setDepartmentFilter] = useState('All');
+  const [shiftFilter, setShiftFilter] = useState('All');
+  const [statusFilter, setStatusFilter] = useState('All');
+  const [sortKey, setSortKey] = useState('startDate');
+  const [sortDirection, setSortDirection] = useState('desc');
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ total: 0, filteredCount: 0, totalPages: 1 });
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const selectedStaff = eligibleStaff.find((item) => item.id === selectedId);
-  const editAssignment = assignments.find((item) => item.id === editId);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const pageSize = 10;
+  const selectedStaff = eligibleStaff.find((item) => item.id === selectedStaffId);
+  const selectedShift = shifts.find((item) => item.id === formValues.shiftId);
+  const departments = [...new Set([
+    ...departmentOptions,
+    ...eligibleStaff.map((member) => member.department),
+    ...assignments.map((item) => item.department),
+  ].filter(Boolean))].sort();
+
   useEffect(() => {
     if (!token) return undefined;
     let active = true;
-    fetch('/api/roster/staff?status=All', {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then(async (response) => {
-        let result;
-        try {
-          result = await response.json();
-        } catch {
-          throw new Error('The staff service returned an unreadable response.');
-        }
-        if (!response.ok) throw new Error(result.message || `Unable to load staff (${response.status}).`);
-        if (!result.success || !Array.isArray(result.data)) {
-          throw new Error(result.message || 'The staff service returned an invalid staff list.');
-        }
-        return result.data
-          .filter((member) => {
-            const role = String(member.roleLabel || member.role || member.position || '')
-              .trim()
-              .toLowerCase()
-              .replace(/[_-]+/g, ' ');
-            const status = String(member.status || 'Active').trim().toLowerCase();
-            return member._id
-              && status === 'active'
-              && DEPARTMENTS.includes(member.department)
-              && !['student', 'admin', 'system admin', 'clinic head'].includes(role);
-          })
-          .map((member) => ({
-            ...member,
-            id: String(member._id),
-            staffCode: member.employeeId || member.username || String(member._id),
-            name: member.name || member.username || 'Unnamed staff member',
-            position: member.roleLabel || member.role || member.position || 'Clinic staff',
-            active: true,
-          }));
-      })
-      .then((members) => {
-        if (active) {
-          setEligibleStaff(members);
-          setStaffError('');
-        }
+    setOptionsLoading(true);
+    setOptionsError('');
+    Promise.all([getAvailableStaff(token), listAllShifts(token), getActiveDepartments(token)])
+      .then(([staffResult, shiftResult, departmentResult]) => {
+        if (!active) return;
+        setEligibleStaff((staffResult.data || []).map((member) => ({
+          ...member,
+          id: String(member.id || member._id),
+          staffCode: member.staffCode || member.employeeId || member.username || String(member.id || member._id),
+          name: member.name || member.username || 'Unnamed staff member',
+          position: member.position || member.roleLabel || member.role || 'Clinic staff',
+        })));
+        setShifts(shiftResult.map((shift) => ({
+          ...shift,
+          id: String(shift.id || shift._id),
+          name: shift.shiftName || shift.name,
+        })));
+        setDepartmentOptions((departmentResult.data || [])
+          .map((department) => department.name)
+          .filter(Boolean));
       })
       .catch((loadError) => {
-        console.error('Failed to load eligible shift staff:', loadError);
-        if (active) setStaffError(loadError.message || 'Unable to load eligible staff.');
+        if (active) setOptionsError(loadError.message || 'Unable to load eligible staff and shifts.');
       })
       .finally(() => {
-        if (active) setStaffLoading(false);
+        if (active) setOptionsLoading(false);
       });
     return () => { active = false; };
-  }, [staffRetry, token]);
-  const selectStaff = (id) => {
-    setSelectedId(id);
-    const existing = assignments.find((item) => item.staffId === id && item.status === 'Active');
-    setEditId(existing?.id || '');
-  };
-  const onSubmit = (event) => {
-    event.preventDefault();
-    const update = event.nativeEvent.submitter?.value === 'update';
-    const values = new FormData(event.currentTarget);
-    const workingDays = values.getAll('workingDays');
-    const assignment = {
-      staffId: String(values.get('staffId')),
-      shiftId: String(values.get('shiftId')),
-      department: String(values.get('department')),
-      startDate: String(values.get('startDate')),
-      endDate: String(values.get('endDate') || ''),
-      workingDays,
-      status: String(values.get('status')),
-    };
-    if (!workingDays.length) { setError('Select at least one working day.'); return; }
-    if (assignment.endDate && assignment.endDate < assignment.startDate) { setError('End date must be on or after the start date.'); return; }
-    const candidateShift = shifts.find((item) => item.id === assignment.shiftId);
-    const overlaps = assignments.some((item) => item.status === 'Active' && item.staffId === assignment.staffId && item.id !== (update ? editId : '') &&
-      (!item.endDate || item.endDate >= assignment.startDate) && (!assignment.endDate || assignment.endDate >= item.startDate) &&
-      item.workingDays.some((day) => workingDays.includes(day)) &&
-      shiftTimesOverlap(shifts.find((shift) => shift.id === item.shiftId), candidateShift));
-    if (overlaps) { setError('This staff member already has an overlapping assignment on one or more selected working days.'); return; }
-    upsertStaff(selectedStaff);
-    addAssignment(assignment, update ? editId : '');
-    setNotice(update ? 'Assignment updated successfully.' : 'Staff assigned successfully.');
+  }, [token, refreshKey]);
+
+  useEffect(() => {
+    if (!token) return undefined;
+    let active = true;
+    setLoading(true);
+    const timer = window.setTimeout(() => {
+      listShiftAssignments(token, {
+        page, limit: pageSize, search: query, department: departmentFilter,
+        shift: shiftFilter, status: statusFilter, sort: sortKey, direction: sortDirection,
+      })
+        .then((result) => {
+          if (!active) return;
+          setAssignments(result.data || []);
+          setPagination(result.pagination || { total: 0, filteredCount: 0, totalPages: 1 });
+        })
+        .catch((loadError) => {
+          if (active) setError(loadError.message || 'Unable to load assignments.');
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    }, 200);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [token, page, pageSize, query, departmentFilter, shiftFilter, statusFilter, sortKey, sortDirection, refreshKey]);
+
+  useEffect(() => {
+    if (!token || !selectedStaff) {
+      setStaffAssignments([]);
+      setConflictLookupError('');
+      return undefined;
+    }
+    let active = true;
+    setStaffAssignments([]);
+    setConflictLookupError('');
+    listShiftAssignments(token, {
+      page: 1,
+      limit: 100,
+      staffId: selectedStaff.id,
+      status: 'Active',
+    })
+      .then((result) => {
+        if (active) {
+          setStaffAssignments((result.data || []).filter((item) => item.staffId === selectedStaff.id));
+        }
+      })
+      .catch((lookupError) => {
+        if (active) setConflictLookupError(lookupError.message || 'Unable to check this staff member’s existing assignments.');
+      });
+    return () => { active = false; };
+  }, [token, selectedStaff]);
+
+  const updateFormValue = (key, value) => setFormValues((current) => ({ ...current, [key]: value }));
+  const clearForm = () => {
+    setFormAssignment(null);
+    setSelectedStaffId('');
+    setFormValues({ shiftId: '', startDate: '', endDate: '', workingDays: [], assignmentType: 'Regular', notes: '' });
     setError('');
-    if (!update) { setSelectedId(''); setEditId(''); event.currentTarget.reset(); }
   };
-  const cancel = () => { setSelectedId(''); setEditId(''); setNotice(''); setError(''); };
+  const beginNew = () => {
+    setNotice('');
+    setError('');
+    setSelectedStaffId('');
+    setFormValues({ shiftId: '', startDate: '', endDate: '', workingDays: [], assignmentType: 'Regular', notes: '' });
+    setFormAssignment({});
+  };
+  const beginEdit = (assignment, reassign = false) => {
+    setError('');
+    setNotice('');
+    setFormAssignment({ ...assignment, reassign });
+    setSelectedStaffId(assignment.staffId);
+    setFormValues({
+      shiftId: assignment.shiftId,
+      startDate: assignment.startDate,
+      endDate: assignment.endDate || '',
+      workingDays: assignment.workingDays || [],
+      assignmentType: assignment.assignmentType || 'Regular',
+      notes: assignment.notes || '',
+    });
+  };
+  const onSubmit = async (event) => {
+    event.preventDefault();
+    if (!selectedStaff || selectedStaff.status !== 'Active') { setError('Select an active staff member.'); return; }
+    if (!selectedShift || selectedShift.status !== 'Active') { setError('Select an active shift.'); return; }
+    if (!formValues.startDate) { setError('Start date is required.'); return; }
+    if (formValues.endDate && formValues.endDate < formValues.startDate) { setError('End date must be on or after the start date.'); return; }
+    if (!formValues.workingDays.length) { setError('Select at least one working day.'); return; }
+    const payload = {
+      staffId: selectedStaffId,
+      shiftId: formValues.shiftId,
+      startDate: formValues.startDate,
+      endDate: formValues.endDate || null,
+      workingDays: formValues.workingDays,
+      assignmentType: formValues.assignmentType,
+      notes: formValues.notes,
+    };
+    try {
+      setSaving(true);
+      setError('');
+      if (formAssignment?.id) await updateShiftAssignment(token, formAssignment.id, payload);
+      else await createShiftAssignment(token, payload);
+      setNotice(formAssignment?.id ? 'Assignment updated successfully.' : 'Staff assigned successfully.');
+      clearForm();
+      setPage(1);
+      setRefreshKey((current) => current + 1);
+    } catch (saveError) {
+      setError(saveError.message || 'Unable to save the assignment.');
+    } finally {
+      setSaving(false);
+    }
+  };
+  const viewAssignment = async (assignment) => {
+    try {
+      const result = await getShiftAssignment(token, assignment.id);
+      setDetails(result.data);
+    } catch (detailError) {
+      setError(detailError.message || 'Unable to load assignment details.');
+    }
+  };
+  const cancelAssignment = async (assignment) => {
+    if (!window.confirm(`Cancel assignment ${assignment.assignmentId} for ${assignment.staffName}?`)) return;
+    try {
+      await cancelShiftAssignment(token, assignment.id);
+      setNotice(`${assignment.assignmentId} cancelled. Assignment history was preserved.`);
+      setRefreshKey((current) => current + 1);
+    } catch (cancelError) {
+      setError(cancelError.message || 'Unable to cancel assignment.');
+    }
+  };
+  const toggleDay = (day) => updateFormValue('workingDays', formValues.workingDays.includes(day)
+    ? formValues.workingDays.filter((item) => item !== day)
+    : [...formValues.workingDays, day]);
+  const potentialConflict = staffAssignments.some((item) => (
+    formValues.startDate
+    && selectedShift
+    && item.id !== formAssignment?.id
+    && item.status === 'Active'
+    && (!item.endDate || item.endDate >= formValues.startDate)
+    && (!formValues.endDate || formValues.endDate >= item.startDate)
+    && (item.workingDays || []).some((day) => formValues.workingDays.includes(day))
+    && shiftTimesOverlap(shifts.find((shift) => shift.id === item.shiftId), selectedShift)
+  ));
+  const setSort = (key) => {
+    if (sortKey === key) setSortDirection((value) => value === 'asc' ? 'desc' : 'asc');
+    else { setSortKey(key); setSortDirection('asc'); }
+  };
+
   return (
     <div>
-      <PageHeading title="Assign Staff to Shift" description="Assign eligible active staff and prevent overlapping shift dates." />
+      <PageHeading title="Assign Staff to Shift" description="Assign clinic staff to shifts and manage their working schedules." action={!formAssignment && <button className={buttonClass} type="button" onClick={beginNew}><Plus size={16} /> New Assignment</button>} />
       <ShiftManagementTabs />
-      {staffError && <div role="alert" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700"><span>{staffError}</span><button type="button" className="font-semibold underline" onClick={() => { setStaffLoading(true); setStaffRetry((value) => value + 1); }}>Retry</button></div>}
       {notice && <p role="status" className="mb-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{notice}</p>}
       {error && <p role="alert" className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
-      <form className={panelClass} onSubmit={(event) => onSubmit(event, Boolean(editId))}>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <label className="text-xs font-semibold text-slate-600">Select Staff<select name="staffId" className={`${inputClass} mt-1`} value={selectedId} onChange={(event) => selectStaff(event.target.value)} disabled={staffLoading || Boolean(staffError) || !eligibleStaff.length} required><option value="">{staffLoading ? 'Loading active clinic staff...' : staffError ? 'Unable to load staff' : eligibleStaff.length ? 'Choose active staff' : 'No active eligible staff found'}</option>{eligibleStaff.map((member) => <option key={member.id} value={member.id}>{member.name} · {member.staffCode}</option>)}</select></label>
-          <label className="text-xs font-semibold text-slate-600">Staff ID<input className={`${inputClass} mt-1 bg-slate-50`} readOnly value={selectedStaff?.staffCode || ''} /></label>
-          <label className="text-xs font-semibold text-slate-600">Staff Name<input className={`${inputClass} mt-1 bg-slate-50`} readOnly value={selectedStaff?.name || ''} /></label>
-          <label className="text-xs font-semibold text-slate-600">Position<input className={`${inputClass} mt-1 bg-slate-50`} readOnly value={selectedStaff?.position || ''} /></label>
-          <label className="text-xs font-semibold text-slate-600">Department<select name="department" className={`${inputClass} mt-1`} defaultValue={selectedStaff?.department || ''} key={selectedId} required><option value="">Choose department</option>{DEPARTMENTS.map((department) => <option key={department}>{department}</option>)}</select></label>
-          <label className="text-xs font-semibold text-slate-600">Select Shift<select name="shiftId" className={`${inputClass} mt-1`} defaultValue={editAssignment?.shiftId || ''} key={`${selectedId}-${editId}`} required><option value="">Choose shift</option>{shifts.filter((item) => item.status === 'Active').map((shift) => <option key={shift.id} value={shift.id}>{shift.name} · {shift.startTime}–{shift.endTime} Ethiopian clock</option>)}</select></label>
-          <label className="text-xs font-semibold text-slate-600">Start Date<input name="startDate" type="date" defaultValue={editAssignment?.startDate || ''} key={`${editId}-start`} className={`${inputClass} mt-1`} required /></label>
-          <label className="text-xs font-semibold text-slate-600">End Date (optional)<input name="endDate" type="date" defaultValue={editAssignment?.endDate || ''} key={`${editId}-end`} className={`${inputClass} mt-1`} /></label>
-          <label className="text-xs font-semibold text-slate-600">Assignment Status<select name="status" className={`${inputClass} mt-1`} defaultValue={editAssignment?.status || 'Active'} key={`${editId}-status`}><option>Active</option><option>Inactive</option></select></label>
-          <fieldset className="sm:col-span-2 lg:col-span-3"><legend className="mb-2 text-xs font-semibold text-slate-600">Working Days</legend><div className="flex flex-wrap gap-x-4 gap-y-2">{WEEKDAYS.map((day) => <label key={day} className="flex items-center gap-1.5 text-xs text-slate-600"><input name="workingDays" type="checkbox" value={day} defaultChecked={(editAssignment?.workingDays || []).includes(day)} key={`${editId}-${day}`} />{day}</label>)}</div></fieldset>
-        </div>
-        <div className="mt-5 flex flex-wrap gap-2"><button type="submit" name="action" value="assign" className={buttonClass} disabled={!selectedId}>Assign Shift</button><button type="submit" name="action" value="update" className={secondaryButtonClass} disabled={!editId || !selectedId}>Update Assignment</button><button type="button" className={secondaryButtonClass} onClick={cancel}>Cancel</button></div>
-      </form>
-      <section className={`${panelClass} mt-4`}>
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-bold text-slate-800">Current Assignments</h2>
-            <p className="mt-1 text-xs text-slate-500">Active staff shift assignments</p>
+      {optionsError && <div role="alert" className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{optionsError} <button type="button" className="font-semibold underline" onClick={() => setRefreshKey((value) => value + 1)}>Retry</button></div>}
+      <div className={`${panelClass} mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4`}>
+        <label className="relative"><span className="sr-only">Search assignments</span><Search className="absolute left-3 top-2.5 text-slate-400" size={16} /><input className={`${inputClass} pl-9`} value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Search ID, staff or shift" /></label>
+        <label className="text-xs font-semibold text-slate-600">Department<select className={`${inputClass} mt-1`} value={departmentFilter} onChange={(event) => { setDepartmentFilter(event.target.value); setPage(1); }}><option value="All">All departments</option>{departments.map((department) => <option key={department}>{department}</option>)}</select></label>
+        <label className="text-xs font-semibold text-slate-600">Shift<select className={`${inputClass} mt-1`} value={shiftFilter} onChange={(event) => { setShiftFilter(event.target.value); setPage(1); }}><option value="All">All shifts</option>{shifts.map((shift) => <option key={shift.id} value={shift.id}>{shift.name} ({shift.status})</option>)}</select></label>
+        <label className="text-xs font-semibold text-slate-600">Status<select className={`${inputClass} mt-1`} value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}><option value="All">All statuses</option><option>Active</option><option>Cancelled</option></select></label>
+      </div>
+      <TableWrapper>
+        <TableHead>
+          <Th><button type="button" onClick={() => setSort('assignmentId')}>Assignment ID {sortKey === 'assignmentId' ? (sortDirection === 'asc' ? '↑' : '↓') : ''}</button></Th><Th>Staff ID</Th><Th><button type="button" onClick={() => setSort('staffName')}>Staff Name {sortKey === 'staffName' ? (sortDirection === 'asc' ? '↑' : '↓') : ''}</button></Th>
+          <Th>Position</Th><Th>Department</Th><Th>Shift Name</Th><Th>Start Time</Th><Th>End Time</Th><Th>Working Days</Th>
+          <Th><button type="button" onClick={() => setSort('startDate')}>Start Date {sortKey === 'startDate' ? (sortDirection === 'asc' ? '↑' : '↓') : ''}</button></Th>
+          <Th>End Date</Th><Th>Type</Th><Th>Status</Th><Th>Actions</Th>
+        </TableHead>
+        <tbody>
+          {loading ? <TableEmpty colSpan={14} message="Loading assignments..." /> : assignments.length ? assignments.map((item) => (
+            <tr key={item.id} className="hover:bg-slate-50/70">
+              <Td>{item.assignmentId}</Td><Td>{item.staffCode}</Td><Td className="font-semibold">{item.staffName}</Td><Td>{item.position}</Td><Td>{item.department}</Td>
+              <Td>{item.shiftName}</Td><Td>{item.startTime} Ethiopian clock</Td><Td>{item.endTime} Ethiopian clock</Td><Td>{(item.workingDays || []).join(', ')}</Td>
+              <Td>{item.startDate}</Td><Td>{item.endDate || 'Ongoing'}</Td><Td>{item.assignmentType}</Td><Td><StatusBadge status={item.status} /></Td>
+              <Td><div className="flex flex-wrap gap-2">
+                <button type="button" className="text-xs font-semibold text-blue-700" onClick={() => viewAssignment(item)}>View</button>
+                {item.status === 'Active' && <>
+                  <button type="button" className="text-xs font-semibold text-blue-700" onClick={() => beginEdit(item)}>Edit</button>
+                  <button type="button" className="text-xs font-semibold text-indigo-700" onClick={() => beginEdit(item, true)}>Reassign Shift</button>
+                  <button type="button" className="text-xs font-semibold text-rose-600" onClick={() => cancelAssignment(item)}>Cancel</button>
+                </>}
+              </div></Td>
+            </tr>
+          )) : <TableEmpty colSpan={14} message="No assignments match these filters." />}
+        </tbody>
+      </TableWrapper>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-500">
+        <span>{pagination.filteredCount ? `Showing ${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, pagination.filteredCount)} of ${pagination.filteredCount} filtered (${pagination.total} total)` : 'No assignments found'}</span>
+        <div className="flex gap-2"><button type="button" className={secondaryButtonClass} disabled={page === 1} onClick={() => setPage((value) => value - 1)}>Previous</button><button type="button" className={secondaryButtonClass} disabled={page >= pagination.totalPages} onClick={() => setPage((value) => value + 1)}>Next</button><button type="button" className={secondaryButtonClass} onClick={() => setRefreshKey((value) => value + 1)}><RefreshCw size={15} /> Refresh</button></div>
+      </div>
+      {formAssignment && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="dialog" aria-modal="true" aria-label="Shift assignment form">
+        <form className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onSubmit={onSubmit}>
+          <div className="mb-4 flex items-center justify-between"><div><h2 className="text-lg font-bold text-slate-900">{formAssignment.id ? (formAssignment.reassign ? 'Reassign Shift' : 'Edit Assignment') : 'New Assignment'}</h2><p className="mt-1 text-xs text-slate-500">Staff and shift details are loaded from clinic records.</p></div><button type="button" onClick={clearForm} aria-label="Close"><X size={20} /></button></div>
+          {error && <p role="alert" className="mb-4 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <label className="text-xs font-semibold text-slate-600 sm:col-span-2 lg:col-span-1">Select Staff<select className={`${inputClass} mt-1`} value={selectedStaffId} disabled={optionsLoading} onChange={(event) => setSelectedStaffId(event.target.value)} required><option value="">{optionsLoading ? 'Loading active staff...' : 'Choose active staff'}</option>{eligibleStaff.map((member) => <option key={member.id} value={member.id}>{member.name} · {member.staffCode}</option>)}</select></label>
+            <label className="text-xs font-semibold text-slate-600">Staff ID<input className={`${inputClass} mt-1 bg-slate-50`} value={selectedStaff?.staffCode || ''} readOnly /></label>
+            <label className="text-xs font-semibold text-slate-600">Staff Name<input className={`${inputClass} mt-1 bg-slate-50`} value={selectedStaff?.name || ''} readOnly /></label>
+            <label className="text-xs font-semibold text-slate-600">Position<input className={`${inputClass} mt-1 bg-slate-50`} value={selectedStaff?.position || ''} readOnly /></label>
+            <label className="text-xs font-semibold text-slate-600">Department<input className={`${inputClass} mt-1 bg-slate-50`} value={selectedStaff?.department || ''} readOnly /></label>
+            <label className="text-xs font-semibold text-slate-600">Select Shift<select className={`${inputClass} mt-1`} value={formValues.shiftId} onChange={(event) => updateFormValue('shiftId', event.target.value)} required><option value="">Choose active shift</option>{shifts.filter((shift) => shift.status === 'Active').map((shift) => <option key={shift.id} value={shift.id}>{shift.name} · {shift.startTime}–{shift.endTime} Ethiopian clock</option>)}</select></label>
+            <label className="text-xs font-semibold text-slate-600">Start Date<input type="date" className={`${inputClass} mt-1`} value={formValues.startDate} onChange={(event) => updateFormValue('startDate', event.target.value)} required /></label>
+            <label className="text-xs font-semibold text-slate-600">End Date (optional)<input type="date" className={`${inputClass} mt-1`} value={formValues.endDate} min={formValues.startDate || undefined} onChange={(event) => updateFormValue('endDate', event.target.value)} /></label>
+            <label className="text-xs font-semibold text-slate-600">Assignment Type<select className={`${inputClass} mt-1`} value={formValues.assignmentType} onChange={(event) => updateFormValue('assignmentType', event.target.value)}><option>Regular</option><option>Temporary</option></select></label>
+            <fieldset className="sm:col-span-2 lg:col-span-3"><legend className="mb-2 text-xs font-semibold text-slate-600">Working Days</legend><div className="flex flex-wrap gap-x-4 gap-y-2">{WEEKDAYS.map((day) => <label key={day} className="flex items-center gap-1.5 text-xs text-slate-600"><input type="checkbox" checked={formValues.workingDays.includes(day)} onChange={() => toggleDay(day)} />{day}</label>)}</div></fieldset>
+            <label className="text-xs font-semibold text-slate-600 sm:col-span-2 lg:col-span-3">Notes<textarea rows="3" maxLength="1000" className={`${inputClass} mt-1`} value={formValues.notes} onChange={(event) => updateFormValue('notes', event.target.value)} /></label>
           </div>
-          <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
-            {assignments.filter((item) => item.status === 'Active').length} active
-          </span>
-        </div>
-        {assignments.some((item) => item.status === 'Active') ? (
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {assignments.filter((item) => item.status === 'Active').map((item) => {
-              const member = getStaff(staff, item.staffId);
-              const shift = shifts.find((entry) => entry.id === item.shiftId);
-              return (
-                <article key={item.id} className="flex flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-blue-200 hover:shadow-md">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <h3 className="truncate text-sm font-bold text-slate-900">{member?.name || item.staffId}</h3>
-                      <p className="mt-1 text-xs text-slate-500">{member?.position || 'Clinic staff'} · {item.department}</p>
-                    </div>
-                    <StatusBadge status={item.status} />
-                  </div>
-                  <div className="mt-4 space-y-2 rounded-lg bg-slate-50 p-3">
-                    <p className="text-xs font-semibold text-slate-800">{getShiftName(shifts, item.shiftId)}</p>
-                    <p className="text-xs text-slate-600">{shift ? `${shift.startTime}–${shift.endTime} Ethiopian clock` : 'Shift time unavailable'}</p>
-                    <p className="text-xs text-slate-600">{item.startDate}{item.endDate ? ` to ${item.endDate}` : ' onwards'}</p>
-                    <p className="text-xs text-slate-500">{item.workingDays.join(', ')}</p>
-                  </div>
-                  <div className="mt-4 flex gap-2">
-                    <button className={`${secondaryButtonClass} flex-1`} onClick={() => selectStaff(item.staffId)} aria-label={`Edit assignment for ${member?.name || item.staffId}`}>Edit</button>
-                    <button className="flex-1 rounded-lg border border-rose-200 px-3 py-2 text-sm font-semibold text-rose-700 transition hover:bg-rose-50" onClick={() => deactivateAssignment(item.id)} aria-label={`Deactivate assignment for ${member?.name || item.staffId}`}>Deactivate</button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        ) : <p className="rounded-lg border border-dashed border-slate-200 px-4 py-8 text-center text-sm text-slate-500">No active assignments.</p>}
-      </section>
+          {conflictLookupError && <p role="alert" className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{conflictLookupError} The server will still validate conflicts before saving.</p>}
+          {potentialConflict && <p role="status" className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">Potential overlapping assignment found. The server will validate all assignments before saving.</p>}
+          {selectedStaff && selectedShift && <section className="mt-4 rounded-xl border border-blue-100 bg-blue-50/60 p-4"><h3 className="mb-2 text-sm font-bold text-slate-800">Assignment Preview</h3><div className="grid gap-2 text-xs text-slate-700 sm:grid-cols-2"><p><strong>Staff:</strong> {selectedStaff.name} ({selectedStaff.staffCode})</p><p><strong>Department:</strong> {selectedStaff.department}</p><p><strong>Position:</strong> {selectedStaff.position}</p><p><strong>Shift:</strong> {selectedShift.name}</p><p><strong>Time:</strong> {selectedShift.startTime}–{selectedShift.endTime} Ethiopian clock</p><p><strong>Working days:</strong> {formValues.workingDays.join(', ') || 'Select days'}</p><p className="sm:col-span-2"><strong>Period:</strong> {formValues.startDate || 'Select start date'} – {formValues.endDate || 'Ongoing'}</p></div></section>}
+          <div className="mt-5 flex justify-end gap-2"><button type="button" className={secondaryButtonClass} onClick={clearForm}>Cancel</button><button type="submit" className={buttonClass} disabled={saving || optionsLoading || !eligibleStaff.length || !shifts.length}>{saving ? 'Saving…' : formAssignment.id ? 'Save Changes' : 'Assign Staff'}</button></div>
+        </form>
+      </div>}
+      {details && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="dialog" aria-modal="true" aria-label="Assignment details">
+        <section className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl">
+          <div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-bold text-slate-900">Assignment Details</h2><button type="button" onClick={() => setDetails(null)} aria-label="Close"><X size={20} /></button></div>
+          <dl className="grid gap-3 text-sm sm:grid-cols-2">{[['Assignment ID', details.assignmentId], ['Staff ID', details.staffCode], ['Staff Name', details.staffName], ['Position', details.position], ['Department', details.department], ['Shift', details.shiftName], ['Time', `${details.startTime}–${details.endTime} Ethiopian clock`], ['Working Days', details.workingDays?.join(', ')], ['Start Date', details.startDate], ['End Date', details.endDate || 'Ongoing'], ['Assignment Type', details.assignmentType], ['Status', details.status], ['Notes', details.notes || '—'], ['Created', details.createdAt ? new Date(details.createdAt).toLocaleString() : '—'], ['Last Updated', details.updatedAt ? new Date(details.updatedAt).toLocaleString() : '—']].map(([label, value]) => <div key={label}><dt className="text-xs font-semibold text-slate-500">{label}</dt><dd className="mt-1 text-slate-800">{value || '—'}</dd></div>)}</dl>
+          {details.history?.length > 0 && <div className="mt-5"><h3 className="mb-2 text-sm font-bold text-slate-800">Assignment History</h3><ul className="space-y-2">{details.history.map((entry, index) => <li key={`${entry.action}-${entry.changedAt}-${index}`} className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700"><span className="font-semibold capitalize">{entry.action}</span><span className="ml-2 text-slate-500">{entry.changedAt ? new Date(entry.changedAt).toLocaleString() : ''}</span></li>)}</ul></div>}
+          <div className="mt-5 flex justify-end"><button type="button" className={secondaryButtonClass} onClick={() => setDetails(null)}>Close</button></div>
+        </section>
+      </div>}
     </div>
   );
 }
 
 function WeeklySchedule() {
-  const { shifts, staff, assignments } = useShiftManagement();
+  const { token } = useAuth();
   const [week, setWeek] = useState(() => {
     const date = new Date();
     const offset = (date.getDay() + 6) % 7;
@@ -371,7 +585,47 @@ function WeeklySchedule() {
   });
   const [department, setDepartment] = useState('All');
   const [shiftFilter, setShiftFilter] = useState('All');
+  const [assignments, setAssignments] = useState([]);
+  const [scheduleShifts, setScheduleShifts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const days = WEEKDAYS.map((name, index) => { const date = new Date(week); date.setDate(date.getDate() + index); return { name, date }; });
+  const weekStart = dateToKey(days[0].date);
+  const weekEnd = dateToKey(days[6].date);
+  const scheduleDepartments = [...new Set(assignments.map((item) => item.department).filter(Boolean))].sort();
+  useEffect(() => {
+    if (!token) return undefined;
+    let active = true;
+    setLoading(true);
+    setError('');
+    const load = async () => {
+      try {
+        const [firstPage, shiftResult] = await Promise.all([
+          listShiftAssignments(token, {
+          page: 1, limit: 100, status: 'Active', fromDate: weekStart, toDate: weekEnd,
+          }),
+          getAvailableShifts(token),
+        ]);
+        let allAssignments = firstPage.data || [];
+        for (let currentPage = 2; currentPage <= (firstPage.pagination?.totalPages || 1); currentPage += 1) {
+          const nextPage = await listShiftAssignments(token, {
+            page: currentPage, limit: 100, status: 'Active', fromDate: weekStart, toDate: weekEnd,
+          });
+          allAssignments = allAssignments.concat(nextPage.data || []);
+        }
+        if (active) {
+          setAssignments(allAssignments);
+          setScheduleShifts(shiftResult.data || []);
+        }
+      } catch (loadError) {
+        if (active) setError(loadError.message || 'Unable to load the weekly shift schedule.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void load();
+    return () => { active = false; };
+  }, [token, weekStart, weekEnd]);
   const moveWeek = (amount) => setWeek((date) => { const next = new Date(date); next.setDate(next.getDate() + amount * 7); return next; });
   return (
     <div>
@@ -380,15 +634,15 @@ function WeeklySchedule() {
       <div className={`${panelClass} mb-4 flex flex-wrap items-center gap-2`}>
         <button className={secondaryButtonClass} onClick={() => moveWeek(-1)}><ArrowLeft size={15} /> Previous Week</button><button className={secondaryButtonClass} onClick={() => { const date = new Date(); date.setDate(date.getDate() - ((date.getDay() + 6) % 7)); date.setHours(0, 0, 0, 0); setWeek(date); }}>Current Week</button><button className={secondaryButtonClass} onClick={() => moveWeek(1)}>Next Week <ArrowRight size={15} /></button>
         <span className="mx-1 text-sm font-semibold text-slate-700">{days[0].date.toLocaleDateString()} – {days[6].date.toLocaleDateString()}</span>
-        <select className={`${inputClass} ml-auto w-auto`} value={department} onChange={(event) => setDepartment(event.target.value)} aria-label="Filter schedule by department"><option>All</option>{DEPARTMENTS.map((item) => <option key={item}>{item}</option>)}</select>
-        <select className={`${inputClass} w-auto`} value={shiftFilter} onChange={(event) => setShiftFilter(event.target.value)} aria-label="Filter schedule by shift"><option>All</option>{shifts.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
+        <select className={`${inputClass} ml-auto w-auto`} value={department} onChange={(event) => setDepartment(event.target.value)} aria-label="Filter schedule by department"><option>All</option>{scheduleDepartments.map((item) => <option key={item}>{item}</option>)}</select>
+        <select className={`${inputClass} w-auto`} value={shiftFilter} onChange={(event) => setShiftFilter(event.target.value)} aria-label="Filter schedule by shift"><option>All</option>{scheduleShifts.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
       </div>
+      {error && <p role="alert" className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
+      {loading && <p className="mb-3 text-sm text-slate-500">Loading schedule…</p>}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-7">{days.map((day) => {
         const dayAssignments = assignments.filter((item) => item.status === 'Active' && item.workingDays.includes(day.name) && item.startDate <= dateToKey(day.date) && (!item.endDate || item.endDate >= dateToKey(day.date)) && (department === 'All' || item.department === department) && (shiftFilter === 'All' || item.shiftId === shiftFilter));
         return <section className={`${panelClass} min-h-44 p-3`} key={day.name}><h2 className="mb-3 border-b border-slate-100 pb-2 text-sm font-bold text-slate-800">{day.name}<span className="ml-2 font-normal text-slate-500">{day.date.getDate()}</span></h2><div className="space-y-2">{dayAssignments.map((item) => {
-          const shift = shifts.find((entry) => entry.id === item.shiftId);
-          const member = getStaff(staff, item.staffId);
-          return <article key={`${day.name}-${item.id}`} className="rounded-lg border border-blue-100 bg-blue-50/60 p-2"><p className="text-xs font-bold text-slate-800">{member?.name || item.staffId}</p><p className="mt-1 text-[10px] text-slate-600">{item.department}</p><p className="mt-1 text-[10px] font-semibold text-blue-800">{shift?.name}</p><p className="text-[10px] text-slate-500">{shift ? `${shift.startTime}–${shift.endTime} Ethiopian clock` : 'Time unavailable'}</p></article>;
+          return <article key={`${day.name}-${item.id}`} className="rounded-lg border border-blue-100 bg-blue-50/60 p-2"><p className="text-xs font-bold text-slate-800">{item.staffName || item.staffId}</p><p className="mt-1 text-[10px] text-slate-600">{item.department}</p><p className="mt-1 text-[10px] font-semibold text-blue-800">{item.shiftName}</p><p className="text-[10px] text-slate-500">{item.startTime}–{item.endTime} Ethiopian clock</p></article>;
         })}{!dayAssignments.length && <p className="py-4 text-center text-xs text-slate-400">No assignments</p>}</div></section>;
       })}</div>
     </div>

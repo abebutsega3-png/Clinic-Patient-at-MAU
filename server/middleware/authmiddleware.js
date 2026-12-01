@@ -1,6 +1,5 @@
 import jwt from 'jsonwebtoken';
-import mongoose from 'mongoose';
-import User from '../module/User.js';
+import prisma from '../db/db.js';
 import { writeAuditEvent } from '../utils/auditLogger.js';
 
 const verifyUser = async (req, res, next) => {
@@ -19,15 +18,16 @@ const verifyUser = async (req, res, next) => {
         return res.status(401).json({ success: false, message: "Refresh tokens cannot be used to access protected resources." });
     }
 
-    if (mongoose.connection.readyState !== 1) {
-        return res.status(503).json({
-            success: false,
-            message: "Database unavailable. Please check the MongoDB connection and try again.",
-        });
+    const userId = decoded.id ?? decoded._id;
+    if (!userId || typeof userId !== 'string') {
+        return res.status(401).json({ success: false, message: "Authentication token is not valid." });
     }
 
     try {
-        const user = await User.findById(decoded._id).select('-password').maxTimeMS(5000);
+        const user = await prisma.user.findUnique({
+            where: { id: userId },
+            omit: { password: true },
+        });
         if (!user) {
             return res.status(401).json({ success: false, message: "Authentication token is not valid." });
         }
@@ -38,7 +38,10 @@ const verifyUser = async (req, res, next) => {
             return res.status(401).json({ success: false, message: "Your session has been revoked. Please sign in again." });
         }
 
-        req.user = user;
+        req.user = {
+            ...user,
+            _id: user.id,
+        };
         return next();
     } catch (error) {
         console.error('Authentication user lookup failed:', error.message);
@@ -58,7 +61,7 @@ export const isClinicHead = (req, res, next) => {
         ...(Array.isArray(req.user?.roles) ? req.user.roles : [])
     ].filter(Boolean);
 
-    if (roles.some((role) => role.toLowerCase() === 'clinic head')) {
+    if (roles.some((role) => String(role).toLowerCase() === 'clinic head')) {
         return next();
     }
 
@@ -82,7 +85,7 @@ export const isAdmin = async (req, res, next) => {
         ...(Array.isArray(req.user?.roles) ? req.user.roles : [])
     ].filter(Boolean);
 
-    if (roles.some((role) => role.toLowerCase() === 'admin')) {
+    if (roles.some((role) => String(role).toLowerCase() === 'admin')) {
         return next();
     }
 

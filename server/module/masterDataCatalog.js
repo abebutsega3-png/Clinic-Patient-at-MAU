@@ -1,5 +1,4 @@
-import Department from './Department.js';
-import MasterDataRecord from './MasterDataRecord.js';
+import prisma from '../db/db.js';
 import { writeAuditEvent } from '../utils/auditLogger.js';
 
 export const masterDataCategories = [
@@ -118,19 +117,24 @@ const catalogDefaults = [
 
 export const seedMasterDataDefaults = async () => {
   for (const department of departmentDefaults) {
-    const existing = await Department.findOne({
-      $or: [
-        { code: department.code },
-        { name: new RegExp(`^${department.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
-      ],
-    }).select('_id');
+    const existing = await prisma.department.findFirst({
+      where: {
+        OR: [
+          { code: department.code },
+          { name: { equals: department.name, mode: 'insensitive' } },
+        ],
+      },
+      select: { id: true },
+    });
     if (!existing) {
-      const created = await Department.create({ ...department, status: 'Active' });
+      const created = await prisma.department.create({
+        data: { ...department, status: 'Active' },
+      });
       await writeAuditEvent({
         action: 'DEPARTMENT_SEEDED',
         details: `Initial department reference created: ${created.name} (${created.code}).`,
         entityType: 'department',
-        entityId: created._id,
+        entityId: created.id,
         actorName: 'System Setup',
         actorRole: 'System',
         changes: [
@@ -142,32 +146,45 @@ export const seedMasterDataDefaults = async () => {
     }
   }
 
-  const departments = await Department.find({ status: 'Active' }).select('_id code name').lean();
+  const departments = await prisma.department.findMany({
+    where: { status: 'Active' },
+    select: { id: true, code: true, name: true },
+  });
   const departmentsByCode = new Map(departments.map((department) => [department.code.toUpperCase(), department]));
   const departmentsByName = new Map(departments.map((department) => [department.name.trim().toLowerCase(), department]));
   const departmentNamesByCode = new Map(departmentDefaults.map(({ code, name }) => [code, name.toLowerCase()]));
 
   for (const record of catalogDefaults) {
-    const exists = await MasterDataRecord.exists({ category: record.category, code: record.code });
+    const exists = await prisma.masterDataRecord.findUnique({
+      where: {
+        category_code: {
+          category: record.category,
+          code: record.code,
+        },
+      },
+      select: { id: true },
+    });
     if (exists) continue;
 
     const defaultDepartmentName = departmentNamesByCode.get(record.defaultDepartmentCode);
     const department = departmentsByCode.get(record.defaultDepartmentCode)
       || (defaultDepartmentName ? departmentsByName.get(defaultDepartmentName) : null);
     const { defaultDepartmentCode, defaultDepartment, ...data } = record;
-    const created = await MasterDataRecord.create({
-      ...data,
-      departmentId: department?._id || null,
-      departmentName: department?.name || '',
-      nameKey: data.name.toLowerCase(),
-      status: 'Active',
-      isSeeded: true,
+    const created = await prisma.masterDataRecord.create({
+      data: {
+        ...data,
+        departmentId: department?.id || null,
+        departmentName: department?.name || '',
+        nameKey: data.name.toLowerCase(),
+        status: 'Active',
+        isSeeded: true,
+      },
     });
     await writeAuditEvent({
       action: 'MASTER_DATA_SEEDED',
       details: `Initial ${created.category} reference created: ${created.name} (${created.code}).`,
       entityType: 'master_data',
-      entityId: created._id,
+      entityId: created.id,
       actorName: 'System Setup',
       actorRole: 'System',
       changes: [

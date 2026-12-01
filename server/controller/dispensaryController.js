@@ -1,29 +1,46 @@
-import mongoose from 'mongoose';
-import { Queue } from '../module/AdminDashboardModels.js';
-import ClinicDispensingLog from '../module/ClinicDispensingLog.js';
-import ClinicInventory from '../module/ClinicInventory.js';
-import ClinicOperationalSettings from '../module/ClinicOperationalSettings.js';
-import ClinicVisit from '../module/ClinicVisit.js';
-import Department from '../module/Department.js';
-import Patient from '../module/Patient.js';
+import prisma from '../db/db.js';
 import { writeAuditEvent } from '../utils/auditLogger.js';
 
 const clinicTimeZone = 'Africa/Addis_Ababa';
-const hasDocumentedAllergies = (allergies = []) => (
-  allergies.some((allergy) => (
-    typeof allergy === 'string'
-    && allergy.trim()
-    && !/^(nka|no known allergies)$/i.test(allergy.trim())
-  ))
-);
+
+const isValidRecordId = (value) =>
+  typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 128;
+
+const attachIdAliases = (record) => {
+  if (!record || typeof record !== 'object') return record;
+  const rawId = record.id ?? record._id;
+  return rawId !== undefined ? { ...record, id: String(rawId), _id: String(rawId) } : record;
+};
+
+const hasDocumentedAllergies = (allergies = []) =>
+  Array.isArray(allergies) &&
+  allergies.some(
+    (allergy) =>
+      typeof allergy === 'string' &&
+      allergy.trim() &&
+      !/^(nka|no known allergies)$/i.test(allergy.trim())
+  );
+
 const getClinicDateKey = (date) => {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en', {
-    timeZone: clinicTimeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(date).map(({ type, value }) => [type, value]));
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en', {
+      timeZone: clinicTimeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    })
+      .formatToParts(date)
+      .map(({ type, value }) => [type, value])
+  );
   return `${parts.year}-${parts.month}-${parts.day}`;
+};
+
+const isActivePrescriptionVisit = (visit) => {
+  const exam = visit?.examination && typeof visit.examination === 'object' ? visit.examination : null;
+  const prescriptions = Array.isArray(exam?.prescriptions) ? exam.prescriptions : [];
+  if (!prescriptions.length) return false;
+  const rxStatus = exam?.prescriptionStatus;
+  return rxStatus === undefined || rxStatus === null || ['Pending', 'Partially dispensed', ''].includes(rxStatus);
 };
 
 export const getDispensaryDashboard = async (req, res) => {
@@ -34,73 +51,167 @@ export const getDispensaryDashboard = async (req, res) => {
       .replace(/[_-]+/g, ' ');
     const isPharmacist = activeRole === 'pharmacist';
     const today = getClinicDateKey(new Date());
-    const [inventory, settings, dispensaryDepartment, prescriptionVisits] = await Promise.all([
-      ClinicInventory.find().select('itemName itemCode category storageLocation quantity reorderLevel unit expiryDate batches').sort({ itemName: 1 }).lean(),
-      ClinicOperationalSettings.findOne({ key: 'clinic' }).select('inventoryRules').lean(),
-      Department.findOne({ code: 'DISP', status: 'Active' }).select('name').lean(),
-      ClinicVisit.find({
-        'examination.prescriptions.0': { $exists: true },
-        $or: [
-          { 'examination.prescriptionStatus': { $in: ['Pending', 'Partially dispensed', ''] } },
-          { 'examination.prescriptionStatus': { $exists: false } },
-        ],
-      })
-        .select('visitId patientId patientName patientRecordId visitDate diagnosis examination.vitals examination.prescriptionPatientType examination.prescriptions examination.prescriptionStatus examination.prescriber examination.prescriptionEvaluatedBy examination.prescriptionEvaluatedAt examination.prescriptionAllergyReviewedBy examination.prescriptionAllergyReviewedAt examination.prescriptionAllergyVerification examination.prescriptionDispensedBy examination.prescriptionDispensedAt')
-        .populate({ path: 'patientRecordId', select: 'fullName cardNumber universityIdNumber governmentIdNumber age sex phoneNumber region town woreda kebele allergies' })
-        .sort({ visitDate: 1 })
-        .limit(100)
-        .lean(),
+    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const now = new Date();
+
+    const [
+      inventoryRows,
+      settings,
+      dispensaryDepartment,
+      candidateVisits,
+      allPatients,
+      allQueueRows,
+      recentDispensingLogs,
+    ] = await Promise.all([
+      prisma.clinicInventory.findMany({
+        orderBy: { itemName: 'asc' },
+        select: {
+          id: true,
+          itemName: true,
+          itemCode: true,
+          category: true,
+          storageLocation: true,
+          quantity: true,
+          reorderLevel: true,
+          unit: true,
+          expiryDate: true,
+          batches: true,
+        },
+      }),
+      prisma.clinicOperationalSettings.findUnique({
+        where: { key: 'clinic' },
+        select: { inventoryRules: true },
+      }),
+      prisma.department.findFirst({
+        where: { code: 'DISP', status: 'Active' },
+        select: { id: true, name: true },
+      }),
+      prisma.clinicVisit.findMany({
+        orderBy: { visitDate: 'asc' },
+        take: 300,
+        select: {
+          id: true,
+          visitId: true,
+          patientId: true,
+          patientName: true,
+          patientRecordId: true,
+          visitDate: true,
+          diagnosis: true,
+          examination: true,
+        },
+      }),
+      prisma.patient.findMany({
+        select: {
+          id: true,
+          patientId: true,
+          fullName: true,
+          cardNumber: true,
+          universityIdNumber: true,
+          governmentIdNumber: true,
+          age: true,
+          sex: true,
+          phoneNumber: true,
+          region: true,
+          town: true,
+          woreda: true,
+          kebele: true,
+          allergies: true,
+        },
+      }),
+      prisma.queue.findMany({
+        select: {
+          id: true,
+          patientId: true,
+          patientName: true,
+          visitId: true,
+          queueNumber: true,
+          clinicDate: true,
+          department: true,
+          priority: true,
+          status: true,
+          arrivedAt: true,
+        },
+      }),
+      prisma.clinicDispensingLog.findMany({
+        where: { dispensedAt: { gte: sevenDaysAgo } },
+        select: {
+          medicineName: true,
+          quantityDispensed: true,
+          dispensedToPatientId: true,
+          dispensedAt: true,
+        },
+      }),
     ]);
-    const unlinkedPatientIds = [...new Set(prescriptionVisits
-      .filter((visit) => !visit.patientRecordId && visit.patientId)
-      .map((visit) => visit.patientId))];
-    const unlinkedPatients = unlinkedPatientIds.length
-      ? await Patient.find({ patientId: { $in: unlinkedPatientIds } })
-        .select('patientId fullName cardNumber universityIdNumber governmentIdNumber age sex phoneNumber region town woreda kebele allergies')
-        .lean()
-      : [];
-    const unlinkedPatientsById = new Map(unlinkedPatients.map((patient) => [patient.patientId, patient]));
+
+    const inventory = inventoryRows.map(attachIdAliases);
+    const patientsById = new Map(allPatients.map((p) => [String(p.id), p]));
+    const patientsByCode = new Map(allPatients.filter((p) => p.patientId).map((p) => [p.patientId, p]));
+
+    const prescriptionVisits = candidateVisits
+      .filter(isActivePrescriptionVisit)
+      .slice(0, 100);
 
     const expiryWarningDays = settings?.inventoryRules?.expiryWarningDays || 90;
     const expiryWarningDate = new Date(Date.now() + expiryWarningDays * 24 * 60 * 60 * 1000);
-    const thresholds = new Map((settings?.inventoryRules?.categoryThresholds || [])
-      .map(({ category, threshold }) => [String(category).trim().toLocaleLowerCase(), threshold]));
+    const thresholds = new Map(
+      (Array.isArray(settings?.inventoryRules?.categoryThresholds)
+        ? settings.inventoryRules.categoryThresholds
+        : []
+      ).map(({ category, threshold }) => [String(category || '').trim().toLocaleLowerCase(), threshold])
+    );
     const defaultThreshold = settings?.inventoryRules?.defaultThreshold ?? 20;
+
     const inventoryStatus = inventory.map((item) => {
-      const entries = (Array.isArray(item.batches) && item.batches.length
-        ? item.batches.filter((batch) => Number(batch.quantity) > 0 && batch.expiryDate)
-        : Number(item.quantity) > 0 && item.expiryDate
-          ? [{ quantity: item.quantity, expiryDate: item.expiryDate }]
-          : [])
-        .map((batch) => {
-          const expiryDate = new Date(batch.expiryDate);
-          return {
-            expiryDate: batch.expiryDate,
-            expired: expiryDate < new Date(),
-            expiringSoon: expiryDate >= new Date() && expiryDate <= expiryWarningDate,
-          };
-        });
+      const batches = Array.isArray(item.batches) ? item.batches : [];
+      const entries = (
+        batches.length
+          ? batches.filter((batch) => Number(batch?.quantity) > 0 && batch?.expiryDate)
+          : Number(item.quantity) > 0 && item.expiryDate
+            ? [{ quantity: item.quantity, expiryDate: item.expiryDate }]
+            : []
+      ).map((batch) => {
+        const expiryDate = new Date(batch.expiryDate);
+        return {
+          expiryDate: batch.expiryDate,
+          expired: expiryDate < now,
+          expiringSoon: expiryDate >= now && expiryDate <= expiryWarningDate,
+        };
+      });
+
       const expired = entries.some((batch) => batch.expired);
       const expiringSoon = entries.some((batch) => batch.expiringSoon);
       const firstAlertExpiry = entries
         .filter((batch) => batch.expired || batch.expiringSoon)
         .sort((left, right) => new Date(left.expiryDate) - new Date(right.expiryDate))[0]?.expiryDate;
-      const availableQuantity = Array.isArray(item.batches) && item.batches.length
+
+      const availableQuantity = batches.length
         ? Math.min(
-          item.batches
-            .filter((batch) => Number(batch.quantity) > 0 && String(batch.batchNumber || '').trim()
-              && batch.expiryDate && new Date(batch.expiryDate) >= new Date())
-            .reduce((sum, batch) => sum + Number(batch.quantity), 0),
-          Number(item.quantity) || 0,
-        )
+            batches
+              .filter(
+                (batch) =>
+                  Number(batch?.quantity) > 0 &&
+                  String(batch?.batchNumber || '').trim() &&
+                  batch?.expiryDate &&
+                  new Date(batch.expiryDate) >= now
+              )
+              .reduce((sum, batch) => sum + Number(batch.quantity), 0),
+            Number(item.quantity) || 0
+          )
         : 0;
-      const categoryThreshold = thresholds.get(String(item.category || '').trim().toLocaleLowerCase());
+
+      const categoryThreshold = thresholds.get(
+        String(item.category || '').trim().toLocaleLowerCase()
+      );
       const reorderLevel = categoryThreshold ?? defaultThreshold ?? Number(item.reorderLevel);
+
       return {
         ...item,
-        computedStatus: availableQuantity <= 0
-          ? 'out_of_stock'
-          : availableQuantity <= reorderLevel ? 'low_stock' : 'in_stock',
+        computedStatus:
+          availableQuantity <= 0
+            ? 'out_of_stock'
+            : availableQuantity <= reorderLevel
+              ? 'low_stock'
+              : 'in_stock',
         availableQuantity,
         expired,
         expiringSoon,
@@ -108,75 +219,64 @@ export const getDispensaryDashboard = async (req, res) => {
       };
     });
 
-    const queueFilter = isPharmacist && dispensaryDepartment
-      ? {
-        clinicDate: today,
-        department: dispensaryDepartment.name,
-        status: { $in: ['waiting', 'called', 'routed', 'in_progress'] },
-      }
-      : null;
-    const pendingPrescriptionFilter = {
-      'examination.prescriptions.0': { $exists: true },
-      $or: [
-        { 'examination.prescriptionStatus': { $in: ['Pending', 'Partially dispensed', ''] } },
-        { 'examination.prescriptionStatus': { $exists: false } },
-      ],
-    };
-    const [todayQueueCount, pendingDispenseCount, queue, weeklyTrend, topDispensed] = await Promise.all([
-      queueFilter ? Queue.countDocuments(queueFilter) : Promise.resolve(null),
-      queueFilter ? ClinicVisit.countDocuments(pendingPrescriptionFilter) : Promise.resolve(null),
-      queueFilter ? Queue.find(queueFilter)
-        .select('patientId patientName visitId queueNumber priority status arrivedAt')
-        .sort({ priority: -1, arrivedAt: 1 })
-        .limit(8)
-        .lean() : Promise.resolve([]),
-      ClinicDispensingLog.aggregate([
-        { $match: { dispensedAt: { $gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } } },
-        {
-          $group: {
-            _id: {
-              $dateToString: { format: '%Y-%m-%d', date: '$dispensedAt', timezone: clinicTimeZone },
-            },
-            quantityDispensed: { $sum: '$quantityDispensed' },
-            patients: { $addToSet: '$dispensedToPatientId' },
-          },
-        },
-        {
-          $project: {
-            date: '$_id',
-            quantityDispensed: 1,
-            patientCount: {
-              $size: {
-                $filter: {
-                  input: '$patients',
-                  as: 'patient',
-                  cond: { $ne: ['$$patient', ''] },
-                },
-              },
-            },
-          },
-        },
-        { $sort: { date: 1 } },
-      ]),
-      ClinicDispensingLog.aggregate([
-        { $match: { dispensedAt: { $gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } } },
-        {
-          $group: {
-            _id: '$medicineName',
-            quantityDispensed: { $sum: '$quantityDispensed' },
-            timesDispensed: { $sum: 1 },
-          },
-        },
-        { $sort: { quantityDispensed: -1, _id: 1 } },
-        { $limit: 5 },
-      ]),
-    ]);
+    const activeQueueStatuses = new Set(['waiting', 'called', 'routed', 'in_progress']);
+    const priorityRank = (p) => (p === 'Emergency' ? 3 : p === 'Urgent' ? 2 : 1);
 
-    const patientIds = [...new Set(queue.map((item) => item.patientId).filter(Boolean))];
-    const patients = patientIds.length
-      ? await Patient.find({ patientId: { $in: patientIds } }).select('patientId cardNumber').lean()
-      : [];
-    const cardNumbers = new Map(patients.map((patient) => [patient.patientId, patient.cardNumber]));
+    const filteredQueue =
+      isPharmacist && dispensaryDepartment
+        ? allQueueRows
+            .filter(
+              (q) =>
+                q.clinicDate === today &&
+                q.department === dispensaryDepartment.name &&
+                activeQueueStatuses.has(q.status)
+            )
+            .sort(
+              (a, b) =>
+                priorityRank(b.priority) - priorityRank(a.priority) ||
+                new Date(a.arrivedAt || 0) - new Date(b.arrivedAt || 0)
+            )
+        : [];
+
+    const todayQueueCount = isPharmacist && dispensaryDepartment ? filteredQueue.length : null;
+    const pendingDispenseCount = isPharmacist && dispensaryDepartment ? prescriptionVisits.length : null;
+    const queue = filteredQueue.slice(0, 8);
+
+    const trendMap = new Map();
+    const topDispensedMap = new Map();
+
+    for (const log of recentDispensingLogs) {
+      const logDate = new Date(log.dispensedAt);
+      const dayKey = getClinicDateKey(logDate);
+      const dayEntry = trendMap.get(dayKey) || {
+        date: dayKey,
+        quantityDispensed: 0,
+        patientSet: new Set(),
+      };
+      dayEntry.quantityDispensed += Number(log.quantityDispensed || 0);
+      if (typeof log.dispensedToPatientId === 'string' && log.dispensedToPatientId.trim() !== '') {
+        dayEntry.patientSet.add(log.dispensedToPatientId.trim());
+      }
+      trendMap.set(dayKey, dayEntry);
+
+      const medName = log.medicineName || 'Unknown Medicine';
+      const medEntry = topDispensedMap.get(medName) || {
+        name: medName,
+        quantityDispensed: 0,
+        timesDispensed: 0,
+      };
+      medEntry.quantityDispensed += Number(log.quantityDispensed || 0);
+      medEntry.timesDispensed += 1;
+      topDispensedMap.set(medName, medEntry);
+    }
+
+    const topDispensed = [...topDispensedMap.values()]
+      .sort(
+        (a, b) =>
+          b.quantityDispensed - a.quantityDispensed || String(a.name).localeCompare(String(b.name))
+      )
+      .slice(0, 5);
+
     const lowStockItems = inventoryStatus
       .filter((item) => ['low_stock', 'out_of_stock'].includes(item.computedStatus))
       .slice(0, 5)
@@ -186,23 +286,33 @@ export const getDispensaryDashboard = async (req, res) => {
         unit,
         status: computedStatus,
       }));
+
     const expiryItems = inventoryStatus
       .filter((item) => item.expired || item.expiringSoon)
-      .sort((left, right) => new Date(left.firstAlertExpiry || 0) - new Date(right.firstAlertExpiry || 0))
+      .sort(
+        (left, right) => new Date(left.firstAlertExpiry || 0) - new Date(right.firstAlertExpiry || 0)
+      )
       .slice(0, 5)
       .map(({ itemName, firstAlertExpiry, expired }) => ({
         itemName,
         expiryDate: firstAlertExpiry,
         status: expired ? 'Expired' : 'Expiring soon',
       }));
-    const trendByDate = new Map(weeklyTrend.map((day) => [day.date, day]));
+
     const firstTrendDate = new Date(`${today}T00:00:00.000Z`);
     firstTrendDate.setUTCDate(firstTrendDate.getUTCDate() - 6);
     const completeWeeklyTrend = Array.from({ length: 7 }, (_, index) => {
       const date = new Date(firstTrendDate);
       date.setUTCDate(date.getUTCDate() + index);
       const dateKey = date.toISOString().slice(0, 10);
-      return trendByDate.get(dateKey) || { date: dateKey, quantityDispensed: 0, patientCount: 0 };
+      const found = trendMap.get(dateKey);
+      return found
+        ? {
+            date: dateKey,
+            quantityDispensed: found.quantityDispensed,
+            patientCount: found.patientSet.size,
+          }
+        : { date: dateKey, quantityDispensed: 0, patientCount: 0 };
     });
 
     return res.status(200).json({
@@ -211,25 +321,36 @@ export const getDispensaryDashboard = async (req, res) => {
         summary: {
           todayQueueCount,
           pendingDispenseCount,
-          lowStockCount: inventoryStatus.filter((item) => ['low_stock', 'out_of_stock'].includes(item.computedStatus)).length,
+          lowStockCount: inventoryStatus.filter((item) =>
+            ['low_stock', 'out_of_stock'].includes(item.computedStatus)
+          ).length,
           expiringSoonCount: inventoryStatus.filter((item) => item.expiringSoon).length,
           expiredCount: inventoryStatus.filter((item) => item.expired).length,
           totalStockItems: inventoryStatus.length,
         },
         queueAvailable: isPharmacist && Boolean(dispensaryDepartment),
-        pendingQueue: queue.map((item) => ({
-          patientName: item.patientName || 'Patient',
-          cardNumber: cardNumbers.get(item.patientId) || item.patientId,
-          queueNumber: item.queueNumber || '—',
-          priority: item.priority,
-          status: item.status,
-          arrivedAt: item.arrivedAt,
-          prescriptionAvailable: false,
-        })),
+        pendingQueue: queue.map((item) => {
+          const matchedPatient = item.patientId ? patientsByCode.get(item.patientId) : null;
+          return {
+            patientName: item.patientName || 'Patient',
+            cardNumber: matchedPatient?.cardNumber || item.patientId,
+            queueNumber: item.queueNumber || '—',
+            priority: item.priority,
+            status: item.status,
+            arrivedAt: item.arrivedAt,
+            prescriptionAvailable: false,
+          };
+        }),
         pendingPrescriptions: prescriptionVisits.map((visit) => {
-          const patient = visit.patientRecordId || unlinkedPatientsById.get(visit.patientId);
-          return ({
-            visitId: String(visit._id),
+          const exam = visit.examination && typeof visit.examination === 'object' ? visit.examination : {};
+          const patient =
+            (visit.patientRecordId ? patientsById.get(String(visit.patientRecordId)) : null) ||
+            (visit.patientId ? patientsByCode.get(visit.patientId) : null) ||
+            null;
+          const rxList = Array.isArray(exam.prescriptions) ? exam.prescriptions : [];
+
+          return {
+            visitId: String(visit.id),
             visitNumber: visit.visitId || '',
             patientName: patient?.fullName || visit.patientName || 'Patient',
             cardNumber: patient?.cardNumber || visit.patientId || '—',
@@ -245,26 +366,25 @@ export const getDispensaryDashboard = async (req, res) => {
             diagnosis: visit.diagnosis || '',
             studentId: patient?.universityIdNumber || '',
             allergies: patient?.allergies || [],
-            status: visit.examination?.prescriptionStatus || 'Pending',
-            patientType: visit.examination?.prescriptionPatientType || 'outpatient',
-            weight: visit.examination?.vitals?.weight || '',
-            prescriber: visit.examination?.prescriber || {},
-            evaluatedBy: visit.examination?.prescriptionEvaluatedBy || '',
-            evaluatedAt: visit.examination?.prescriptionEvaluatedAt || null,
-            allergyReviewedBy: visit.examination?.prescriptionAllergyReviewedBy || '',
-            allergyReviewedAt: visit.examination?.prescriptionAllergyReviewedAt || null,
-            allergyVerification: visit.examination?.prescriptionAllergyVerification || '',
+            status: exam.prescriptionStatus || 'Pending',
+            patientType: exam.prescriptionPatientType || 'outpatient',
+            weight: exam.vitals?.weight || '',
+            prescriber: exam.prescriber || {},
+            evaluatedBy: exam.prescriptionEvaluatedBy || '',
+            evaluatedAt: exam.prescriptionEvaluatedAt || null,
+            allergyReviewedBy: exam.prescriptionAllergyReviewedBy || '',
+            allergyReviewedAt: exam.prescriptionAllergyReviewedAt || null,
+            allergyVerification: exam.prescriptionAllergyVerification || '',
             allergyReviewed: Boolean(
-              visit.examination?.prescriptionAllergyVerification === (
-                hasDocumentedAllergies(patient?.allergies || []) ? 'known-allergies' : 'nka'
-              )
-              && visit.examination?.prescriptionAllergyReviewedBy
-              && visit.examination?.prescriptionAllergyReviewedAt
+              exam.prescriptionAllergyVerification ===
+                (hasDocumentedAllergies(patient?.allergies || []) ? 'known-allergies' : 'nka') &&
+                exam.prescriptionAllergyReviewedBy &&
+                exam.prescriptionAllergyReviewedAt
             ),
-            dispensedBy: visit.examination?.prescriptionDispensedBy || '',
-            dispensedAt: visit.examination?.prescriptionDispensedAt || null,
-            prescriptions: (visit.examination?.prescriptions || []).map((item) => ({
-              id: String(item._id),
+            dispensedBy: exam.prescriptionDispensedBy || '',
+            dispensedAt: exam.prescriptionDispensedAt || null,
+            prescriptions: rxList.map((item, idx) => ({
+              id: String(item.id ?? item._id ?? idx),
               medicine: item.medicine,
               strength: item.strength || '',
               form: item.form || '',
@@ -276,278 +396,447 @@ export const getDispensaryDashboard = async (req, res) => {
               quantityUnit: item.quantityUnit || '',
               priceCents: item.priceCents || 0,
               stock: (() => {
-                const stockItem = inventoryStatus.find((candidate) => (
-                  String(candidate.itemName || '').trim().toLowerCase()
-                  === String(item.medicine || '').trim().toLowerCase()
-                ));
+                const stockItem = inventoryStatus.find(
+                  (candidate) =>
+                    String(candidate.itemName || '').trim().toLowerCase() ===
+                    String(item.medicine || '').trim().toLowerCase()
+                );
                 return stockItem
                   ? {
-                    quantity: stockItem.availableQuantity,
-                    unit: stockItem.unit,
-                    status: stockItem.computedStatus,
-                    batches: (stockItem.batches || [])
-                      .filter((batch) => Number(batch.quantity) > 0)
-                      .map(({ batchNumber, quantity, expiryDate }) => ({ batchNumber, quantity, expiryDate })),
-                  }
+                      quantity: stockItem.availableQuantity,
+                      unit: stockItem.unit,
+                      status: stockItem.computedStatus,
+                      batches: (stockItem.batches || [])
+                        .filter((batch) => Number(batch.quantity) > 0)
+                        .map(({ batchNumber, quantity, expiryDate }) => ({
+                          batchNumber,
+                          quantity,
+                          expiryDate,
+                        })),
+                    }
                   : { quantity: 0, unit: '', status: 'not_listed', batches: [] };
               })(),
             })),
-          });
+          };
         }),
         alerts: { lowStockItems, expiryItems },
         inventory: inventoryStatus,
         expiryWarningDays,
         weeklyTrend: completeWeeklyTrend,
-        topDispensed: topDispensed.map(({ _id, ...item }) => ({ name: _id, ...item })),
+        topDispensed,
       },
     });
   } catch (error) {
     console.error('Failed to load dispensary dashboard:', error);
-    return res.status(500).json({ success: false, message: 'Unable to load dispensary dashboard data.' });
+    return res
+      .status(500)
+      .json({ success: false, message: 'Unable to load dispensary dashboard data.' });
   }
 };
 
 const parseReportDate = (value, endOfDay = false) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return null;
   const calendarDate = new Date(`${value}T00:00:00.000Z`);
-  if (Number.isNaN(calendarDate.getTime()) || calendarDate.toISOString().slice(0, 10) !== value) return null;
-  return new Date(calendarDate.getTime() + (endOfDay ? 21 * 60 * 60 * 1000 - 1 : -3 * 60 * 60 * 1000));
+  if (Number.isNaN(calendarDate.getTime()) || calendarDate.toISOString().slice(0, 10) !== value) {
+    return null;
+  }
+  return new Date(
+    calendarDate.getTime() + (endOfDay ? 21 * 60 * 60 * 1000 - 1 : -3 * 60 * 60 * 1000)
+  );
 };
 
 export const getDispensaryHistory = async (req, res) => {
-  const { startDate, endDate } = req.query;
+  const startDate = typeof req.query?.startDate === 'string' ? req.query.startDate : '';
+  const endDate = typeof req.query?.endDate === 'string' ? req.query.endDate : '';
   const start = startDate ? parseReportDate(startDate) : null;
   const end = endDate ? parseReportDate(endDate, true) : null;
+
   if ((startDate && !start) || (endDate && !end) || (start && end && start > end)) {
-    return res.status(400).json({ success: false, message: 'Provide a valid report date range.' });
+    return res
+      .status(400)
+      .json({ success: false, message: 'Provide a valid report date range.' });
   }
+
   try {
-    const filter = {};
-    if (start || end) filter.dispensedAt = { ...(start ? { $gte: start } : {}), ...(end ? { $lte: end } : {}) };
-    const logs = await ClinicDispensingLog.find(filter)
-      .sort({ dispensedAt: -1 })
-      .limit(500)
-      .lean();
-    return res.status(200).json({ success: true, data: logs });
+    const logs = await prisma.clinicDispensingLog.findMany({
+      ...(start || end
+        ? {
+            where: {
+              dispensedAt: {
+                ...(start ? { gte: start } : {}),
+                ...(end ? { lte: end } : {}),
+              },
+            },
+          }
+        : {}),
+      orderBy: { dispensedAt: 'desc' },
+      take: 500,
+    });
+
+    return res.status(200).json({ success: true, data: logs.map(attachIdAliases) });
   } catch (error) {
     console.error('Failed to load dispensary issue history:', error);
-    return res.status(500).json({ success: false, message: 'Unable to load dispensary issue history.' });
+    return res
+      .status(500)
+      .json({ success: false, message: 'Unable to load dispensary issue history.' });
   }
 };
 
 export const savePrescriptionAllergyVerification = async (req, res) => {
-  const { visitId } = req.params;
-  const verification = typeof req.body?.verification === 'string' ? req.body.verification.trim() : '';
-  if (!visitId || !/^[a-f\d]{24}$/i.test(visitId) || !['nka', 'known-allergies'].includes(verification)) {
-    return res.status(400).json({ success: false, message: 'Select a valid patient allergy verification.' });
+  const visitId = typeof req.params?.visitId === 'string' ? req.params.visitId.trim() : '';
+  const verification =
+    typeof req.body?.verification === 'string' ? req.body.verification.trim() : '';
+
+  if (
+    !isValidRecordId(visitId) ||
+    !['nka', 'known-allergies'].includes(verification)
+  ) {
+    return res
+      .status(400)
+      .json({ success: false, message: 'Select a valid patient allergy verification.' });
   }
 
   try {
-    const visit = await ClinicVisit.findById(visitId);
-    if (!visit) return res.status(404).json({ success: false, message: 'Prescription visit not found.' });
-    if (!visit.examination?.prescriptions?.length
-      || !['Pending', 'Partially dispensed'].includes(visit.examination.prescriptionStatus || 'Pending')) {
-      return res.status(409).json({ success: false, message: 'Allergy verification is available only for an active prescription.' });
+    const visit = await prisma.clinicVisit.findUnique({ where: { id: visitId } });
+    if (!visit) {
+      return res.status(404).json({ success: false, message: 'Prescription visit not found.' });
     }
 
-    let patient = visit.patientRecordId
-      ? await Patient.findById(visit.patientRecordId).select('allergies')
-      : null;
-    if (!patient) patient = await Patient.findOne({ patientId: visit.patientId }).select('allergies');
+    const exam =
+      visit.examination && typeof visit.examination === 'object' ? visit.examination : {};
+    const prescriptions = Array.isArray(exam.prescriptions) ? exam.prescriptions : [];
+    const currentStatus = exam.prescriptionStatus || 'Pending';
+
+    if (!prescriptions.length || !['Pending', 'Partially dispensed'].includes(currentStatus)) {
+      return res.status(409).json({
+        success: false,
+        message: 'Allergy verification is available only for an active prescription.',
+      });
+    }
+
+    let patient = null;
+    if (visit.patientRecordId && isValidRecordId(String(visit.patientRecordId))) {
+      patient = await prisma.patient.findUnique({
+        where: { id: String(visit.patientRecordId).trim() },
+        select: { id: true, allergies: true },
+      });
+    }
+    if (!patient && visit.patientId) {
+      patient = await prisma.patient.findFirst({
+        where: { patientId: String(visit.patientId) },
+        select: { id: true, allergies: true },
+      });
+    }
     if (!patient) {
-      return res.status(409).json({ success: false, message: 'Patient allergy information is unavailable. Verify the patient record first.' });
+      return res.status(409).json({
+        success: false,
+        message:
+          'Patient allergy information is unavailable. Verify the patient record first.',
+      });
     }
 
-    const expectedVerification = hasDocumentedAllergies(patient.allergies) ? 'known-allergies' : 'nka';
+    const expectedVerification = hasDocumentedAllergies(patient.allergies)
+      ? 'known-allergies'
+      : 'nka';
     if (verification !== expectedVerification) {
       return res.status(409).json({
         success: false,
-        message: expectedVerification === 'nka'
-          ? 'No allergy entries are recorded; confirm No Known Allergies with the patient.'
-          : 'Known allergies are recorded; review those allergies with the patient.',
+        message:
+          expectedVerification === 'nka'
+            ? 'No allergy entries are recorded; confirm No Known Allergies with the patient.'
+            : 'Known allergies are recorded; review those allergies with the patient.',
       });
     }
 
     const now = new Date();
-    visit.examination.prescriptionAllergyVerification = verification;
-    visit.examination.prescriptionAllergyReviewedBy = String(req.user?.name || '').trim();
-    visit.examination.prescriptionAllergyReviewedAt = now;
-    await visit.save();
+    const updatedExamination = {
+      ...exam,
+      prescriptionAllergyVerification: verification,
+      prescriptionAllergyReviewedBy: String(req.user?.name || '').trim(),
+      prescriptionAllergyReviewedAt: now.toISOString(),
+    };
+
+    const savedVisit = await prisma.clinicVisit.update({
+      where: { id: visit.id },
+      data: { examination: updatedExamination },
+    });
+
     await writeAuditEvent({
       req,
       action: 'PRESCRIPTION_ALLERGY_VERIFIED',
       entityType: 'clinic_visit',
-      entityId: visit._id,
-      details: `Pharmacy recorded ${verification === 'nka' ? 'No Known Allergies' : 'known allergies reviewed'} for prescription ${visit.visitId || visit.patientId}.`,
+      entityId: String(savedVisit.id),
+      details: `Pharmacy recorded ${
+        verification === 'nka' ? 'No Known Allergies' : 'known allergies reviewed'
+      } for prescription ${savedVisit.visitId || savedVisit.patientId}.`,
     });
-    req.app.get('io')?.emit('clinic:prescription-updated', { visitId: String(visit._id) });
-    return res.status(200).json({ success: true, message: 'Patient allergy verification saved.', data: visit });
+
+    req.app.get('io')?.emit('clinic:prescription-updated', { visitId: String(savedVisit.id) });
+    return res
+      .status(200)
+      .json({ success: true, message: 'Patient allergy verification saved.', data: attachIdAliases(savedVisit) });
   } catch (error) {
     console.error('Failed to save prescription allergy verification:', error);
-    return res.status(500).json({ success: false, message: 'Unable to save patient allergy verification.' });
+    return res
+      .status(500)
+      .json({ success: false, message: 'Unable to save patient allergy verification.' });
   }
 };
 
 export const updatePrescriptionDispensing = async (req, res) => {
-  const { visitId } = req.params;
+  const visitId = typeof req.params?.visitId === 'string' ? req.params.visitId.trim() : '';
   const status = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
   const allowedStatuses = new Set(['Pending', 'Dispensed', 'Cancelled']);
   const prices = req.body?.prices;
-  if (!visitId || !/^[a-f\d]{24}$/i.test(visitId) || !allowedStatuses.has(status) || !Array.isArray(prices)) {
-    return res.status(400).json({ success: false, message: 'Provide a valid prescription status and medicine price list.' });
+
+  if (!isValidRecordId(visitId) || !allowedStatuses.has(status) || !Array.isArray(prices)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Provide a valid prescription status and medicine price list.',
+    });
   }
+
   try {
-    const session = await mongoose.startSession();
-    let savedVisit;
-    try {
-      await session.withTransaction(async () => {
-        const visit = await ClinicVisit.findById(visitId).session(session);
-        if (!visit) {
-          const error = new Error('Prescription visit not found.');
-          error.statusCode = 404;
-          throw error;
+    const savedVisit = await prisma.$transaction(async (tx) => {
+      const visit = await tx.clinicVisit.findUnique({ where: { id: visitId } });
+      if (!visit) {
+        const error = new Error('Prescription visit not found.');
+        error.statusCode = 404;
+        throw error;
+      }
+
+      const examination =
+        visit.examination && typeof visit.examination === 'object' ? visit.examination : {};
+      const prescriptions = Array.isArray(examination.prescriptions) ? examination.prescriptions : [];
+      const currentStatus = examination.prescriptionStatus || 'Pending';
+
+      if (!prescriptions.length) {
+        const error = new Error('This visit has no prescription items to process.');
+        error.statusCode = 409;
+        throw error;
+      }
+
+      if (
+        !['Pending', 'Partially dispensed'].includes(currentStatus) ||
+        (currentStatus === 'Partially dispensed' && status === 'Pending')
+      ) {
+        const error = new Error(
+          'This prescription is no longer available for the requested status change.'
+        );
+        error.statusCode = 409;
+        throw error;
+      }
+
+      if (status === 'Dispensed') {
+        let patient = null;
+        if (visit.patientRecordId && isValidRecordId(String(visit.patientRecordId))) {
+          patient = await tx.patient.findUnique({
+            where: { id: String(visit.patientRecordId).trim() },
+            select: { id: true, allergies: true },
+          });
         }
-        const examination = visit.examination;
-        const currentStatus = examination?.prescriptionStatus || 'Pending';
-        if (!examination?.prescriptions?.length) {
-          const error = new Error('This visit has no prescription items to process.');
+        if (!patient && visit.patientId) {
+          patient = await tx.patient.findFirst({
+            where: { patientId: String(visit.patientId) },
+            select: { id: true, allergies: true },
+          });
+        }
+        if (!patient) {
+          const error = new Error(
+            'Patient allergy information is unavailable. Verify the patient record before dispensing.'
+          );
           error.statusCode = 409;
           throw error;
         }
-        if (!['Pending', 'Partially dispensed'].includes(currentStatus)
-          || (currentStatus === 'Partially dispensed' && status === 'Pending')) {
-          const error = new Error('This prescription is no longer available for the requested status change.');
+
+        const expectedVerification = hasDocumentedAllergies(patient.allergies)
+          ? 'known-allergies'
+          : 'nka';
+        if (
+          examination.prescriptionAllergyVerification !== expectedVerification ||
+          !examination.prescriptionAllergyReviewedBy ||
+          !examination.prescriptionAllergyReviewedAt
+        ) {
+          const error = new Error('Save the current allergy verification before dispensing.');
           error.statusCode = 409;
           throw error;
         }
-        if (status === 'Dispensed') {
-          let patient = visit.patientRecordId
-            ? await Patient.findById(visit.patientRecordId).select('allergies').session(session)
-            : null;
-          if (!patient) {
-            patient = await Patient.findOne({ patientId: visit.patientId }).select('allergies').session(session);
-          }
-          if (!patient) {
-            const error = new Error('Patient allergy information is unavailable. Verify the patient record before dispensing.');
+      }
+
+      if (
+        prices.length !== prescriptions.length ||
+        prices.some((item, index) => {
+          const rxItem = prescriptions[index];
+          const rxItemId = String(rxItem?.id ?? rxItem?._id ?? index);
+          return (
+            !item ||
+            String(item.id) !== rxItemId ||
+            !Number.isInteger(item.priceCents) ||
+            item.priceCents < 0 ||
+            item.priceCents > 100000000
+          );
+        })
+      ) {
+        const error = new Error(
+          'Enter a valid non-negative Birr/Cent price for every prescribed medicine.'
+        );
+        error.statusCode = 400;
+        throw error;
+      }
+
+      const allInventory = await tx.clinicInventory.findMany();
+
+      if (status === 'Dispensed') {
+        for (const prescription of prescriptions) {
+          const quantityText = String(prescription.quantity || '').trim();
+          const quantityMatch = quantityText.match(/^(\d+(?:\.\d+)?)$/);
+          const quantity = quantityMatch ? Number(quantityMatch[1]) : NaN;
+          if (!Number.isFinite(quantity) || quantity <= 0) {
+            const error = new Error(
+              `Add a numeric quantity for ${prescription.medicine} before dispensing.`
+            );
             error.statusCode = 409;
             throw error;
           }
-          const expectedVerification = hasDocumentedAllergies(patient.allergies) ? 'known-allergies' : 'nka';
-          if (examination.prescriptionAllergyVerification !== expectedVerification
-            || !examination.prescriptionAllergyReviewedBy
-            || !examination.prescriptionAllergyReviewedAt) {
-            const error = new Error('Save the current allergy verification before dispensing.');
+
+          const medNeedle = String(prescription.medicine || '').trim().toLowerCase();
+          const inventoryItem = allInventory.find(
+            (cand) => String(cand.itemName || '').trim().toLowerCase() === medNeedle
+          );
+
+          if (!inventoryItem) {
+            const error = new Error(
+              `${prescription.medicine} is not listed in dispensary inventory.`
+            );
             error.statusCode = 409;
             throw error;
           }
-        }
-        if (prices.length !== examination.prescriptions.length
-          || prices.some((item, index) => !item || item.id !== String(examination.prescriptions[index]._id)
-            || !Number.isInteger(item.priceCents) || item.priceCents < 0 || item.priceCents > 100000000)) {
-          const error = new Error('Enter a valid non-negative Birr/Cent price for every prescribed medicine.');
-          error.statusCode = 400;
-          throw error;
-        }
 
-        if (status === 'Dispensed') {
-          for (const prescription of examination.prescriptions) {
-            const quantityText = String(prescription.quantity || '').trim();
-            const quantityMatch = quantityText.match(/^(\d+(?:\.\d+)?)$/);
-            const quantity = quantityMatch ? Number(quantityMatch[1]) : NaN;
-            if (!Number.isFinite(quantity) || quantity <= 0) {
-              const error = new Error(`Add a numeric quantity for ${prescription.medicine} before dispensing.`);
-              error.statusCode = 409;
-              throw error;
+          const now = new Date();
+          const rawBatches = Array.isArray(inventoryItem.batches) ? inventoryItem.batches : [];
+          const validSortedBatches = rawBatches
+            .filter(
+              (batch) =>
+                Number(batch?.quantity) > 0 &&
+                String(batch?.batchNumber || '').trim() &&
+                batch?.expiryDate &&
+                new Date(batch.expiryDate) >= now
+            )
+            .sort((left, right) => new Date(left.expiryDate) - new Date(right.expiryDate));
+
+          const hasBatches = rawBatches.length > 0;
+          const available = validSortedBatches.reduce(
+            (sum, batch) => sum + Number(batch.quantity),
+            0
+          );
+          const usableAvailable = Math.min(available, Number(inventoryItem.quantity));
+
+          if (usableAvailable < quantity) {
+            const error = new Error(
+              `${prescription.medicine} is out of stock or has insufficient unexpired stock (available: ${usableAvailable}).`
+            );
+            error.statusCode = 409;
+            throw error;
+          }
+
+          let remaining = quantity;
+          const batchIssues = [];
+          const deductedByBatchKey = new Map();
+
+          if (hasBatches) {
+            for (const batch of validSortedBatches) {
+              if (!remaining) break;
+              const issued = Math.min(Number(batch.quantity), remaining);
+              remaining -= issued;
+              const batchKey = String(batch.id ?? batch._id ?? batch.batchNumber);
+              deductedByBatchKey.set(batchKey, (deductedByBatchKey.get(batchKey) || 0) + issued);
+              batchIssues.push({
+                batchNumber: batch.batchNumber || '',
+                expiryDate: batch.expiryDate,
+                quantityDispensed: issued,
+              });
             }
-            const inventoryItem = await ClinicInventory.findOne({
-              itemName: { $regex: `^${String(prescription.medicine).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
-            }).session(session);
-            if (!inventoryItem) {
-              const error = new Error(`${prescription.medicine} is not listed in dispensary inventory.`);
-              error.statusCode = 409;
-              throw error;
-            }
-            const now = new Date();
-            const batches = [...(inventoryItem.batches || [])]
-              .filter((batch) => Number(batch.quantity) > 0 && String(batch.batchNumber || '').trim()
-                && batch.expiryDate && new Date(batch.expiryDate) >= now)
-              .sort((left, right) => new Date(left.expiryDate) - new Date(right.expiryDate));
-            const hasBatches = inventoryItem.batches?.length > 0;
-            const available = batches.reduce((sum, batch) => sum + Number(batch.quantity), 0);
-            const usableAvailable = Math.min(available, Number(inventoryItem.quantity));
-            if (usableAvailable < quantity) {
-              const error = new Error(`${prescription.medicine} is out of stock or has insufficient unexpired stock (available: ${usableAvailable}).`);
-              error.statusCode = 409;
-              throw error;
-            }
-            let remaining = quantity;
-            const batchIssues = [];
-            if (hasBatches) {
-              for (const batch of batches) {
-                if (!remaining) break;
-                const issued = Math.min(Number(batch.quantity), remaining);
-                batch.quantity -= issued;
-                remaining -= issued;
-                batchIssues.push({
-                  batchNumber: batch.batchNumber || '',
-                  expiryDate: batch.expiryDate,
-                  quantityDispensed: issued,
-                });
-              }
-              inventoryItem.batches = inventoryItem.batches.map((batch) => (
-                batches.find((validBatch) => String(validBatch._id) === String(batch._id)) || batch
-              ));
-            }
-            inventoryItem.quantity -= quantity;
-            await inventoryItem.save({ session });
-            await ClinicDispensingLog.create(batchIssues.map((issue) => ({
-              medicineId: inventoryItem._id,
-              medicineName: inventoryItem.itemName,
-              quantityDispensed: issue.quantityDispensed,
-              batchNumber: issue.batchNumber,
-              expiryDate: issue.expiryDate,
-              department: 'Pharmacy',
-              dispensedToPatientId: visit.patientId,
-              dispensedByDoctorOrPharmacist: String(req.user?.name || '').trim(),
-              dispensedAt: now,
-            })), { session });
+          }
+
+          const nextBatches = rawBatches.map((batch) => {
+            const batchKey = String(batch.id ?? batch._id ?? batch.batchNumber);
+            const deducted = deductedByBatchKey.get(batchKey) || 0;
+            return deducted > 0
+              ? { ...batch, quantity: Number(batch.quantity) - deducted }
+              : batch;
+          });
+
+          const nextItemQty = Number(inventoryItem.quantity) - quantity;
+          await tx.clinicInventory.update({
+            where: { id: inventoryItem.id },
+            data: {
+              quantity: nextItemQty,
+              batches: nextBatches,
+            },
+          });
+
+          if (batchIssues.length) {
+            await tx.clinicDispensingLog.createMany({
+              data: batchIssues.map((issue) => ({
+                medicineId: String(inventoryItem.id),
+                medicineName: inventoryItem.itemName,
+                quantityDispensed: issue.quantityDispensed,
+                batchNumber: issue.batchNumber,
+                expiryDate: new Date(issue.expiryDate),
+                department: 'Pharmacy',
+                dispensedToPatientId: visit.patientId,
+                dispensedByDoctorOrPharmacist: String(req.user?.name || '').trim(),
+                dispensedAt: now,
+              })),
+            });
           }
         }
+      }
 
-        prices.forEach(({ priceCents }, index) => {
-          examination.prescriptions[index].priceCents = priceCents;
-        });
-        const now = new Date();
-        examination.prescriptionEvaluatedBy = String(req.user?.name || '').trim();
-        examination.prescriptionEvaluatedAt = now;
-        examination.prescriptionStatus = status;
-        if (status === 'Dispensed' || status === 'Partially dispensed') {
-          examination.prescriptionDispensedBy = String(req.user?.name || '').trim();
-          examination.prescriptionDispensedAt = now;
-        }
-        savedVisit = await visit.save({ session });
+      const updatedPrescriptions = prescriptions.map((rx, index) => ({
+        ...rx,
+        priceCents: prices[index].priceCents,
+      }));
+
+      const now = new Date();
+      const updatedExamination = {
+        ...examination,
+        prescriptions: updatedPrescriptions,
+        prescriptionEvaluatedBy: String(req.user?.name || '').trim(),
+        prescriptionEvaluatedAt: now.toISOString(),
+        prescriptionStatus: status,
+        ...(status === 'Dispensed' || status === 'Partially dispensed'
+          ? {
+              prescriptionDispensedBy: String(req.user?.name || '').trim(),
+              prescriptionDispensedAt: now.toISOString(),
+            }
+          : {}),
+      };
+
+      return tx.clinicVisit.update({
+        where: { id: visit.id },
+        data: { examination: updatedExamination },
       });
-    } finally {
-      await session.endSession();
-    }
+    });
+
     await writeAuditEvent({
       req,
       action: `PRESCRIPTION_${status.toUpperCase().replaceAll(' ', '_')}`,
       entityType: 'clinic_visit',
-      entityId: savedVisit._id,
+      entityId: String(savedVisit.id),
       details: `Pharmacy updated prescription ${savedVisit.visitId || savedVisit.patientId} to ${status}.`,
     });
-    req.app.get('io')?.emit('clinic:prescription-updated', { visitId: String(savedVisit._id) });
+
+    req.app.get('io')?.emit('clinic:prescription-updated', { visitId: String(savedVisit.id) });
     if (status === 'Dispensed') req.app.get('io')?.emit('clinic:inventory-updated');
-    return res.status(200).json({ success: true, message: `Prescription ${status.toLowerCase()}.`, data: savedVisit });
+
+    return res.status(200).json({
+      success: true,
+      message: `Prescription ${status.toLowerCase()}.`,
+      data: attachIdAliases(savedVisit),
+    });
   } catch (error) {
     console.error('Failed to update pharmacy prescription:', error);
-    if (error.codeName === 'IllegalOperation' && /transaction/i.test(error.message || '')) {
-      return res.status(503).json({
-        success: false,
-        message: 'Safe dispensing requires MongoDB replica set or mongos transaction support; no stock was issued.',
-      });
-    }
     return res.status(error.statusCode || 500).json({
       success: false,
       message: error.statusCode ? error.message : 'Unable to update the prescription.',

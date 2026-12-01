@@ -1,53 +1,127 @@
-import mongoose from 'mongoose';
+import prisma from '../db/db.js';
 
-// 1. Audit Log Model (ለ Recent Activity)
-const auditLogSchema = new mongoose.Schema({
-  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
-  userName: { type: String, required: true },
-  userRole: { type: String, default: 'Unknown' },
-  action: { type: String, required: true },
-  result: { type: String, enum: ['success', 'failure'], default: 'success', index: true },
-  details: { type: String },
-  ipAddress: { type: String },
-  entityType: { type: String },
-  entityId: { type: mongoose.Schema.Types.ObjectId },
-  changes: [{
-    field: { type: String },
-    from: { type: String },
-    to: { type: String },
-  }],
-}, { timestamps: true });
+// 1. Audit Log Model (ለ Recent Activity - PostgreSQL via Prisma)
+export const AuditLog = {
+  // አዲስ Audit Log ለመመዝገብ
+  async create(data) {
+    return await prisma.auditLog.create({
+      data: {
+        userId: data.userId || null,
+        userName: data.userName,
+        userRole: data.userRole || 'Unknown',
+        action: data.action,
+        result: data.result || 'success',
+        details: data.details || null,
+        ipAddress: data.ipAddress || null,
+        entityType: data.entityType || null,
+        entityId: data.entityId || null,
+        changes: data.changes || [],
+      },
+    });
+  },
 
-auditLogSchema.index({ entityType: 1, entityId: 1, createdAt: -1 });
-auditLogSchema.index({ createdAt: -1, action: 1 });
-auditLogSchema.index({ userId: 1, createdAt: -1 });
+  // Audit Logs ለማግኘት (ከFilter እና Pagination ጋር)
+  async find(filter = {}, options = {}) {
+    const { limit = 50, skip = 0, orderBy = { createdAt: 'desc' } } = options;
+    return await prisma.auditLog.findMany({
+      where: filter,
+      take: limit,
+      skip: skip,
+      orderBy,
+      include: {
+        user: {
+          select: { id: true, name: true, role: true, department: true },
+        },
+      },
+    });
+  },
 
-export const AuditLog = mongoose.model('AuditLog', auditLogSchema);
+  // በ ID ለመፈለግ
+  async findById(id) {
+    return await prisma.auditLog.findUnique({
+      where: { id },
+      include: { user: true },
+    });
+  },
 
-// 2. Queue Model (ለ Live Department Status እና Summary Cards)
-const queueSchema = new mongoose.Schema({
-  patientId: { type: String, required: true },
-  patientName: { type: String, trim: true, default: '' },
-  visitId: { type: mongoose.Schema.Types.ObjectId, ref: 'ClinicVisit', default: null, index: true },
-  queueNumber: { type: String, trim: true, default: undefined },
-  clinicDate: { type: String, trim: true, default: undefined },
-  visitType: { type: String, trim: true, default: '' },
-  priority: { type: String, enum: ['Normal', 'Urgent', 'Emergency'], default: 'Normal' },
-  cancellationReason: { type: String, trim: true, default: '' },
-  cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
-  cancelledAt: { type: Date, default: null },
-  createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
-  department: { type: String, trim: true, required: true },
-  status: { type: String, enum: ['waiting', 'called', 'routed', 'sent_to_examination', 'in_progress', 'completed', 'no_show', 'cancelled'], default: 'waiting' },
-  labReturn: { type: Boolean, default: false },
-  arrivedAt: { type: Date, default: Date.now },
-  calledAt: { type: Date, default: null },
-  inProgressAt: { type: Date, default: null },
-  completedAt: { type: Date },
-  isEmergency: { type: Boolean, default: false }
-}, { timestamps: true });
+  // ብዛት ለመቁጠር
+  async countDocuments(filter = {}) {
+    return await prisma.auditLog.count({ where: filter });
+  },
+};
 
-queueSchema.index({ queueNumber: 1, clinicDate: 1 }, { unique: true, sparse: true });
-queueSchema.index({ clinicDate: 1, department: 1, status: 1, priority: 1 });
+// 2. Queue Model (ለ Live Department Status እና Summary Cards - PostgreSQL via Prisma)
+export const Queue = {
+  // አዲስ ወረፋ (Queue) ለመፍጠር
+  async create(data) {
+    return await prisma.queue.create({
+      data: {
+        patientId: data.patientId,
+        patientName: data.patientName || '',
+        visitId: data.visitId || null,
+        queueNumber: data.queueNumber || null,
+        clinicDate: data.clinicDate || null,
+        visitType: data.visitType || '',
+        priority: data.priority || 'Normal',
+        cancellationReason: data.cancellationReason || '',
+        cancelledBy: data.cancelledBy || null,
+        cancelledAt: data.cancelledAt || null,
+        createdBy: data.createdBy || null,
+        department: data.department,
+        status: data.status || 'waiting',
+        labReturn: data.labReturn ?? false,
+        arrivedAt: data.arrivedAt || new Date(),
+        calledAt: data.calledAt || null,
+        inProgressAt: data.inProgressAt || null,
+        completedAt: data.completedAt || null,
+        isEmergency: data.isEmergency ?? false,
+      },
+    });
+  },
 
-export const Queue = mongoose.model('Queue', queueSchema);
+  // ወረፋዎችን ለመፈለግ (Filter እና Sort ጨምሮ)
+  async find(filter = {}, options = {}) {
+    const { orderBy = [{ isEmergency: 'desc' }, { arrivedAt: 'asc' }], limit } = options;
+    return await prisma.queue.findMany({
+      where: filter,
+      orderBy,
+      ...(limit ? { take: limit } : {}),
+      include: {
+        visit: true,
+        creator: { select: { id: true, name: true } },
+      },
+    });
+  },
+
+  // አንድ ወረፋ በ ID ለመፈለግ
+  async findById(id) {
+    return await prisma.queue.findUnique({
+      where: { id },
+      include: {
+        visit: true,
+        creator: { select: { id: true, name: true } },
+        canceller: { select: { id: true, name: true } },
+      },
+    });
+  },
+
+  // የወረፋ ሁኔታ (Status) ወይም መረጃ ለማሻሻል
+  async findByIdAndUpdate(id, updateData) {
+    return await prisma.queue.update({
+      where: { id },
+      data: updateData,
+    });
+  },
+
+  // ወረፋ ለማጥፋት
+  async findByIdAndDelete(id) {
+    return await prisma.queue.delete({
+      where: { id },
+    });
+  },
+
+  // ብዛት ለመቁጠር (Summary Cards ላይ የሚያገለግል)
+  async countDocuments(filter = {}) {
+    return await prisma.queue.count({ where: filter });
+  },
+};

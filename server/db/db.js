@@ -1,33 +1,43 @@
-import mongoose from "mongoose";
 
-const connectToDB = async () => {
-    const mongoUrl = process.env.MONGODB_URI || process.env.MONGODB_URL;
-    if (!mongoUrl) {
-        throw new Error("Set MONGODB_URI or MONGODB_URL in server/.env.");
+import dotenv from "dotenv";
+import { PrismaClient } from "../generated/prisma/client.js";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { fileURLToPath } from "url";
+
+dotenv.config({
+    path: fileURLToPath(new URL("../.env", import.meta.url)),
+});
+
+const connectionString = process.env.DATABASE_URL;
+
+if (!connectionString) {
+    throw new Error("DATABASE_URL is missing in server/.env");
+}
+
+const adapter = new PrismaPg({
+    connectionString,
+});
+
+export const prisma = new PrismaClient({
+    adapter,
+});
+
+export const disconnectFromDB = () => prisma.$disconnect();
+
+export const connectToDB = async () => {
+    try {
+        await prisma.$connect();
+
+        const result = await prisma.$queryRaw`
+            SELECT current_database() AS database
+        `;
+
+        console.log("Connected to PostgreSQL successfully!");
+        console.log(`Database "${result[0].database}" is ready.`);
+    } catch (error) {
+        console.error("PostgreSQL connection failed:", error.message);
+        throw error;
     }
-
-    await mongoose.connect(mongoUrl, {
-        serverSelectionTimeoutMS: 45000,
-        socketTimeoutMS: 45000,
-        connectTimeoutMS: 45000,
-        heartbeatFrequencyMS: 10000,
-        family: 4
-    });
-
-    const database = mongoose.connection.db;
-    if (!database) {
-        throw new Error("MongoDB connected without selecting a database. Include a database name in the connection URI.");
-    }
-
-    const hasPatientsCollection = await database
-        .listCollections({ name: "patients" }, { nameOnly: true })
-        .hasNext();
-    if (!hasPatientsCollection) {
-        await database.createCollection("patients");
-    }
-
-    console.log("Connected to MongoDB successfully!");
-    console.log(`Database "${database.databaseName}" is ready.`);
 };
 
-export default connectToDB;
+export default prisma;

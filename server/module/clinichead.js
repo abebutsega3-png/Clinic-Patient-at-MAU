@@ -1,25 +1,54 @@
-import mongoose from 'mongoose';
+import { prisma } from '../db/db.js';
 
-const medicalCertificateSchema = new mongoose.Schema({
-  studentName: { type: String, required: true },
-  studentId: { type: String, required: true },
-  reason: { type: String, required: true },
-  doctorName: { type: String, required: true },
-  approvedBy: { type: String, default: '' },
-  approvedAt: { type: Date, default: null },
-  status: { type: String, enum: ['pending', 'approved', 'rejected', 'returned'], default: 'pending' },
-  requestDate: { type: Date, default: Date.now },
-  reviewHistory: [{
-    action: { type: String, enum: ['submitted', 'approved', 'rejected', 'returned'], required: true },
-    previousStatus: { type: String, default: '' },
-    status: { type: String, required: true },
-    comment: { type: String, default: '' },
-    actorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
-    actorName: { type: String, required: true },
-    actedAt: { type: Date, default: Date.now }
-  }]
-}, { timestamps: true });
+const MedicalCertificate = prisma.medicalCertificate;
 
-const MedicalCertificate = mongoose.model('clinichead', medicalCertificateSchema);
+export const formatMedicalCertificate = (record) => (
+  record ? { ...record, _id: record.id } : null
+);
+
+export const decidePendingMedicalCertificate = async ({ id, status, comment, actor }) => (
+  prisma.$transaction(async (transaction) => {
+    const current = await transaction.medicalCertificate.findFirst({
+      where: { id, status: 'pending' },
+      select: { reviewHistory: true },
+    });
+
+    if (!current) return null;
+
+    const actorId = actor?.id ?? actor?._id;
+    const reviewHistory = Array.isArray(current.reviewHistory) ? current.reviewHistory : [];
+    const update = await transaction.medicalCertificate.updateMany({
+      where: { id, status: 'pending' },
+      data: {
+        status,
+        ...(status === 'approved'
+          ? {
+            approvedBy: actor?.name || 'Clinic Head',
+            approvedAt: new Date(),
+          }
+          : {}),
+        updatedAt: new Date(),
+        reviewHistory: [
+          ...reviewHistory,
+          {
+            action: status,
+            previousStatus: 'pending',
+            status,
+            comment,
+            actorId: actorId == null ? null : String(actorId),
+            actorName: actor?.name || 'Clinic Head',
+            actedAt: new Date().toISOString(),
+          },
+        ],
+      },
+    });
+
+    if (update.count === 0) return null;
+
+    return formatMedicalCertificate(
+      await transaction.medicalCertificate.findUnique({ where: { id } })
+    );
+  })
+);
 
 export default MedicalCertificate;

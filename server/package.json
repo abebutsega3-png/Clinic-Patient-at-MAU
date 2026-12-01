@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch-path=./index.js --watch-path=./UserSeed.js --watch-path=./.env --watch-path=./controller --watch-path=./db --watch-path=./middleware --watch-path=./module --watch-path=./router --watch-path=./services --watch-path=./utils index.js",
-    "create-admin": "node CreateAdmin.js"
+    "create-admin": "node UserSeed.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
@@ -14,7 +14,6 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.9.5",
     "nodemailer": "^10.3.0",
     "socket.io": "^4.8.1"
   }

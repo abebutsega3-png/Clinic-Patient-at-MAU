@@ -1,13 +1,13 @@
-const express = require('express');
-const router = express.Router();
-const {
+import { Router } from 'express';
+import {
   getPendingOrders,
   dispensePrescription,
   getDispensingHistory
-} = require('../controllers/Prescriptions & DispensingController');
+} from '../controller/Prescriptions & DispensingController.js';
 
+const router = Router();
 router.get('/pending-orders', getPendingOrders);
 router.post('/dispense/:id', dispensePrescription);
 router.get('/history', getDispensingHistory);
 
-module.exports = router;
+export default router;

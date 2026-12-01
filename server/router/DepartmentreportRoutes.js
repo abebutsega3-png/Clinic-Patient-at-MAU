@@ -1,8 +1,9 @@
-const express = require('express');
+import express from 'express';
+import { getReports, updateReportStatus } from '../controller/DepartmentreportController.js';
+
 const router = express.Router();
-const { getReports, updateReportStatus } = require('../controllers/DepartmentreportController');
 
 router.get('/', getReports);
 router.patch('/:id/status', updateReportStatus);
 
-module.exports = router;
+export default router;

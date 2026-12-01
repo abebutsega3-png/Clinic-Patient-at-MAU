@@ -1,42 +1,66 @@
-const Report = require('../models/DepartmentReport');
+import prisma from '../db/db.js';
 
-// 1. ሁሉንም ሪፖርቶች ማምጣት (ከማጣሪያ ጋር)
-const getReports = async (req, res) => {
+const isValidId = (id) =>
+  typeof id === 'string' && id.trim().length > 0 && id.trim().length <= 128;
+
+const formatReport = (report) => ({
+  ...report,
+  id: String(report.id),
+  _id: String(report.id),
+});
+
+export const getReports = async (req, res) => {
   try {
-    const { department, reportType, status } = req.query;
-    let query = {};
+    const { department, reportType, status } = req.query || {};
+    const where = {
+      ...(department && department !== 'All Departments'
+        ? { department: String(department).trim() }
+        : {}),
+      ...(reportType && reportType !== 'All Report Types'
+        ? { reportType: String(reportType).trim() }
+        : {}),
+      ...(status && status !== 'All Statuses' ? { status: String(status).trim() } : {}),
+    };
 
-    if (department && department !== 'All Departments') query.department = department;
-    if (reportType && reportType !== 'All Report Types') query.reportType = reportType;
-    if (status && status !== 'All Statuses') query.status = status;
+    const reports = await prisma.departmentReport.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+    });
 
-    const reports = await Report.find(query).sort({ createdAt: -1 });
-    res.status(200).json({ success: true, count: reports.length, data: reports });
+    return res.status(200).json({
+      success: true,
+      count: reports.length,
+      data: reports.map(formatReport),
+    });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    console.error('Failed to load department reports:', error);
+    return res.status(500).json({ success: false, error: error.message });
   }
 };
 
-// 2. የሪፖርት ሁኔታን መቀየር (Approve / Reject / Return)
-const updateReportStatus = async (req, res) => {
+export const updateReportStatus = async (req, res) => {
+  const id = typeof req.params?.id === 'string' ? req.params.id.trim() : '';
+  if (!isValidId(id)) {
+    return res.status(400).json({ success: false, message: 'Report ID is invalid.' });
+  }
+
+  const nextStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+  if (!nextStatus) {
+    return res.status(400).json({ success: false, message: 'Report status is required.' });
+  }
+
   try {
-    const { id } = req.params;
-    const { status } = req.body; // Approved, Rejected, Returned
+    const updatedReport = await prisma.departmentReport.update({
+      where: { id },
+      data: { status: nextStatus },
+    });
 
-    const updatedReport = await Report.findByIdAndUpdate(
-      id,
-      { status },
-      { new: true }
-    );
-
-    if (!updatedReport) {
+    return res.status(200).json({ success: true, data: formatReport(updatedReport) });
+  } catch (error) {
+    console.error('Failed to update department report status:', error);
+    if (error?.code === 'P2025') {
       return res.status(404).json({ success: false, message: 'Report not found' });
     }
-
-    res.status(200).json({ success: true, data: updatedReport });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    return res.status(500).json({ success: false, error: error.message });
   }
 };
-
-module.exports = { getReports, updateReportStatus };

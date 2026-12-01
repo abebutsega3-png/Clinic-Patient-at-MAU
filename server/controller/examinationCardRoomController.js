@@ -1,53 +1,46 @@
-import mongoose from 'mongoose';
-import ClinicVisit from '../module/ClinicVisit.js';
-import ExaminationCardRoomTransfer from '../module/examinationCardRoomTransfer.js';
-import Patient from '../module/Patient.js';
+import prisma from '../db/db.js';
 
-const patientFolderFields = [
-  'patientId',
-  'cardNumber',
-  'fullName',
-  'firstName',
-  'fatherName',
-  'grandfatherName',
-  'sex',
-  'dateOfBirth',
-  'age',
-  'createdAt',
-  'governmentIdNumber',
-  'universityIdNumber',
-  'phoneNumber',
-  'patientCategory',
-  'campus',
-  'academicDepartment',
-  'region',
-  'town',
-  'woreda',
-  'kebele',
-  'address',
-  'dormBlock',
-  'houseNumber',
-].join(' ');
+const isValidRecordId = (value) =>
+  typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 128;
 
-const getLatestVisit = (patient) => ClinicVisit.findOne({
-  $or: [
-    { patientRecordId: patient._id },
-    { patientId: patient.patientId },
-  ],
-}).sort({ visitDate: -1 });
+const attachIdAliases = (record) => {
+  if (!record || typeof record !== 'object') return record;
+  const rawId = record.id ?? record._id;
+  return rawId !== undefined ? { ...record, id: String(rawId), _id: String(rawId) } : record;
+};
+
+const getLatestVisit = async (patient) => {
+  const patientIdStr = String(patient.id ?? patient._id ?? '');
+  const visits = await prisma.clinicVisit.findMany({
+    where: {
+      OR: [
+        ...(patientIdStr ? [{ patientRecordId: patientIdStr }] : []),
+        ...(patient.patientId ? [{ patientId: patient.patientId }] : []),
+      ],
+    },
+    orderBy: { visitDate: 'desc' },
+    take: 1,
+  });
+  return visits[0] ? attachIdAliases(visits[0]) : null;
+};
 
 const createTransferSnapshot = (patient, visit) => {
-  const examination = visit?.examination || {};
-  const laboratoryRequests = (examination.labRequests || []).map((request) => ({
-    testName: request.testName || '',
-    category: request.category || '',
-    status: request.status || examination.labStatus || 'Not requested',
-    result: request.result || '',
-    unit: request.unit || '',
-    referenceRange: request.referenceRange || '',
-    flag: request.flag || '',
-    clinicalNote: request.clinicalNote || '',
+  const examination =
+    visit?.examination && typeof visit.examination === 'object' ? visit.examination : {};
+  const labRequests = Array.isArray(examination.labRequests) ? examination.labRequests : [];
+
+  const laboratoryRequests = labRequests.map((request) => ({
+    testName: request?.testName || '',
+    category: request?.category || '',
+    status: request?.status || examination.labStatus || 'Not requested',
+    result: request?.result || '',
+    unit: request?.unit || '',
+    referenceRange: request?.referenceRange || '',
+    flag: request?.flag || '',
+    clinicalNote: request?.clinicalNote || '',
   }));
+
+  const prescriptions = Array.isArray(examination.prescriptions) ? examination.prescriptions : [];
 
   return {
     individualFolder: {
@@ -72,152 +65,260 @@ const createTransferSnapshot = (patient, visit) => {
       phoneNumber: patient.phoneNumber || '',
       patientCategory: patient.patientCategory || '',
     },
-    patientCard: visit ? {
-      visitId: visit.visitId || String(visit._id),
-      date: visit.visitDate,
-      diagnosis: visit.diagnosis || examination.hmisDiagnosis || examination.otherDiagnosis || '',
-      chiefComplaint: examination.chiefComplaint || '',
-      encounterNotes: examination.doctorNotes || '',
-      history: examination.historyOfPresentIllness || '',
-      physicalExamination: examination.physicalExamination || '',
-      treatment: (examination.prescriptions || []).map((prescription) => ({
-        medicine: prescription.medicine || '',
-        strength: prescription.strength || '',
-        dose: prescription.dose || prescription.dosage || '',
-        frequency: prescription.frequency || '',
-        duration: prescription.duration || '',
-        instructions: prescription.instructions || '',
-      })),
-      examinationStatus: visit.status || '',
-    } : null,
-    labRequestResult: visit ? {
-      date: examination.labRequestedAt || visit.visitDate,
-      requestNumber: examination.labRequestNumber || '',
-      status: examination.labStatus || (laboratoryRequests.length ? 'Requested' : 'Not requested'),
-      testedBy: examination.labTestedBy || '',
-      dateOfReport: examination.labDateOfReport || null,
-      approvedBy: examination.labApprovedBy || '',
-      tests: laboratoryRequests,
-    } : null,
+    patientCard: visit
+      ? {
+          visitId: visit.visitId || String(visit.id ?? visit._id),
+          date: visit.visitDate,
+          diagnosis:
+            visit.diagnosis || examination.hmisDiagnosis || examination.otherDiagnosis || '',
+          chiefComplaint: examination.chiefComplaint || '',
+          encounterNotes: examination.doctorNotes || '',
+          history: examination.historyOfPresentIllness || '',
+          physicalExamination: examination.physicalExamination || '',
+          treatment: prescriptions.map((prescription) => ({
+            medicine: prescription?.medicine || '',
+            strength: prescription?.strength || '',
+            dose: prescription?.dose || prescription?.dosage || '',
+            frequency: prescription?.frequency || '',
+            duration: prescription?.duration || '',
+            instructions: prescription?.instructions || '',
+          })),
+          examinationStatus: visit.status || '',
+        }
+      : null,
+    labRequestResult: visit
+      ? {
+          date: examination.labRequestedAt || visit.visitDate,
+          requestNumber: examination.labRequestNumber || '',
+          status:
+            examination.labStatus ||
+            (laboratoryRequests.length ? 'Requested' : 'Not requested'),
+          testedBy: examination.labTestedBy || '',
+          dateOfReport: examination.labDateOfReport || null,
+          approvedBy: examination.labApprovedBy || '',
+          tests: laboratoryRequests,
+        }
+      : null,
   };
 };
 
 const sendToCardRoom = async (req, res) => {
   const { patientRecordId, visitId, documents = {}, remarks = '' } = req.body || {};
-  if (!mongoose.isValidObjectId(patientRecordId)) {
-    return res.status(400).json({ success: false, message: 'Select a valid patient record.' });
+  const cleanPatientRecordId =
+    typeof patientRecordId === 'string' ? patientRecordId.trim() : '';
+
+  if (!isValidRecordId(cleanPatientRecordId)) {
+    return res
+      .status(400)
+      .json({ success: false, message: 'Select a valid patient record.' });
   }
 
+  const docsObj = documents && typeof documents === 'object' ? documents : {};
   const selectedDocuments = {
-    individualFolder: Boolean(documents.individualFolder),
-    patientCard: Boolean(documents.patientCard),
-    labRequestResult: Boolean(documents.labRequestResult),
+    individualFolder: Boolean(docsObj.individualFolder),
+    patientCard: Boolean(docsObj.patientCard),
+    labRequestResult: Boolean(docsObj.labRequestResult),
   };
+
   if (!Object.values(selectedDocuments).some(Boolean)) {
-    return res.status(400).json({ success: false, message: 'Select at least one document to send.' });
+    return res
+      .status(400)
+      .json({ success: false, message: 'Select at least one document to send.' });
   }
+
   if (typeof remarks !== 'string' || remarks.length > 1000) {
-    return res.status(400).json({ success: false, message: 'Remarks must be 1000 characters or fewer.' });
+    return res
+      .status(400)
+      .json({ success: false, message: 'Remarks must be 1000 characters or fewer.' });
   }
 
   try {
-    const patient = await Patient.findById(patientRecordId).select(patientFolderFields).lean();
-    if (!patient) return res.status(404).json({ success: false, message: 'Patient record not found.' });
+    const rawPatient = await prisma.patient.findUnique({
+      where: { id: cleanPatientRecordId },
+      select: {
+        id: true,
+        patientId: true,
+        cardNumber: true,
+        fullName: true,
+        firstName: true,
+        fatherName: true,
+        grandfatherName: true,
+        sex: true,
+        dateOfBirth: true,
+        age: true,
+        createdAt: true,
+        governmentIdNumber: true,
+        universityIdNumber: true,
+        phoneNumber: true,
+        patientCategory: true,
+        campus: true,
+        academicDepartment: true,
+        region: true,
+        town: true,
+        woreda: true,
+        kebele: true,
+        address: true,
+        dormBlock: true,
+        houseNumber: true,
+      },
+    });
 
+    if (!rawPatient) {
+      return res
+        .status(404)
+        .json({ success: false, message: 'Patient record not found.' });
+    }
+
+    const patient = attachIdAliases(rawPatient);
     let visit = null;
+
     if (visitId) {
-      if (!mongoose.isValidObjectId(visitId)) {
-        return res.status(400).json({ success: false, message: 'Selected examination visit is invalid.' });
+      const cleanVisitId = typeof visitId === 'string' ? visitId.trim() : '';
+      if (!isValidRecordId(cleanVisitId)) {
+        return res
+          .status(400)
+          .json({ success: false, message: 'Selected examination visit is invalid.' });
       }
-      visit = await ClinicVisit.findById(visitId).lean();
-      if (!visit || (
-        String(visit.patientRecordId || '') !== String(patient._id)
-        && visit.patientId !== patient.patientId
-      )) {
-        return res.status(400).json({ success: false, message: 'Selected visit does not belong to this patient.' });
+      const rawVisit = await prisma.clinicVisit.findUnique({
+        where: { id: cleanVisitId },
+      });
+      visit = rawVisit ? attachIdAliases(rawVisit) : null;
+      if (
+        !visit ||
+        (String(visit.patientRecordId || '') !== String(patient.id) &&
+          visit.patientId !== patient.patientId)
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: 'Selected visit does not belong to this patient.',
+        });
       }
     } else {
-      visit = await getLatestVisit(patient).lean();
+      visit = await getLatestVisit(patient);
     }
 
     const snapshot = createTransferSnapshot(patient, visit);
-    const transfer = await ExaminationCardRoomTransfer.create({
-      patientRecordId: patient._id,
-      patientId: patient.patientId,
-      mrn: patient.cardNumber || patient.patientId,
-      patientName: patient.fullName,
-      visitId: visit?._id || null,
-      documents: selectedDocuments,
-      snapshot,
-      remarks: remarks.trim(),
-      sentBy: req.user?._id || null,
-      sentByName: req.user?.name || req.user?.username || '',
+    const actorId = String(req.user?.id ?? req.user?._id ?? '');
+
+    const createdTransfer = await prisma.examinationCardRoomTransfer.create({
+      data: {
+        patientRecordId: String(patient.id),
+        patientId: patient.patientId,
+        mrn: patient.cardNumber || patient.patientId,
+        patientName: patient.fullName,
+        visitId: visit ? String(visit.id ?? visit._id) : null,
+        documents: selectedDocuments,
+        snapshot,
+        remarks: remarks.trim(),
+        ...(actorId ? { sentBy: actorId } : {}),
+        sentByName: req.user?.name || req.user?.username || '',
+      },
     });
 
     return res.status(201).json({
       success: true,
       message: 'Documents sent to Card Room.',
-      data: transfer,
+      data: attachIdAliases(createdTransfer),
     });
   } catch (error) {
     console.error('Failed to send examination records to Card Room:', error);
-    return res.status(500).json({ success: false, message: 'Unable to send records to Card Room.' });
+    return res
+      .status(500)
+      .json({ success: false, message: 'Unable to send records to Card Room.' });
   }
 };
 
 const listCardRoomTransfers = async (req, res) => {
-  const filter = {};
-  if (['SENT_TO_CARD_ROOM', 'RECEIVED_BY_CARD_ROOM'].includes(req.query.status)) {
-    filter.status = req.query.status;
-  }
-  const search = String(req.query.search || '').trim().slice(0, 100);
-  if (search) {
-    const expression = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    filter.$or = [{ mrn: expression }, { patientName: expression }, { patientId: expression }];
-  }
+  const statusParam = typeof req.query?.status === 'string' ? req.query.status.trim() : '';
+  const search = String(req.query?.search || '').trim().slice(0, 100);
+
+  const where = {
+    ...(
+      ['SENT_TO_CARD_ROOM', 'RECEIVED_BY_CARD_ROOM'].includes(statusParam)
+        ? { status: statusParam }
+        : {}
+    ),
+    ...(search
+      ? {
+          OR: [
+            { mrn: { contains: search, mode: 'insensitive' } },
+            { patientName: { contains: search, mode: 'insensitive' } },
+            { patientId: { contains: search, mode: 'insensitive' } },
+          ],
+        }
+      : {}),
+  };
 
   try {
-    const transfers = await ExaminationCardRoomTransfer.find(filter)
-      .sort({ sentAt: -1 })
-      .limit(200)
-      .lean();
-    return res.status(200).json({ success: true, count: transfers.length, data: transfers });
+    const transfers = await prisma.examinationCardRoomTransfer.findMany({
+      where,
+      orderBy: { sentAt: 'desc' },
+      take: 200,
+    });
+
+    const formatted = transfers.map(attachIdAliases);
+    return res.status(200).json({
+      success: true,
+      count: formatted.length,
+      data: formatted,
+    });
   } catch (error) {
     console.error('Failed to load examination-to-Card Room transfers:', error);
-    return res.status(500).json({ success: false, message: 'Unable to load Card Room transfers.' });
+    return res
+      .status(500)
+      .json({ success: false, message: 'Unable to load Card Room transfers.' });
   }
 };
 
 const markCardRoomTransferReceived = async (req, res) => {
-  if (!mongoose.isValidObjectId(req.params.id)) {
-    return res.status(400).json({ success: false, message: 'Transfer reference is invalid.' });
+  const id = typeof req.params?.id === 'string' ? req.params.id.trim() : '';
+  if (!isValidRecordId(id)) {
+    return res
+      .status(400)
+      .json({ success: false, message: 'Transfer reference is invalid.' });
   }
 
   try {
-    const transfer = await ExaminationCardRoomTransfer.findOneAndUpdate(
-      { _id: req.params.id, status: 'SENT_TO_CARD_ROOM' },
-      {
-        $set: {
-          status: 'RECEIVED_BY_CARD_ROOM',
-          receivedAt: new Date(),
-          receivedBy: req.user?._id || null,
-          receivedByName: req.user?.name || req.user?.username || '',
-        },
-      },
-      { new: true, runValidators: true },
-    );
-    if (transfer) {
-      return res.status(200).json({ success: true, message: 'Transfer received.', data: transfer });
+    const existing = await prisma.examinationCardRoomTransfer.findUnique({
+      where: { id },
+      select: { id: true, status: true },
+    });
+
+    if (!existing) {
+      return res
+        .status(404)
+        .json({ success: false, message: 'Card Room transfer not found.' });
     }
 
-    const exists = await ExaminationCardRoomTransfer.exists({ _id: req.params.id });
-    return res.status(exists ? 409 : 404).json({
-      success: false,
-      message: exists ? 'This transfer has already been received.' : 'Card Room transfer not found.',
+    if (existing.status !== 'SENT_TO_CARD_ROOM') {
+      return res.status(409).json({
+        success: false,
+        message: 'This transfer has already been received.',
+      });
+    }
+
+    const actorId = String(req.user?.id ?? req.user?._id ?? '');
+    const updatedTransfer = await prisma.examinationCardRoomTransfer.update({
+      where: { id },
+      data: {
+        status: 'RECEIVED_BY_CARD_ROOM',
+        receivedAt: new Date(),
+        ...(actorId ? { receivedBy: actorId } : {}),
+        receivedByName: req.user?.name || req.user?.username || '',
+      },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Transfer received.',
+      data: attachIdAliases(updatedTransfer),
     });
   } catch (error) {
     console.error('Failed to mark Card Room transfer as received:', error);
-    return res.status(500).json({ success: false, message: 'Unable to update Card Room transfer status.' });
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to update Card Room transfer status.',
+    });
   }
 };
 

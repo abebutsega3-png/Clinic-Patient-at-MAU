@@ -20,6 +20,7 @@ import RolesPermissions from './components/Admindashboared/RolesPermissions.jsx'
 import Departments from './components/Admindashboared/Departments.jsx';
 import MasterData from './components/Admindashboared/MasterData.jsx';
 import AdminReports from './components/Admindashboared/AdminReports.jsx';
+import SystemAdminReportAnalyticsPage from './components/Admindashboared/SystemAdminReportAnalyticsPage.jsx';
 import AdminAuditLogs from './components/Admindashboared/AdminAuditLogs.jsx';
 import AdminSystemSettings from './components/Admindashboared/AdminSystemSettings.jsx';
 import AdminNotifications from './components/Admindashboared/AdminNotifications.jsx';
@@ -238,7 +239,8 @@ function App() {
           <Route path="users" element={<UserManagement />} />
           <Route path="departments" element={<Departments />} />
           <Route path="master-data" element={<MasterData />} />
-          <Route path="reports" element={<AdminReports />} />
+          <Route path="reports" element={<SystemAdminReportAnalyticsPage />} />
+          <Route path="reports/details" element={<AdminReports />} />
           <Route path="audit-logs" element={<AdminAuditLogs />} />
           <Route path="settings" element={<AdminSystemSettings />} />
           <Route path="notifications" element={<AdminNotifications />} />
