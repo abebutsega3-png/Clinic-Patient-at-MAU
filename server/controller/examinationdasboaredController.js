@@ -90,7 +90,7 @@ const cleanList = (value, fields, limit, maxEntries = 30) =>
         .filter((entry) => entry && Object.values(entry).some(Boolean))
     : [];
 
-const getExaminationData = (body = {}, user = {}) => {
+const getExaminationData = (body = {}, user = {}, enforceUppercaseHmisDx = true) => {
   const referral = body.referral && typeof body.referral === 'object' ? body.referral : {};
   const opd = body.opd && typeof body.opd === 'object' ? body.opd : {};
 
@@ -101,7 +101,9 @@ const getExaminationData = (body = {}, user = {}) => {
     reviewOfSystem: trimString(body.reviewOfSystem, 3000),
     diagnosis: trimString(body.diagnosis, 2000),
     otherDiagnosis: trimString(body.otherDiagnosis, 500),
-    hmisDiagnosis: trimString(body.hmisDiagnosis, 100).toUpperCase(),
+    hmisDiagnosis: enforceUppercaseHmisDx
+      ? trimString(body.hmisDiagnosis, 100).toUpperCase()
+      : trimString(body.hmisDiagnosis, 100),
     doctorNotes: trimString(body.doctorNotes, 3000),
     patientCondition: trimString(body.patientCondition, 40),
     disposition: trimString(body.disposition, 40),
@@ -1096,6 +1098,7 @@ const returnVisitToExaminationQueue = async (
         labReturn: true,
         arrivedAt: now,
         isEmergency: Boolean(visit.emergency || visit.priority === 'Emergency'),
+        handoverStatus: 'With Room',
         ...(actorId ? { createdBy: actorId } : {}),
       },
     });
@@ -1238,11 +1241,11 @@ const validateExaminationPayload = (body = {}) => {
   return '';
 };
 
-const buildExaminationRecord = (visit, body, user) => {
+const buildExaminationRecord = (visit, body, user, enforceUppercaseHmisDx = true) => {
   const previous = visit.examination && typeof visit.examination === 'object'
     ? visit.examination
     : {};
-  const examinationData = getExaminationData(body, user);
+  const examinationData = getExaminationData(body, user, enforceUppercaseHmisDx);
   return {
     ...previous,
     ...examinationData,
@@ -1347,7 +1350,17 @@ export const saveExaminationDraft = async (req, res) => {
         throw error;
       }
 
-      const examination = buildExaminationRecord(visit, req.body, req.user);
+      const settings = await tx.$queryRaw`
+        SELECT "enforce_uppercase_hmis_dx"
+        FROM "card_room_settings"
+        WHERE "id" = 1
+      `;
+      const examination = buildExaminationRecord(
+        visit,
+        req.body,
+        req.user,
+        settings[0]?.enforce_uppercase_hmis_dx !== false
+      );
       return tx.clinicVisit.update({
         where: { id: visit.id },
         data: {
@@ -1367,6 +1380,7 @@ export const saveExaminationDraft = async (req, res) => {
       details: `Saved an examination draft for visit ${savedVisit.visitId || savedVisit.patientId}.`,
     });
     req.app?.get?.('io')?.emit('clinic:queue-updated');
+    req.app?.get?.('io')?.emit('incoming:updated', { visitId: String(savedVisit.id) });
     return res.status(200).json({
       success: true,
       message: 'Examination draft saved.',
@@ -1425,7 +1439,17 @@ export const submitExamination = async (req, res) => {
         error.statusCode = 409;
         throw error;
       }
-      const examination = buildExaminationRecord(visit, body, req.user);
+      const settings = await tx.$queryRaw`
+        SELECT "enforce_uppercase_hmis_dx"
+        FROM "card_room_settings"
+        WHERE "id" = 1
+      `;
+      const examination = buildExaminationRecord(
+        visit,
+        body,
+        req.user,
+        settings[0]?.enforce_uppercase_hmis_dx !== false
+      );
       const updatedVisit = await tx.clinicVisit.update({
         where: { id: visit.id },
         data: {
@@ -1437,7 +1461,13 @@ export const submitExamination = async (req, res) => {
       });
       const updatedQueue = await tx.queue.update({
         where: { id: queue.id },
-        data: { status: 'completed', completedAt: now },
+        data: {
+          status: 'completed',
+          completedAt: now,
+          clinicalCompletedAt: now,
+          returnedFromRoom: 'Examination Room',
+          handoverStatus: 'Pending Card Room Receipt',
+        },
       });
       await createReferralLogEntry({
         visit: updatedVisit,

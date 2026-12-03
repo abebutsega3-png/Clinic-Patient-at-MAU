@@ -57,6 +57,7 @@ enum QueueStatus {
   completed
   no_show
   cancelled
+  returned
 }
 
 enum AttendanceStatus {
@@ -126,77 +127,78 @@ enum ProcurementRequestStatus {
 }
 
 model User {
-  id                                    String                        @id @default(cuid())
+  id                                    String                             @id @default(cuid())
   name                                  String
-  username                              String                        @default("")
-  usernameNormalized                    String?                       @unique(map: "users_usernameNormalized_key")
-  employeeId                            String                        @default("")
-  email                                 String?                       @unique(map: "users_email_key")
-  gender                                String                        @default("")
-  dateOfBirth                           String                        @default("")
-  phoneNumber                           String                        @default("")
-  alternativePhone                      String                        @default("")
-  position                              String                        @default("")
-  specialization                        String                        @default("")
-  licenseNumber                         String                        @default("")
-  qualification                         String                        @default("")
-  registration                          String                        @default("")
-  registrationNo                        String                        @default("")
-  campus                                String                        @default("Main Clinic")
-  dateJoined                            DateTime?                     @db.Timestamp(3)
+  username                              String                             @default("")
+  usernameNormalized                    String?                            @unique(map: "users_usernameNormalized_key")
+  employeeId                            String                             @default("")
+  email                                 String?                            @unique(map: "users_email_key")
+  gender                                String                             @default("")
+  dateOfBirth                           String                             @default("")
+  phoneNumber                           String                             @default("")
+  alternativePhone                      String                             @default("")
+  position                              String                             @default("")
+  specialization                        String                             @default("")
+  licenseNumber                         String                             @default("")
+  qualification                         String                             @default("")
+  registration                          String                             @default("")
+  registrationNo                        String                             @default("")
+  campus                                String                             @default("Main Clinic")
+  dateJoined                            DateTime?                          @db.Timestamp(3)
   password                              String
-  role                                  String                        @default("Employee")
-  roles                                 String[]                      @default([])
+  role                                  String                             @default("Employee")
+  roles                                 String[]                           @default([])
   activeRole                            String?
-  department                            String                        @default("")
+  department                            String                             @default("")
   departmentId                          String?
-  status                                UserStatus                    @default(Active)
-  onDutyToday                           Boolean                       @default(false)
+  status                                UserStatus                         @default(Active)
+  onDutyToday                           Boolean                            @default(false)
   profileImage                          String?
   notificationPreferences               Json?
   displayPreferences                    Json?
-  createdAt                             DateTime                      @default(now()) @db.Timestamp(3)
-  lastLogin                             DateTime?                     @db.Timestamp(3)
-  failedLoginAttempts                   Int                           @default(0)
-  loginLockedUntil                      DateTime?                     @db.Timestamp(3)
-  passwordChangedAt                     DateTime?                     @db.Timestamp(3)
-  mustChangePassword                    Boolean                       @default(false)
-  tokenVersion                          Int                           @default(0)
+  createdAt                             DateTime                           @default(now()) @db.Timestamp(3)
+  lastLogin                             DateTime?                          @db.Timestamp(3)
+  failedLoginAttempts                   Int                                @default(0)
+  loginLockedUntil                      DateTime?                          @db.Timestamp(3)
+  passwordChangedAt                     DateTime?                          @db.Timestamp(3)
+  mustChangePassword                    Boolean                            @default(false)
+  tokenVersion                          Int                                @default(0)
   passwordResetToken                    String?
-  passwordResetExpires                  DateTime?                     @db.Timestamp(3)
-  twoFactorEnabled                      Boolean                       @default(false)
-  updatedAt                             DateTime                      @updatedAt @db.Timestamp(3)
-  departmentDepartment                  Department?                   @relation("User_departmentId", fields: [departmentId], references: [id], onDelete: SetNull, onUpdate: Cascade)
-  auditLogUserId                        AuditLog[]                    @relation("AuditLog_userId")
-  queueCreatedBy                        Queue[]                       @relation("Queue_createdBy")
-  queueCancelledBy                      Queue[]                       @relation("Queue_cancelledBy")
-  attendanceStaffId                     Attendance[]                  @relation("Attendance_staffId")
-  attendanceCorrectionRequestedBy       AttendanceCorrection[]        @relation("AttendanceCorrection_requestedBy")
-  attendanceCorrectionReviewedBy        AttendanceCorrection[]        @relation("AttendanceCorrection_reviewedBy")
-  attendanceAuditLogModifiedBy          AttendanceAuditLog[]          @relation("AttendanceAuditLog_modifiedBy")
-  staffAttendanceRecordedBy             StaffAttendance[]             @relation("StaffAttendance_recordedBy")
-  patientCreatedBy                      Patient[]                     @relation("Patient_createdBy")
-  patientUpdatedBy                      Patient[]                     @relation("Patient_updatedBy")
-  clinicVisitRegisteredBy               ClinicVisit[]                 @relation("ClinicVisit_registeredBy")
-  consultationDoctor                    Consultation[]                @relation("Consultation_doctor")
-  cardRoomTransferExaminationSentBy     CardRoomTransferExamination[] @relation("CardRoomTransferExamination_sentBy")
-  examinationCardRoomTransferSentBy     ExaminationCardRoomTransfer[] @relation("ExaminationCardRoomTransfer_sentBy")
-  examinationCardRoomTransferReceivedBy ExaminationCardRoomTransfer[] @relation("ExaminationCardRoomTransfer_receivedBy")
-  clinicApprovalRequesterUser           ClinicApproval[]              @relation("ClinicApproval_requesterUser")
-  clinicDepartmentReportSubmittedBy     ClinicDepartmentReport[]      @relation("ClinicDepartmentReport_submittedBy")
-  clinicDepartmentReportReviewedBy      ClinicDepartmentReport[]      @relation("ClinicDepartmentReport_reviewedBy")
-  clinicHeadReportGeneratedBy           ClinicHeadReport[]            @relation("ClinicHeadReport_generatedBy")
-  clinicHeadReportCreatedBy             ClinicHeadReport[]            @relation("ClinicHeadReport_createdBy")
-  systemAdminReportsGenerated            SystemAdminGeneratedClinicReport[] @relation("SystemAdminReport_generatedBy")
-  systemAdminReportsReceived             SystemAdminGeneratedClinicReport[] @relation("SystemAdminReport_recipient")
-  clinicNotificationRecipient           ClinicNotification[]          @relation("ClinicNotification_recipient")
-  clinicNotificationSender              ClinicNotification[]          @relation("ClinicNotification_sender")
-  clinicNotificationDismissedBy         ClinicNotification[]          @relation("ClinicNotification_dismissedBy")
-  staffAnnouncementCreatedBy            StaffAnnouncement[]           @relation("StaffAnnouncement_createdBy")
-  shiftCreatedBy                        Shift[]                       @relation("Shift_createdBy")
-  shiftUpdatedBy                        Shift[]                       @relation("Shift_updatedBy")
-  shiftAssignmentAssignedBy             ShiftAssignment[]             @relation("ShiftAssignment_assignedBy")
-  shiftAssignmentUpdatedBy              ShiftAssignment[]             @relation("ShiftAssignment_updatedBy")
+  passwordResetExpires                  DateTime?                          @db.Timestamp(3)
+  twoFactorEnabled                      Boolean                            @default(false)
+  updatedAt                             DateTime                           @updatedAt @db.Timestamp(3)
+  departmentDepartment                  Department?                        @relation("User_departmentId", fields: [departmentId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  auditLogUserId                        AuditLog[]                         @relation("AuditLog_userId")
+  queueCreatedBy                        Queue[]                            @relation("Queue_createdBy")
+  queueCancelledBy                      Queue[]                            @relation("Queue_cancelledBy")
+  attendanceStaffId                     Attendance[]                       @relation("Attendance_staffId")
+  attendanceCorrectionRequestedBy       AttendanceCorrection[]             @relation("AttendanceCorrection_requestedBy")
+  attendanceCorrectionReviewedBy        AttendanceCorrection[]             @relation("AttendanceCorrection_reviewedBy")
+  attendanceAuditLogModifiedBy          AttendanceAuditLog[]               @relation("AttendanceAuditLog_modifiedBy")
+  staffAttendanceRecordedBy             StaffAttendance[]                  @relation("StaffAttendance_recordedBy")
+  cardRoomAttendance                   CardRoomAttendance[]
+  patientCreatedBy                      Patient[]                          @relation("Patient_createdBy")
+  patientUpdatedBy                      Patient[]                          @relation("Patient_updatedBy")
+  clinicVisitRegisteredBy               ClinicVisit[]                      @relation("ClinicVisit_registeredBy")
+  consultationDoctor                    Consultation[]                     @relation("Consultation_doctor")
+  cardRoomTransferExaminationSentBy     CardRoomTransferExamination[]      @relation("CardRoomTransferExamination_sentBy")
+  examinationCardRoomTransferSentBy     ExaminationCardRoomTransfer[]      @relation("ExaminationCardRoomTransfer_sentBy")
+  examinationCardRoomTransferReceivedBy ExaminationCardRoomTransfer[]      @relation("ExaminationCardRoomTransfer_receivedBy")
+  clinicApprovalRequesterUser           ClinicApproval[]                   @relation("ClinicApproval_requesterUser")
+  clinicDepartmentReportSubmittedBy     ClinicDepartmentReport[]           @relation("ClinicDepartmentReport_submittedBy")
+  clinicDepartmentReportReviewedBy      ClinicDepartmentReport[]           @relation("ClinicDepartmentReport_reviewedBy")
+  clinicHeadReportGeneratedBy           ClinicHeadReport[]                 @relation("ClinicHeadReport_generatedBy")
+  clinicHeadReportCreatedBy             ClinicHeadReport[]                 @relation("ClinicHeadReport_createdBy")
+  systemAdminReportsGenerated           SystemAdminGeneratedClinicReport[] @relation("SystemAdminReport_generatedBy")
+  systemAdminReportsReceived            SystemAdminGeneratedClinicReport[] @relation("SystemAdminReport_recipient")
+  clinicNotificationRecipient           ClinicNotification[]               @relation("ClinicNotification_recipient")
+  clinicNotificationSender              ClinicNotification[]               @relation("ClinicNotification_sender")
+  clinicNotificationDismissedBy         ClinicNotification[]               @relation("ClinicNotification_dismissedBy")
+  staffAnnouncementCreatedBy            StaffAnnouncement[]                @relation("StaffAnnouncement_createdBy")
+  shiftCreatedBy                        Shift[]                            @relation("Shift_createdBy")
+  shiftUpdatedBy                        Shift[]                            @relation("Shift_updatedBy")
+  shiftAssignmentAssignedBy             ShiftAssignment[]                  @relation("ShiftAssignment_assignedBy")
+  shiftAssignmentUpdatedBy              ShiftAssignment[]                  @relation("ShiftAssignment_updatedBy")
 
   @@index([username], map: "users_username_idx")
   @@index([createdAt, id], map: "users_createdAt_id_idx")
@@ -267,31 +269,39 @@ model AuditLog {
 }
 
 model Queue {
-  id                 String        @id @default(cuid())
-  patientId          String
-  patientName        String        @default("")
-  visitId            String?
-  queueNumber        String?
-  clinicDate         String?
-  visitType          String        @default("")
-  priority           VisitPriority @default(Normal)
-  cancellationReason String        @default("")
-  cancelledBy        String?
-  cancelledAt        DateTime?     @db.Timestamp(3)
-  createdBy          String?
-  department         String
-  status             QueueStatus   @default(waiting)
-  labReturn          Boolean       @default(false)
-  arrivedAt          DateTime      @default(now()) @db.Timestamp(3)
-  calledAt           DateTime?     @db.Timestamp(3)
-  inProgressAt       DateTime?     @db.Timestamp(3)
-  completedAt        DateTime?     @db.Timestamp(3)
-  isEmergency        Boolean       @default(false)
-  createdAt          DateTime      @default(now()) @db.Timestamp(3)
-  updatedAt          DateTime      @updatedAt @db.Timestamp(3)
-  visit              ClinicVisit?  @relation("Queue_visitId", fields: [visitId], references: [id], onDelete: SetNull, onUpdate: Cascade)
-  createdByUser      User?         @relation("Queue_createdBy", fields: [createdBy], references: [id], onDelete: SetNull, onUpdate: Cascade)
-  cancelledByUser    User?         @relation("Queue_cancelledBy", fields: [cancelledBy], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  id                   String        @id @default(cuid())
+  patientId            String
+  patientName          String        @default("")
+  visitId              String?
+  queueNumber          String?
+  clinicDate           String?
+  visitType            String        @default("")
+  priority             VisitPriority @default(Normal)
+  cancellationReason   String        @default("")
+  routingNote          String        @default("") @db.VarChar(500)
+  folderHandoverStatus String        @default("In Card Room") @db.VarChar(30)
+  handoverStatus       String        @default("Pending Card Room Receipt") @map("handover_status") @db.VarChar(40)
+  returnedFromRoom     String?       @map("returned_from_room") @db.VarChar(60)
+  clinicalCompletedAt  DateTime?     @map("clinical_completed_at") @db.Timestamp(3)
+  receivedByCardRoomAt DateTime?     @map("received_by_card_room_at") @db.Timestamp(3)
+  receivedByStaffName  String?       @map("received_by_staff_name") @db.VarChar(120)
+  handoverIssueNote    String?       @map("handover_issue_note") @db.Text
+  cancelledBy          String?
+  cancelledAt          DateTime?     @db.Timestamp(3)
+  createdBy            String?
+  department           String
+  status               QueueStatus   @default(waiting)
+  labReturn            Boolean       @default(false)
+  arrivedAt            DateTime      @default(now()) @db.Timestamp(3)
+  calledAt             DateTime?     @db.Timestamp(3)
+  inProgressAt         DateTime?     @db.Timestamp(3)
+  completedAt          DateTime?     @db.Timestamp(3)
+  isEmergency          Boolean       @default(false)
+  createdAt            DateTime      @default(now()) @db.Timestamp(3)
+  updatedAt            DateTime      @updatedAt @db.Timestamp(3)
+  visit                ClinicVisit?  @relation("Queue_visitId", fields: [visitId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  createdByUser        User?         @relation("Queue_createdBy", fields: [createdBy], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  cancelledByUser      User?         @relation("Queue_cancelledBy", fields: [cancelledBy], references: [id], onDelete: SetNull, onUpdate: Cascade)
 
   @@unique([queueNumber, clinicDate], map: "queues_queueNumber_clinicDate_key")
   @@index([clinicDate, department, status, priority], map: "queues_clinicDate_department_status_priority_idx")
@@ -313,6 +323,27 @@ model Attendance {
   staff       User             @relation("Attendance_staffId", fields: [staffId], references: [id], onDelete: Restrict, onUpdate: Cascade)
 
   @@map("attendance")
+}
+
+model CardRoomAttendance {
+  id             Int       @id @default(autoincrement())
+  userId         String    @map("user_id")
+  staffName      String    @map("staff_name") @db.VarChar(150)
+  staffRole      String?   @map("staff_role") @db.VarChar(100)
+  unitName       String    @default("Card Room") @map("unit_name") @db.VarChar(100)
+  attendanceDate DateTime  @default(dbgenerated("CURRENT_DATE")) @map("attendance_date") @db.Date
+  status         String    @default("Present") @db.VarChar(20)
+  checkInAt      DateTime? @map("check_in_at") @db.Timestamp(3)
+  checkOutAt     DateTime? @map("check_out_at") @db.Timestamp(3)
+  absenceReason  String?   @map("absence_reason")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamp(3)
+  updatedAt      DateTime  @default(now()) @map("updated_at") @db.Timestamp(3)
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([userId, attendanceDate], map: "card_room_attendance_user_id_attendance_date_key")
+  @@index([attendanceDate(sort: Desc)], map: "card_room_attendance_attendance_date_idx")
+  @@index([status, attendanceDate(sort: Desc)], map: "card_room_attendance_status_date_idx")
+  @@map("card_room_attendance")
 }
 
 model AttendanceCorrection {
@@ -445,7 +476,14 @@ model Patient {
   grandfatherName                            String                        @default("") @db.VarChar(60)
   sex                                        String                        @default("")
   dateOfBirth                                DateTime?                     @db.Timestamp(3)
+  dobDay                                     Int?
+  dobMonth                                   Int?
+  dobYear                                    Int?
   age                                        Int?
+  facilityName                               String                        @default("MAU  Campus Student Clinic") @db.VarChar(200)
+  dateOfRegistration                         DateTime                      @default(now()) @db.Date
+  formVersion                                String                        @default("FMOH ver 02/02") @db.VarChar(40)
+  folderStatus                               String                        @default("In Card Room") @map("folder_status") @db.VarChar(40)
   patientType                                PatientType                   @default(NewPatient)
   governmentIdNumber                         String?                       @unique(map: "patients_governmentIdNumber_key") @db.VarChar(80)
   universityIdNumber                         String?                       @unique(map: "patients_universityIdNumber_key") @db.VarChar(80)
@@ -726,6 +764,12 @@ model ExaminationCardRoomTransfer {
   snapshot        Json?
   remarks         String       @default("")
   status          String       @default("SENT_TO_CARD_ROOM")
+  handoverStatus  String       @default("Pending Card Room Receipt") @map("handover_status") @db.VarChar(40)
+  returnedFromRoom String?     @map("returned_from_room") @db.VarChar(60)
+  clinicalCompletedAt DateTime? @map("clinical_completed_at") @db.Timestamp(3)
+  receivedByCardRoomAt DateTime? @map("received_by_card_room_at") @db.Timestamp(3)
+  receivedByStaffName String?   @map("received_by_staff_name") @db.VarChar(120)
+  handoverIssueNote String?     @map("handover_issue_note") @db.Text
   sentBy          String?
   sentByName      String?
   sentAt          DateTime     @default(now()) @db.Timestamp(3)
@@ -1251,4 +1295,26 @@ model QueueCounter {
   sequence Int    @default(0)
 
   @@map("queuecounters")
+}
+
+model CardRoomFeedback {
+  id           Int       @id @default(autoincrement())
+  senderUnit   String    @map("sender_unit") @db.VarChar(80)
+  targetUnit   String    @map("target_unit") @db.VarChar(80)
+  category     String    @db.VarChar(60)
+  priority     String    @default("Normal") @db.VarChar(20)
+  status       String    @default("Open") @db.VarChar(30)
+  studentRef   String?   @map("student_ref") @db.VarChar(120)
+  message      String
+  responseNote String?   @map("response_note")
+  resolvedBy   String?   @map("resolved_by") @db.VarChar(120)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamp(3)
+  updatedAt    DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamp(3)
+  resolvedAt   DateTime? @map("resolved_at") @db.Timestamp(3)
+
+  @@index([status, createdAt], map: "card_room_feedback_status_created_at_idx")
+  @@index([targetUnit, status, createdAt], map: "card_room_feedback_target_status_created_at_idx")
+  @@index([senderUnit, createdAt], map: "card_room_feedback_sender_created_at_idx")
+  @@index([studentRef], map: "card_room_feedback_student_ref_idx")
+  @@map("card_room_feedback")
 }

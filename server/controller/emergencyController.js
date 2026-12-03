@@ -491,6 +491,7 @@ export const registerEmergencyArrival = async (req, res) => {
         status: 'waiting',
         arrivedAt: arrivalAt,
         isEmergency: true,
+        handoverStatus: 'With Room',
       },
     });
 
@@ -769,6 +770,7 @@ export const updateEmergencyTreatment = async (req, res) => {
     const prevExam =
       visit.examination && typeof visit.examination === 'object' ? visit.examination : {};
     const isFinalDisposition = disposition !== 'Continue Monitoring';
+    const completedAt = isFinalDisposition ? new Date() : null;
 
     const updatedVisit = await prisma.clinicVisit.update({
       where: { id: visit.id },
@@ -797,8 +799,15 @@ export const updateEmergencyTreatment = async (req, res) => {
       if (targetQueueIds.length) {
         await prisma.queue.updateMany({
           where: { id: { in: targetQueueIds } },
-          data: { status: 'completed', completedAt: new Date() },
+          data: {
+            status: 'completed',
+            completedAt,
+            clinicalCompletedAt: completedAt,
+            returnedFromRoom: 'Emergency Room',
+            handoverStatus: 'Pending Card Room Receipt',
+          },
         });
+        req.app?.get?.('io')?.emit('incoming:updated', { visitId: String(updatedVisit.id) });
       }
     }
 
@@ -1103,8 +1112,15 @@ export const createEmergencyReferral = async (req, res) => {
     if (targetQueueIds.length) {
       await prisma.queue.updateMany({
         where: { id: { in: targetQueueIds } },
-        data: { status: 'completed', completedAt: referredAt },
+        data: {
+          status: 'completed',
+          completedAt: referredAt,
+          clinicalCompletedAt: referredAt,
+          returnedFromRoom: 'Emergency Room',
+          handoverStatus: 'Pending Card Room Receipt',
+        },
       });
+      req.app?.get?.('io')?.emit('incoming:updated', { visitId: String(updatedVisit.id) });
     }
 
     const auditRecorded = await recordAudit(

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { FileText, Pencil, Printer, RefreshCw, Search, UserRound, X } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
 
 const PAGE_SIZE = 15;
@@ -153,6 +153,7 @@ function PatientEditDialog({ patient, token, onClose, onSaved }) {
 
 export default function CardRoomRecords() {
   const { token, user } = useAuth();
+  const location = useLocation();
   const navigate = useNavigate();
   const [searchText, setSearchText] = useState('');
   const [search, setSearch] = useState('');
@@ -161,7 +162,7 @@ export default function CardRoomRecords() {
   const [pagination, setPagination] = useState({ pages: 0, total: 0 });
   const [loadingSearch, setLoadingSearch] = useState(false);
   const [searchError, setSearchError] = useState('');
-  const [selectedPatient, setSelectedPatient] = useState(null);
+  const [selectedPatient, setSelectedPatient] = useState(location.state?.patient || null);
   const [activeTab, setActiveTab] = useState(tabs[0]);
   const [loadingFolder, setLoadingFolder] = useState(false);
   const [folderError, setFolderError] = useState('');
@@ -226,14 +227,6 @@ export default function CardRoomRecords() {
   }, [search, page, token, refresh]);
 
   const openFolder = async (patient) => {
-    setSelectedPatient(null);
-    setFolderError('');
-    setNotice('');
-    setPdfError('');
-    setClinicalRecords([]);
-    setClinicalState('loading');
-    setLoadingFolder(true);
-    setActiveTab(tabs[0]);
     try {
       const response = await fetch(`/api/card-room/patients/${encodeURIComponent(patient.id)}`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -241,6 +234,14 @@ export default function CardRoomRecords() {
       if (!response.ok) throw new Error(await errorMessage(response));
       const result = await response.json();
       if (!result.success || !result.data) throw new Error(result.message || 'Unable to load the patient folder.');
+      setSelectedPatient(null);
+      setFolderError('');
+      setNotice('');
+      setPdfError('');
+      setClinicalRecords([]);
+      setClinicalState('loading');
+      setLoadingFolder(true);
+      setActiveTab(tabs[0]);
       setSelectedPatient(result.data);
       const clinicalResponse = await fetch(`/api/card-room/patients/${encodeURIComponent(patient.id)}/clinical-records`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -420,7 +421,7 @@ export default function CardRoomRecords() {
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-teal-700">Mekdela Amba University Clinic · Patient Folder</p>
                 <h2 className="mt-1 text-xl font-bold text-slate-900">{selectedPatient.fullName}</h2>
-                <p className="mt-1 text-sm text-slate-600">MRN {selectedPatient.patientId} · Registered {displayDate(selectedPatient.createdAt)}</p>
+                <p className="mt-1 text-sm text-slate-600">MRN {selectedPatient.patientId} · Registered {displayDate(selectedPatient.dateOfRegistration || selectedPatient.createdAt)} · Folder {selectedPatient.folderStatus || 'In Card Room'}</p>
               </div>
             </div>
             <div className="records-no-print flex flex-wrap gap-2">
@@ -440,7 +441,9 @@ export default function CardRoomRecords() {
                 <section><h3 className="mb-4 font-semibold text-slate-900">Patient identification</h3><InfoGrid entries={[
                   ['Medical Record Number', selectedPatient.patientId],
                   ['Card number', selectedPatient.cardNumber],
-                  ['Registration date', displayDate(selectedPatient.createdAt)],
+                  ['Facility', selectedPatient.facilityName],
+                  ['Registration date', displayDate(selectedPatient.dateOfRegistration || selectedPatient.createdAt)],
+                  ['Form version', selectedPatient.formVersion],
                   ['Current patient status', selectedPatient.patientStatus],
                   ['Patient category', selectedPatient.patientCategory],
                   ['Patient type', selectedPatient.patientType],
@@ -451,7 +454,9 @@ export default function CardRoomRecords() {
                   ["Father's name", selectedPatient.fatherName],
                   ["Grandfather's name", selectedPatient.grandfatherName],
                   ['Sex', selectedPatient.sex],
-                  ['Date of birth', displayDate(selectedPatient.dateOfBirth)],
+                  ['Date of birth (E.C.)', [selectedPatient.dobDay, selectedPatient.dobMonth, selectedPatient.dobYear].every((part) => part != null)
+                    ? `${selectedPatient.dobDay}/${selectedPatient.dobMonth}/${selectedPatient.dobYear}`
+                    : displayDate(selectedPatient.dateOfBirth)],
                   ['Age', selectedPatient.age == null ? '' : `${selectedPatient.age} years`],
                 ]} /></section>
                 <section className="border-t border-slate-100 pt-5"><h3 className="mb-4 font-semibold text-slate-900">Contact, address, and institution</h3><InfoGrid entries={[
@@ -480,7 +485,7 @@ export default function CardRoomRecords() {
                           <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">{visit.status || 'Status unavailable'}</span>
                         </div>
                         <dl className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                          {[['Visit type', visit.visitType], ['Priority', visit.priority], ['Department', visit.department], ['Queue number', visit.queue?.queueNumber], ['Queue status', visit.queue?.status], ['Destination', visit.queue?.department]].map(([label, value]) => <div key={label}><dt className="text-xs text-slate-500">{label}</dt><dd className="mt-1 text-sm font-medium text-slate-800">{value || 'Not recorded'}</dd></div>)}
+                          {[['Visit type', visit.visitType], ['Priority', visit.priority], ['Department', visit.department], ['Queue number', visit.queue?.queueNumber], ['Queue status', visit.queue?.status], ['Handover status', visit.queue?.handoverStatus], ['Received by', visit.queue?.receivedByStaffName], ['Destination', visit.queue?.department]].map(([label, value]) => <div key={label}><dt className="text-xs text-slate-500">{label}</dt><dd className="mt-1 text-sm font-medium text-slate-800">{value || 'Not recorded'}</dd></div>)}
                         </dl>
                       </article>
                     ))}

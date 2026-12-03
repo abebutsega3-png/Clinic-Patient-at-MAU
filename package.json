@@ -20,6 +20,7 @@
     "frontend": "cd ClinicPatientSystem && npm run dev",
     "backend": "cd server && npm run dev",
     "dev": "set BACKEND_PORT=5001&& set VITE_API_TARGET=http://localhost:5001&& concurrently \"npm run frontend\" \"npm run backend\"",
+    "db:migrate": "prisma migrate deploy --config prisma.config.js",
     "postinstall": "prisma skills sync || exit 0"
   },
   "keywords": [],

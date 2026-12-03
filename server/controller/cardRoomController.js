@@ -8,7 +8,13 @@ const validCategories = new Set(['Student', 'Staff', 'Other Authorized Patient']
 const validSex = new Set(['', 'Female', 'Male', 'Other']);
 const validPriorities = new Set(['Normal', 'Urgent', 'Emergency']);
 const validVisitTypes = new Set(['New Visit', 'Follow-up Visit', 'Emergency Visit']);
+const prismaVisitTypes = {
+  'New Visit': 'NewVisit',
+  'Follow-up Visit': 'FollowUpVisit',
+  'Emergency Visit': 'EmergencyVisit',
+};
 const cardRoomRoleNames = new Set(['card chief']);
+const activePatientQueueStatuses = ['waiting', 'called', 'routed', 'sent_to_examination', 'in_progress'];
 
 const editablePatientFields = [
   'fullName',
@@ -54,6 +60,27 @@ const getClinicDateKey = (date) => {
   return `${year}-${month}-${day}`;
 };
 
+const getEthiopianDateParts = (date) =>
+  Object.fromEntries(
+    new Intl.DateTimeFormat('en-u-ca-ethiopic', {
+      timeZone: clinicTimeZone,
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+    })
+      .formatToParts(date)
+      .map(({ type, value }) => [type, value])
+  );
+
+const calculateEthiopianAge = (year, month, day, today = new Date()) => {
+  const currentDate = getEthiopianDateParts(today);
+  let age = Number(currentDate.year) - year;
+  if (Number(currentDate.month) < month || (Number(currentDate.month) === month && Number(currentDate.day) < day)) {
+    age -= 1;
+  }
+  return age;
+};
+
 const getClinicDayBounds = (date = new Date()) => {
   const { year, month, day } = getClinicDateParts(date);
   const start = new Date(
@@ -65,6 +92,58 @@ const getClinicDayBounds = (date = new Date()) => {
 const isNonEmptyId = (value) => typeof value === 'string' && value.trim().length > 0;
 const trimString = (value, limit = 500) =>
   typeof value === 'string' ? value.trim().slice(0, limit) : '';
+const firstText = (...values) =>
+  values.find((value) => typeof value === 'string' && value.trim())?.trim() || '';
+
+const toPrismaVisitType = (visitType) => {
+  const prismaValue = prismaVisitTypes[visitType];
+  if (!prismaValue) throw new Error(`Unsupported clinic visit type: ${visitType}`);
+  return prismaValue;
+};
+
+const getRoomQueuePrefix = (department) => {
+  const name = typeof department === 'string' ? department : department?.name;
+  if (/emergency/i.test(String(name || ''))) return 'EMER';
+  if (/examination/i.test(String(name || ''))) return 'EXAM';
+  const code = typeof department === 'string' ? '' : department?.code;
+  return String(code || 'CARD').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'CARD';
+};
+
+const displayQueueNumber = (queue) => {
+  const queueNumber = String(queue?.queueNumber || '');
+  const department = String(queue?.department || '');
+  const expectedPrefix = /emergency/i.test(department)
+    ? 'EMER'
+    : /examination/i.test(department)
+      ? 'EXAM'
+      : '';
+  const knownRoomNumber = /^(?:EXAM|ER|EMER)-(\d+)$/i.exec(queueNumber);
+  return expectedPrefix && knownRoomNumber ? `${expectedPrefix}-${knownRoomNumber[1]}` : queueNumber;
+};
+
+const queueSummary = (queue) => queue
+  ? {
+      id: queue.id,
+      _id: queue.id,
+      queueNumber: displayQueueNumber(queue),
+      clinicDate: queue.clinicDate,
+      visitId: queue.visitId,
+      department: queue.department,
+      status:
+        queue.status === 'returned' ||
+        (queue.status === 'completed' && isReturnedFolderStatus(queue.folderHandoverStatus))
+          ? 'returned'
+          : queue.status,
+      folderHandoverStatus: normalizeFolderHandoverStatus(queue.folderHandoverStatus),
+      handoverStatus: queue.handoverStatus || '',
+      receivedByCardRoomAt: queue.receivedByCardRoomAt || null,
+      receivedByStaffName: queue.receivedByStaffName || '',
+      arrivedAt: queue.arrivedAt,
+      visitType: queue.visitType,
+      priority: queue.priority,
+      isEmergency: queue.isEmergency,
+    }
+  : null;
 
 const normalizeStringArray = (input) => {
   if (Array.isArray(input)) {
@@ -89,10 +168,33 @@ const getCardRoomUserIds = async () => {
     .map((u) => u.id);
 };
 
+export const getActiveRolePermissions = async (roleName) => {
+  const activeRole = String(roleName || '').trim();
+  if (!activeRole) return [];
+  const normalizedRoleName = activeRole.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  const normalizedRoleCode = activeRole.toUpperCase().replace(/[\s-]+/g, '_');
+  const candidates = await prisma.rolePermission.findMany({
+    where: {
+      OR: [
+        { roleCode: normalizedRoleCode },
+        { roleCode: activeRole },
+        { roleName: { equals: activeRole, mode: 'insensitive' } },
+        { roleName: { equals: normalizedRoleName, mode: 'insensitive' } },
+        { displayName: { equals: activeRole, mode: 'insensitive' } },
+        { displayName: { equals: normalizedRoleName, mode: 'insensitive' } },
+      ],
+    },
+    select: { status: true, permissions: true },
+  });
+  const role = candidates.find((candidate) => !candidate.status || candidate.status === 'Active');
+  return Array.isArray(role?.permissions) ? role.permissions : [];
+};
+
 const patientSummary = (patient) => ({
   id: String(patient.id),
   _id: String(patient.id),
   patientId: patient.patientId,
+  medicalRecordNumber: patient.patientId,
   cardNumber: patient.cardNumber,
   fullName: patient.fullName,
   firstName: patient.firstName || '',
@@ -100,8 +202,19 @@ const patientSummary = (patient) => ({
   grandfatherName: patient.grandfatherName || '',
   sex: patient.sex || '',
   dateOfBirth: patient.dateOfBirth || null,
+  dobDay: patient.dobDay ?? null,
+  dobMonth: patient.dobMonth ?? null,
+  dobYear: patient.dobYear ?? null,
   age: patient.age ?? null,
-  patientType: patient.patientType || 'Existing Patient',
+  facilityName: patient.facilityName || 'MAU  Campus Student Clinic',
+  dateOfRegistration: patient.dateOfRegistration || patient.createdAt || null,
+  formVersion: patient.formVersion || 'FMOH ver 02/02',
+  folderStatus: patient.folderStatus || 'In Card Room',
+  patientType: patient.patientType === 'NewPatient'
+    ? 'New Patient'
+    : patient.patientType === 'ExistingPatient'
+      ? 'Existing Patient'
+      : patient.patientType || 'Existing Patient',
   governmentIdNumber: patient.governmentIdNumber || '',
   universityIdNumber: patient.universityIdNumber || '',
   allergies: Array.isArray(patient.allergies) ? patient.allergies : [],
@@ -114,6 +227,7 @@ const patientSummary = (patient) => ({
   region: patient.region || '',
   town: patient.town || '',
   woreda: patient.woreda || '',
+  woredaSubcity: patient.woreda || '',
   kebele: patient.kebele || '',
   dormBlock: patient.dormBlock || '',
   houseNumber: patient.houseNumber || '',
@@ -134,29 +248,97 @@ const writeCardRoomAudit = async (req, action, entityType, entityId, details, ch
   }
 };
 
-const emitQueueChanged = (req) => {
+const emitQueueChanged = (req, queue = null, events = []) => {
   const io = req.app?.get?.('io');
   if (!io) {
     console.error('Queue change was saved, but Socket.IO is not configured on the application.');
     return;
   }
-  io.emit('clinic:queue-updated');
+  const payload = queue
+    ? {
+        queueId: String(queue.id || queue._id || ''),
+        visitId: queue.visitId || null,
+        queueNumber: queue.queueNumber || '',
+        department: queue.department || '',
+        status: queue.status || '',
+        priority: queue.priority || 'Normal',
+        folderHandoverStatus: queue.folderHandoverStatus || 'In Card Room',
+      }
+    : undefined;
+  io.emit('clinic:queue-updated', payload);
+  io.emit('queue:updated', payload);
+  for (const eventName of events) io.emit(eventName, payload);
 };
+
+const returnedFolderStatus = 'Returned to Card Room';
+const isReturnedFolderStatus = (status) =>
+  status === returnedFolderStatus || status === 'Returned';
+const normalizeFolderHandoverStatus = (status) =>
+  isReturnedFolderStatus(status) ? returnedFolderStatus : status || 'In Card Room';
 
 const nextSequence = async (key) => {
   const counter = await prisma.queueCounter.upsert({
-    where: { key },
-    create: { key, seq: 1 },
-    update: { seq: { increment: 1 } },
+    where: { id: key },
+    create: { id: key, sequence: 1 },
+    update: { sequence: { increment: 1 } },
   });
-  return counter.seq;
+  return counter.sequence;
+};
+
+const nextSequenceAbove = async (key, minimum) => prisma.$transaction(async (tx) => {
+  const counter = await tx.queueCounter.upsert({
+    where: { id: key },
+    create: { id: key, sequence: minimum + 1 },
+    update: { sequence: { increment: 1 } },
+  });
+  if (counter.sequence > minimum) return counter.sequence;
+  const adjusted = await tx.queueCounter.update({
+    where: { id: key },
+    data: { sequence: minimum + 1 },
+    select: { sequence: true },
+  });
+  return adjusted.sequence;
+});
+
+const getCardRoomNumberingSettings = async () => {
+  const rows = await prisma.$queryRaw`
+    SELECT "mrn_prefix", "exam_queue_prefix", "emergency_queue_prefix", "reset_queue_daily"
+    FROM "card_room_settings"
+    WHERE "id" = 1
+  `;
+  return rows[0] || {
+    mrn_prefix: 'MAU-2026-',
+    exam_queue_prefix: 'EXAM-',
+    emergency_queue_prefix: 'EMER-',
+    reset_queue_daily: true,
+  };
 };
 
 const generatePatientIdentifiers = async () => {
   const { year } = getClinicDateParts(new Date());
-  const sequence = await nextSequence(`patient-${year}`);
-  const suffix = String(sequence).padStart(6, '0');
-  return { patientId: `MAU-${year}-${suffix}`, cardNumber: `CARD-${year}-${suffix}` };
+  const settings = await getCardRoomNumberingSettings();
+  const cardSequence = await nextSequence(`patient-${year}`);
+  const prefix = settings.mrn_prefix || `MAU-${year}-`;
+  const rows = await prisma.$queryRaw`
+    SELECT COALESCE(MAX(
+      CASE
+        WHEN substring("patientId" FROM char_length(${prefix}) + 1) ~ '^[0-9]+$'
+        THEN substring("patientId" FROM char_length(${prefix}) + 1)::BIGINT
+      END
+    ), 0) AS max_sequence
+    FROM "patients"
+    WHERE left("patientId", char_length(${prefix})) = ${prefix}
+  `;
+  const mrnSequence = await nextSequenceAbove(
+    `patient-mrn-${prefix}`,
+    Math.max(Number(rows[0]?.max_sequence || 0), cardSequence - 1)
+  );
+  const mrnSuffix = String(mrnSequence).padStart(6, '0');
+  const cardSuffix = String(cardSequence).padStart(6, '0');
+  return {
+    patientId: `${prefix}${mrnSuffix}`,
+    cardNumber: `CARD-${year}-${cardSuffix}`,
+  };
 };
 
 const createVisitId = async (date) => {
@@ -167,14 +349,34 @@ const createVisitId = async (date) => {
 
 const createQueueNumber = async (department, date) => {
   const clinicDate = getClinicDateKey(date);
-  const prefix =
-    String(department.code || 'CARD')
-      .trim()
-      .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '')
-      .slice(0, 10) || 'CARD';
-  const sequence = await nextSequence(`department-queue-${prefix}-${clinicDate}`);
-  return { clinicDate, queueNumber: `${prefix}-${String(sequence).padStart(3, '0')}` };
+  const settings = await getCardRoomNumberingSettings();
+  const departmentName = typeof department === 'string' ? department : department?.name;
+  const prefix = /emergency/i.test(String(departmentName || ''))
+    ? settings.emergency_queue_prefix
+    : /examination/i.test(String(departmentName || ''))
+      ? settings.exam_queue_prefix
+      : `${getRoomQueuePrefix(department)}-`;
+  const sequencePrefix = prefix.replace(/-+$/, '');
+  const sequencePeriod = settings.reset_queue_daily ? clinicDate : 'all-time';
+  const sequenceKey = `department-queue-${sequencePrefix}-${sequencePeriod}`;
+  let sequence;
+  if (settings.reset_queue_daily) {
+    sequence = await nextSequence(sequenceKey);
+  } else {
+    const rows = await prisma.$queryRaw`
+      SELECT COALESCE(MAX(
+        CASE
+          WHEN substring("queueNumber" FROM char_length(${prefix}) + 1) ~ '^[0-9]+$'
+          THEN substring("queueNumber" FROM char_length(${prefix}) + 1)::BIGINT
+        END
+      ), 0) AS max_sequence
+      FROM "queues"
+      WHERE "department" = ${String(departmentName || '')}
+        AND left("queueNumber", char_length(${prefix})) = ${prefix}
+    `;
+    sequence = await nextSequenceAbove(sequenceKey, Number(rows[0]?.max_sequence || 0));
+  }
+  return { clinicDate, queueNumber: `${prefix}${String(sequence).padStart(3, '0')}` };
 };
 
 const pageParams = (query) => ({
@@ -208,11 +410,33 @@ const queueVisitStatus = {
   waiting: 'Waiting',
   called: 'Called',
   routed: 'Routed',
-  sent_to_examination: 'Sent to Examination',
-  in_progress: 'In Service',
+  sent_to_examination: 'SentToExamination',
+  in_progress: 'InService',
   completed: 'Completed',
-  no_show: 'No-show',
+  no_show: 'NoShow',
   cancelled: 'Cancelled',
+};
+
+const cardRoomVisitStatusValue = {
+  Registered: 'Registered',
+  Waiting: 'Waiting',
+  Called: 'Called',
+  'In Service': 'InService',
+  Routed: 'Routed',
+  'Sent to Examination': 'SentToExamination',
+  Completed: 'Completed',
+  Cancelled: 'Cancelled',
+  'No-show': 'NoShow',
+};
+
+const cardRoomVisitStatusLabel = Object.fromEntries(
+  Object.entries(cardRoomVisitStatusValue).map(([label, value]) => [value, label])
+);
+
+const queueStatusForRoom = (room) => {
+  if (/^examination/i.test(String(room || '').trim())) return 'sent_to_examination';
+  if (/^emergency/i.test(String(room || '').trim())) return 'routed';
+  return 'waiting';
 };
 
 export const getCardRoomDashboard = async (req, res) => {
@@ -220,6 +444,7 @@ export const getCardRoomDashboard = async (req, res) => {
     const now = new Date();
     const { start, end } = getClinicDayBounds(now);
     const clinicDate = getClinicDateKey(now);
+    const trendStart = new Date(start.getTime() - 6 * 24 * 60 * 60 * 1000);
     const cardRoomUserIds = await getCardRoomUserIds();
 
     const [
@@ -229,11 +454,12 @@ export const getCardRoomDashboard = async (req, res) => {
       sentToExamination,
       emergencyVisits,
       allTodayQueues,
+      registrationVisits,
     ] = await Promise.all([
       prisma.patient.findMany({
         where: {
           createdAt: { gte: start, lt: end },
-          ...(cardRoomUserIds.length ? { createdById: { in: cardRoomUserIds } } : { id: '__none__' }),
+          ...(cardRoomUserIds.length ? { createdBy: { in: cardRoomUserIds } } : { id: '__none__' }),
         },
         select: {
           id: true,
@@ -241,6 +467,7 @@ export const getCardRoomDashboard = async (req, res) => {
           cardNumber: true,
           fullName: true,
           patientCategory: true,
+          universityIdNumber: true,
           createdAt: true,
         },
         orderBy: { createdAt: 'desc' },
@@ -249,7 +476,7 @@ export const getCardRoomDashboard = async (req, res) => {
         where: {
           visitDate: { gte: start, lt: end },
           ...(cardRoomUserIds.length
-            ? { registeredById: { in: cardRoomUserIds } }
+            ? { registeredBy: { in: cardRoomUserIds } }
             : { id: '__none__' }),
         },
         select: {
@@ -270,15 +497,14 @@ export const getCardRoomDashboard = async (req, res) => {
       prisma.queue.count({
         where: {
           clinicDate,
-          ...(cardRoomUserIds.length ? { createdById: { in: cardRoomUserIds } } : { id: '__none__' }),
-          department: { in: ['Card room', 'Emergency'] },
+          ...(cardRoomUserIds.length ? { createdBy: { in: cardRoomUserIds } } : { id: '__none__' }),
           status: 'waiting',
         },
       }),
       prisma.queue.count({
         where: {
           clinicDate,
-          ...(cardRoomUserIds.length ? { createdById: { in: cardRoomUserIds } } : { id: '__none__' }),
+          ...(cardRoomUserIds.length ? { createdBy: { in: cardRoomUserIds } } : { id: '__none__' }),
           status: 'sent_to_examination',
         },
       }),
@@ -286,7 +512,7 @@ export const getCardRoomDashboard = async (req, res) => {
         where: {
           visitDate: { gte: start, lt: end },
           ...(cardRoomUserIds.length
-            ? { registeredById: { in: cardRoomUserIds } }
+            ? { registeredBy: { in: cardRoomUserIds } }
             : { id: '__none__' }),
           emergency: true,
         },
@@ -294,16 +520,37 @@ export const getCardRoomDashboard = async (req, res) => {
       prisma.queue.findMany({
         where: {
           clinicDate,
-          ...(cardRoomUserIds.length ? { createdById: { in: cardRoomUserIds } } : { id: '__none__' }),
+          ...(cardRoomUserIds.length ? { createdBy: { in: cardRoomUserIds } } : { id: '__none__' }),
         },
         select: {
           id: true,
+          patientId: true,
+          patientName: true,
           visitId: true,
           queueNumber: true,
           status: true,
           department: true,
           priority: true,
+          visitType: true,
+          arrivedAt: true,
+          updatedAt: true,
+          isEmergency: true,
+          visit: {
+            select: {
+              patient: { select: { universityIdNumber: true } },
+            },
+          },
         },
+        orderBy: { arrivedAt: 'desc' },
+      }),
+      prisma.clinicVisit.findMany({
+        where: {
+          visitDate: { gte: trendStart, lt: end },
+          ...(cardRoomUserIds.length
+            ? { registeredBy: { in: cardRoomUserIds } }
+            : { id: '__none__' }),
+        },
+        select: { visitDate: true },
       }),
     ]);
 
@@ -313,11 +560,15 @@ export const getCardRoomDashboard = async (req, res) => {
     const visitPatients = visitPatientRecordIds.length
       ? await prisma.patient.findMany({
           where: { id: { in: visitPatientRecordIds } },
-          select: { id: true, createdAt: true },
+          select: { id: true, createdAt: true, universityIdNumber: true },
         })
       : [];
     const patientCreatedMap = new Map(visitPatients.map((p) => [p.id, p.createdAt]));
 
+    const newPatients = todayVisitsList.filter((visit) => {
+      const createdAt = patientCreatedMap.get(visit.patientRecordId);
+      return createdAt && new Date(createdAt) >= start && new Date(createdAt) < end;
+    }).length;
     const returningPatients = todayVisitsList.filter((v) => {
       const pCreated = patientCreatedMap.get(v.patientRecordId);
       return pCreated && new Date(pCreated) < start;
@@ -356,19 +607,108 @@ export const getCardRoomDashboard = async (req, res) => {
       (a, b) => b.waiting - a.waiting || String(a.department).localeCompare(String(b.department))
     );
 
+    const activeQueues = allTodayQueues.filter(
+      (queue) => !['cancelled', 'no_show'].includes(queue.status)
+    );
+    const isEmergencyQueue = (queue) =>
+      queue.isEmergency || /emergency/i.test(String(queue.department || ''));
+    const routingSummary = {
+      toExamination: activeQueues.filter(
+        (queue) => /examination/i.test(String(queue.department || '')) && !isEmergencyQueue(queue)
+      ).length,
+      toEmergency: activeQueues.filter(isEmergencyQueue).length,
+      waiting: activeQueues.filter(
+        (queue) =>
+          queue.status === 'waiting' &&
+          !isEmergencyQueue(queue) &&
+          !/examination/i.test(String(queue.department || ''))
+      ).length,
+    };
+    routingSummary.total =
+      routingSummary.toExamination + routingSummary.toEmergency + routingSummary.waiting;
+    const emergencyQueue = allTodayQueues.find(
+      (queue) => isEmergencyQueue(queue) && ['waiting', 'called'].includes(queue.status)
+    );
+
+    const trendCounts = new Map();
+    for (const visit of registrationVisits) {
+      const day = getClinicDateKey(visit.visitDate);
+      trendCounts.set(day, (trendCounts.get(day) || 0) + 1);
+    }
+    const registrationTrend = Array.from({ length: 7 }, (_, index) => {
+      const day = new Date(trendStart.getTime() + index * 24 * 60 * 60 * 1000);
+      const date = getClinicDateKey(day);
+      return { date, registrations: trendCounts.get(date) || 0 };
+    });
+
+    const queueActivities = [...allTodayQueues]
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+      .map((queue) => {
+        const isEmergencyDestination =
+          queue.isEmergency || /emergency/i.test(String(queue.department || ''));
+        const activity = isEmergencyDestination
+          ? 'Patient transferred directly to Emergency Room'
+          : queue.status === 'sent_to_examination'
+            ? 'Patient sent to Examination Room'
+            : queue.status === 'waiting'
+              ? `Patient registered · waiting for ${queue.department || 'routing'}`
+              : `Queue status updated · ${String(queue.status).replaceAll('_', ' ')}`;
+        return {
+          id: queue.id,
+          patientName: queue.patientName,
+          patientId: queue.patientId,
+          activity,
+          queueNumber: queue.queueNumber,
+          createdAt: queue.updatedAt || queue.arrivedAt,
+        };
+      });
+    const patientRegistrationActivities = todayCreatedPatients.map((patient) => ({
+      id: `patient-${patient.id}`,
+      patientName: patient.fullName,
+      patientId: patient.patientId,
+      activity: 'New patient registered',
+      queueNumber: '',
+      createdAt: patient.createdAt,
+    }));
+    const recentActivities = [...queueActivities, ...patientRegistrationActivities]
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, 8);
+    const emergencyAlert = emergencyQueue
+      ? {
+          id: emergencyQueue.id,
+          patientName: emergencyQueue.patientName,
+          patientId: emergencyQueue.patientId,
+          queueNumber: emergencyQueue.queueNumber,
+          priority: emergencyQueue.priority,
+          status: emergencyQueue.status,
+          department: emergencyQueue.department,
+        }
+      : null;
+
     return res.status(200).json({
       success: true,
       data: {
+        connection: { database: 'connected' },
         clinicDate,
         summary: {
           registrationsToday: todayCreatedPatients.length,
           visitsToday: todayVisitsList.length,
+          newPatients,
           returningPatients,
           waitingInQueue,
           sentToExamination,
           emergencyVisits,
         },
         recentPatients: todayCreatedPatients.slice(0, 6).map((p) => ({ ...p, _id: p.id })),
+        todayQueue: allTodayQueues.slice(0, 12).map((queue) => ({
+          ...queue,
+          _id: queue.id,
+          studentId: queue.visit?.patient?.universityIdNumber || '',
+        })),
+        recentActivities,
+        registrationTrend,
+        routingSummary,
+        emergencyAlert,
         todayVisits: todayVisitsList.slice(0, 8).map((visit) => ({
           ...visit,
           _id: visit.id,
@@ -380,7 +720,11 @@ export const getCardRoomDashboard = async (req, res) => {
     });
   } catch (error) {
     console.error('Failed to load Card Room dashboard:', error);
-    return res.status(500).json({ success: false, message: 'Unable to load Card Room dashboard.' });
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to load Card Room dashboard.',
+      connection: { database: 'unavailable' },
+    });
   }
 };
 
@@ -426,8 +770,498 @@ export const listCardRoomPatients = async (req, res) => {
   }
 };
 
+export const searchReturningCardRoomPatients = async (req, res) => {
+  const search = trimString(req.query.q, 100);
+  if (search.length < 2) {
+    return res.status(400).json({
+      success: false,
+      message: 'Enter at least two characters of a student ID, MRN, or name.',
+    });
+  }
+
+  try {
+    const patients = await prisma.patient.findMany({
+      where: {
+        patientCategory: 'Student',
+        OR: [
+          { universityIdNumber: { contains: search, mode: 'insensitive' } },
+          { patientId: { contains: search, mode: 'insensitive' } },
+          { firstName: { contains: search, mode: 'insensitive' } },
+          { fatherName: { contains: search, mode: 'insensitive' } },
+          { grandfatherName: { contains: search, mode: 'insensitive' } },
+          { fullName: { contains: search, mode: 'insensitive' } },
+        ],
+      },
+      orderBy: [{ fullName: 'asc' }, { createdAt: 'desc' }],
+      take: 30,
+    });
+
+    const activeQueues = patients.length
+      ? await prisma.queue.findMany({
+          where: {
+            patientId: { in: patients.map((patient) => patient.patientId) },
+            clinicDate: getClinicDateKey(new Date()),
+            status: { in: activePatientQueueStatuses },
+          },
+          orderBy: { arrivedAt: 'desc' },
+        })
+      : [];
+    const activeQueueByPatient = new Map();
+    for (const queue of activeQueues) {
+      if (!activeQueueByPatient.has(queue.patientId)) activeQueueByPatient.set(queue.patientId, queue);
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: patients.map((patient) => {
+        const activeQueue = activeQueueByPatient.get(patient.patientId) || null;
+        const activeVisit = queueSummary(activeQueue);
+        return {
+          ...patientSummary(patient),
+          hasActiveVisit: Boolean(activeVisit),
+          activeVisit,
+          activeQueue: activeVisit,
+          folderStatus: activeQueue ? `With ${activeQueue.department}` : patient.folderStatus || 'In Card Room',
+        };
+      }),
+    });
+  } catch (error) {
+    console.error('Failed to search returning Card Room students:', error);
+    return res.status(500).json({ success: false, message: 'Unable to search student folders.' });
+  }
+};
+
+export const getCardRoomPatientHistory = async (req, res) => {
+  const id = isNonEmptyId(req.params.id) ? req.params.id.trim() : '';
+  if (!id) return res.status(400).json({ success: false, message: 'Student reference is invalid.' });
+
+  try {
+    const patient = await prisma.patient.findUnique({ where: { id } });
+    if (!patient) return res.status(404).json({ success: false, message: 'Student folder not found.' });
+    if (patient.patientCategory !== 'Student') {
+      return res.status(404).json({ success: false, message: 'Student folder not found.' });
+    }
+
+    const permissions = await getActiveRolePermissions(req.user?.activeRole || req.user?.role);
+    const canViewClinicalRecords = permissions.includes('clinical_records:view');
+    const [visits, totalVisits, totalLegacyRecords, legacyRecords, transfers] = await Promise.all([
+      prisma.clinicVisit.findMany({
+        where: { OR: [{ patientRecordId: patient.id }, { patientId: patient.patientId }] },
+        include: { attendedBy: { select: { name: true } } },
+        orderBy: { visitDate: 'desc' },
+        take: 100,
+      }),
+      prisma.clinicVisit.count({
+        where: { OR: [{ patientRecordId: patient.id }, { patientId: patient.patientId }] },
+      }),
+      prisma.patientRecord.count({ where: { patientId: patient.patientId } }),
+      prisma.patientRecord.findMany({
+        where: { patientId: patient.patientId },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+      prisma.examinationCardRoomTransfer.findMany({
+        where: { patientRecordId: patient.id, visitId: { not: null } },
+        select: {
+          id: true,
+          visitId: true,
+          sourceRoom: true,
+          status: true,
+          handoverStatus: true,
+          receivedByCardRoomAt: true,
+          receivedByStaffName: true,
+        },
+        orderBy: { sentAt: 'desc' },
+      }),
+    ]);
+
+    const visitIds = visits.map((visit) => visit.id);
+    const queues = await prisma.queue.findMany({
+      where: {
+        OR: [
+          ...(visitIds.length ? [{ visitId: { in: visitIds } }] : []),
+          { patientId: patient.patientId },
+        ],
+      },
+      orderBy: { arrivedAt: 'desc' },
+    });
+    const queueByVisitId = new Map();
+    for (const queue of queues) {
+      if (queue.visitId && !queueByVisitId.has(queue.visitId)) {
+        queueByVisitId.set(queue.visitId, queueSummary(queue));
+      }
+    }
+    const transferByVisitId = new Map();
+    for (const transfer of transfers) {
+      if (transfer.visitId && !transferByVisitId.has(transfer.visitId)) {
+        const received =
+          transfer.handoverStatus === 'Received & Archived' ||
+          transfer.status === 'RECEIVED_BY_CARD_ROOM';
+        transferByVisitId.set(transfer.visitId, queueSummary({
+          id: transfer.id,
+          visitId: transfer.visitId,
+          department: transfer.sourceRoom || 'Examination Room',
+          status: received ? 'returned' : 'completed',
+          folderHandoverStatus: received ? 'In Card Room' : 'Sent to Room',
+          handoverStatus: received ? 'Received & Archived' : transfer.handoverStatus,
+          receivedByCardRoomAt: transfer.receivedByCardRoomAt,
+          receivedByStaffName: transfer.receivedByStaffName,
+        }));
+      }
+    }
+    const today = getClinicDateKey(new Date());
+    const activeQueue = queues.find(
+      (queue) => queue.clinicDate === today && activePatientQueueStatuses.includes(queue.status)
+    ) || null;
+    const history = [
+      ...visits.map((visit) => {
+        const examination =
+          visit.examination && typeof visit.examination === 'object' ? visit.examination : {};
+        const emergencyCare =
+          visit.emergencyCare && typeof visit.emergencyCare === 'object' ? visit.emergencyCare : {};
+        const clinicalText = (...values) => canViewClinicalRecords ? firstText(...values) : '';
+        const chiefComplaint = clinicalText(
+          examination.chiefComplaint,
+          examination.chief_complaint,
+          emergencyCare.chiefComplaint,
+          emergencyCare.chief_complaint,
+          visit.chiefComplaint,
+          visit.chief_complaint
+        );
+        const encounterNotes = clinicalText(
+          examination.encounterNotes,
+          examination.encounter_notes,
+          examination.doctorNotes,
+          examination.historyOfPresentIllness,
+          examination.plan,
+          emergencyCare.encounterNotes,
+          emergencyCare.encounter_notes,
+          emergencyCare.triageNotes,
+          emergencyCare.triage_notes,
+          emergencyCare.doctorNotes,
+          emergencyCare.plan,
+          visit.encounterNotes,
+          visit.encounter_notes
+        );
+        const mainDx = clinicalText(
+          examination.mainDx,
+          examination.main_dx,
+          examination.diagnosis,
+          visit.mainDx,
+          visit.main_dx,
+          visit.diagnosis
+        );
+        const otherDiagnosis = clinicalText(
+          examination.otherDiagnosis,
+          examination.other_diagnosis,
+          visit.otherDiagnosis,
+          visit.other_diagnosis
+        );
+        const hmisDx = clinicalText(
+          examination.hmisDx,
+          examination.hmis_dx,
+          examination.hmisDiagnosis,
+          visit.hmisDx,
+          visit.hmis_dx
+        );
+        const providerName = clinicalText(
+          visit.providerName,
+          visit.provider_name,
+          visit.attendedBy?.name,
+          examination.providerName,
+          examination.provider_name,
+          examination.doctorName,
+          emergencyCare.providerName,
+          emergencyCare.provider_name,
+          emergencyCare.triagedByName
+        );
+        const roomName = firstText(visit.roomName, visit.room_name, visit.department);
+        return {
+          id: String(visit.id),
+          visitId: visit.visitId || '',
+          encounterDate: visit.encounterDate || visit.encounter_date || visit.visitDate,
+          visitDate: visit.encounterDate || visit.encounter_date || visit.visitDate,
+          roomName,
+          department: roomName,
+          visitType: visit.visitType,
+          priority: visit.priority,
+          status: visit.status,
+          chiefComplaint,
+          encounterNotes,
+          diagnosis: mainDx,
+          mainDx,
+          otherDiagnosis,
+          hmisDiagnosis: hmisDx,
+          hmisDx,
+          provider: providerName,
+          providerName,
+          queue: queueByVisitId.get(visit.id) || transferByVisitId.get(visit.id) || null,
+          examination: canViewClinicalRecords ? examination : {},
+          emergencyCare: canViewClinicalRecords ? emergencyCare : {},
+        };
+      }),
+      ...legacyRecords.map((record) => ({
+        id: `legacy-${record.id}`,
+        visitId: '',
+        encounterDate: record.createdAt,
+        visitDate: record.createdAt,
+        roomName: record.department || '',
+        department: record.department || '',
+        visitType: 'Previous patient card',
+        priority: '',
+        status: 'Recorded',
+        chiefComplaint: '',
+        encounterNotes: '',
+        diagnosis: canViewClinicalRecords ? record.diagnosis || '' : '',
+        mainDx: canViewClinicalRecords ? record.diagnosis || '' : '',
+        otherDiagnosis: '',
+        hmisDiagnosis: '',
+        hmisDx: '',
+        provider: canViewClinicalRecords ? record.doctorName || '' : '',
+        providerName: canViewClinicalRecords ? record.doctorName || '' : '',
+        queue: null,
+        examination: {},
+        emergencyCare: {},
+      })),
+    ].sort((a, b) => new Date(a.visitDate || 0).getTime() - new Date(b.visitDate || 0).getTime());
+    const latestHistoryEntry = history[history.length - 1] || null;
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...patientSummary(patient),
+        hasActiveVisit: Boolean(activeQueue),
+        activeVisit: queueSummary(activeQueue),
+        patientStatus: activeQueue ? `With ${activeQueue.department}` : 'Available in Card Room',
+        folderStatus: activeQueue ? `With ${activeQueue.department}` : patient.folderStatus || 'In Card Room',
+        activeQueue: queueSummary(activeQueue),
+        totalVisits: totalVisits + totalLegacyRecords,
+        lastVisitDate: latestHistoryEntry?.visitDate || null,
+        clinicalRecordsRestricted: !canViewClinicalRecords,
+        history,
+      },
+    });
+  } catch (error) {
+    console.error('Failed to load returning Card Room student history:', error);
+    return res.status(500).json({ success: false, message: 'Unable to load the student folder history.' });
+  }
+};
+
+export const routeReturningCardRoomPatient = async (req, res) => {
+  const id = isNonEmptyId(req.params.id) ? req.params.id.trim() : '';
+  const body = req.body || {};
+  const destinationRoom = trimString(body.destinationRoom, 40);
+  const priority = trimString(body.priority, 20) || 'Normal';
+  const routingNote = trimString(body.routingNote, 500);
+
+  if (
+    !id ||
+    !['Examination Room', 'Emergency Room'].includes(destinationRoom) ||
+    !validPriorities.has(priority) ||
+    (destinationRoom === 'Examination Room' && priority === 'Emergency')
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: 'Choose a valid destination room and priority.',
+    });
+  }
+
+  try {
+    const patient = await prisma.patient.findUnique({ where: { id } });
+    if (!patient) return res.status(404).json({ success: false, message: 'Student folder not found.' });
+    if (patient.patientCategory !== 'Student') {
+      return res.status(409).json({ success: false, message: 'Only student folders can be routed from this page.' });
+    }
+
+    const emergency = destinationRoom === 'Emergency Room';
+    const destination = await prisma.department.findFirst({
+      where: {
+        status: 'Active',
+        usesQueue: true,
+        ...(emergency
+          ? {
+              OR: [
+                { name: { contains: 'Emergency', mode: 'insensitive' } },
+                { code: { equals: 'ER', mode: 'insensitive' } },
+              ],
+            }
+          : { name: { contains: 'Examination', mode: 'insensitive' } }),
+      },
+      orderBy: [{ code: 'asc' }, { name: 'asc' }],
+    });
+    if (!destination) {
+      return res.status(409).json({
+        success: false,
+        message: `No active ${destinationRoom} queue is configured.`,
+      });
+    }
+
+    const now = new Date();
+    const visitId = await createVisitId(now);
+    const { clinicDate, queueNumber } = await createQueueNumber(destination, now);
+    const userId = String(req.user?.id ?? req.user?._id ?? '');
+    const visitType = emergency ? 'Emergency Visit' : 'Follow-up Visit';
+    const routedStatus = queueStatusForRoom(destination.name);
+    const { visit, queue, folderStatus } = await prisma.$transaction(async (transaction) => {
+      await transaction.$queryRaw`SELECT "id" FROM "patients" WHERE "id" = ${patient.id} FOR UPDATE`;
+      const lockedPatient = await transaction.patient.findUnique({ where: { id: patient.id } });
+      if (!lockedPatient || lockedPatient.patientCategory !== 'Student') {
+        const error = new Error('Student folder was not found or is no longer available.');
+        error.statusCode = 404;
+        throw error;
+      }
+
+      const activeQueue = await transaction.queue.findFirst({
+        where: {
+          patientId: lockedPatient.patientId,
+          clinicDate,
+          status: { in: activePatientQueueStatuses },
+        },
+        orderBy: { arrivedAt: 'desc' },
+      });
+      if (activeQueue) {
+        const error = new Error(
+          activeQueue.status === 'in_progress'
+            ? `This student is already receiving care in ${activeQueue.department}. Manage the active visit before routing again.`
+            : `This student already has an active visit in ${activeQueue.department}. Manage the existing visit before routing again.`
+        );
+        error.statusCode = 409;
+        error.activeQueue = activeQueue;
+        throw error;
+      }
+
+      if (!['In Card Room', 'Available', 'Available in Card Room'].includes(lockedPatient.folderStatus)) {
+        const error = new Error(
+          `This student's folder is currently ${lockedPatient.folderStatus || 'not in Card Room'}. Receive the folder before routing a new visit.`
+        );
+        error.statusCode = 409;
+        error.folderStatus = lockedPatient.folderStatus || 'Unknown';
+        throw error;
+      }
+
+      const createdVisit = await transaction.clinicVisit.create({
+        data: {
+          visitId,
+          patientRecordId: lockedPatient.id,
+          patientId: lockedPatient.patientId,
+          patientName: lockedPatient.fullName,
+          visitDate: now,
+          department: destination.name,
+          visitType: toPrismaVisitType(visitType),
+          priority,
+          status: queueVisitStatus[routedStatus],
+          registeredBy: userId || null,
+          emergency,
+          examination: routingNote ? { chiefComplaint: routingNote } : undefined,
+        },
+      });
+      const createdQueue = await transaction.queue.create({
+        data: {
+          patientId: lockedPatient.patientId,
+          patientName: lockedPatient.fullName,
+          visitId: createdVisit.id,
+          queueNumber,
+          clinicDate,
+          visitType,
+          priority,
+          department: destination.name,
+          status: routedStatus,
+          arrivedAt: now,
+          isEmergency: emergency,
+          routingNote,
+          folderHandoverStatus: 'Sent to Room',
+          handoverStatus: 'With Room',
+          createdBy: userId || null,
+        },
+      });
+      const folderStatus = `With ${destinationRoom}`;
+      await transaction.patient.update({
+        where: { id: lockedPatient.id },
+        data: { folderStatus },
+      });
+      return { visit: createdVisit, queue: createdQueue, folderStatus };
+    });
+
+    if (emergency) {
+      try {
+        await notifyEmergencyQueueArrival({ ...queue, _id: queue.id });
+      } catch (notificationError) {
+        console.error('Emergency returning-patient route saved, but notification failed:', notificationError);
+      }
+    }
+    emitQueueChanged(req, queue, ['patient:routed']);
+    const io = req.app?.get?.('io');
+    if (io) {
+      io.emit('folder:updated', {
+        patientRecordId: patient.id,
+        patientId: patient.patientId,
+        folderStatus,
+        visitId: visit.id,
+      });
+    }
+    const auditRecorded = await writeCardRoomAudit(
+      req,
+      'CARD_ROOM_RETURNING_PATIENT_ROUTED',
+      'clinic_visit',
+      visit.id,
+      `Routed returning student ${patient.patientId} to ${destination.name} (${queue.queueNumber}).`
+    );
+
+    return res.status(201).json({
+      success: true,
+      message: `Returning student and their folder and Patient Card routed to ${destination.name}; handover marked Sent to Room.`,
+      data: {
+        visit: { ...visit, _id: visit.id },
+        queue: { ...queue, _id: queue.id },
+        folderStatus,
+      },
+      auditRecorded,
+    });
+  } catch (error) {
+    if (error?.statusCode === 404) {
+      return res.status(404).json({ success: false, message: error.message });
+    }
+    if (error?.statusCode === 409) {
+      return res.status(409).json({
+        success: false,
+        message: error.message,
+        requiresConfirmation: false,
+        activeQueue: queueSummary(error.activeQueue),
+        hasActiveVisit: Boolean(error.activeQueue),
+        activeVisit: queueSummary(error.activeQueue),
+        ...(error.folderStatus ? { folderStatus: error.folderStatus } : {}),
+      });
+    }
+    if (error?.code === 'P2002') {
+      return res.status(409).json({
+        success: false,
+        message: 'A visit or queue number conflict occurred. Refresh the folder and try again.',
+      });
+    }
+    console.error('Failed to route returning Card Room student:', error);
+    return res.status(500).json({ success: false, message: 'Unable to route the returning student.' });
+  }
+};
+
+export const getNextCardRoomMedicalRecordNumber = async (req, res) => {
+  try {
+    const identifiers = await generatePatientIdentifiers();
+    return res.status(200).json({
+      success: true,
+      data: { medicalRecordNumber: identifiers.patientId },
+    });
+  } catch (error) {
+    console.error('Failed to generate the next Card Room medical record number:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to generate a medical record number.',
+    });
+  }
+};
+
 export const createCardRoomPatient = async (req, res) => {
   const input = req.body || {};
+  const medicalRecordNumber = trimString(input.medicalRecordNumber || input.patientId, 80).toUpperCase();
   const firstName = trimString(input.firstName, 60);
   const fatherName = trimString(input.fatherName, 60);
   const grandfatherName = trimString(input.grandfatherName, 60);
@@ -437,163 +1271,240 @@ export const createCardRoomPatient = async (req, res) => {
   const patientCategory = trimString(input.patientCategory, 50);
   const sex = trimString(input.sex, 20);
   const phoneNumber = trimString(input.phoneNumber, 30);
-  const dateOfBirthValue = typeof input.dateOfBirth === 'string' ? input.dateOfBirth.trim() : '';
-  const dateOfBirth = dateOfBirthValue ? new Date(`${dateOfBirthValue}T00:00:00.000Z`) : null;
-  const validDateOfBirth =
-    !dateOfBirthValue ||
-    (/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirthValue) &&
-      !Number.isNaN(dateOfBirth.getTime()) &&
-      dateOfBirth.toISOString().slice(0, 10) === dateOfBirthValue);
+  const dobDay = input.dobDay === '' || input.dobDay == null ? null : Number(input.dobDay);
+  const dobMonth = input.dobMonth === '' || input.dobMonth == null ? null : Number(input.dobMonth);
+  const dobYear = input.dobYear === '' || input.dobYear == null ? null : Number(input.dobYear);
+  const hasDobPart = [dobDay, dobMonth, dobYear].some((part) => part !== null);
+  const hasCompleteDob = [dobDay, dobMonth, dobYear].every((part) => Number.isInteger(part));
+  const ageInput = input.age === '' || input.age == null ? null : Number(input.age);
+  const ageManualOverride = input.ageManualOverride === true;
+  const calculatedAge = hasCompleteDob ? calculateEthiopianAge(dobYear, dobMonth, dobDay) : null;
+  const age = hasCompleteDob && !ageManualOverride ? calculatedAge : ageInput;
+  const registrationDateValue = trimString(input.dateOfRegistration, 10) || getClinicDateKey(new Date());
+  const dateOfRegistration = new Date(`${registrationDateValue}T00:00:00.000Z`);
+  const validRegistrationDate =
+    /^\d{4}-\d{2}-\d{2}$/.test(registrationDateValue) &&
+    !Number.isNaN(dateOfRegistration.getTime()) &&
+    dateOfRegistration.toISOString().slice(0, 10) === registrationDateValue;
   const governmentIdNumber = trimString(input.governmentIdNumber, 80).toUpperCase();
   const universityIdNumber = trimString(input.universityIdNumber, 80).toUpperCase();
+  const facilityName = trimString(input.facilityName, 200) || 'MAU  Campus Student Clinic';
+  const destinationRoom = trimString(input.destinationRoom, 40) || 'Examination Room';
+  const priority = trimString(input.priority, 20) || 'Normal';
+  const routingNote = trimString(input.routingNote, 500);
 
   const nameIsValid = [firstName, fatherName, grandfatherName].every(
     (part) => part.length >= 2 && /^\p{L}[\p{L}\p{M} .'-]*$/u.test(part)
   );
 
   if (
+    !medicalRecordNumber ||
+    !/^[\p{L}\p{N}./-]{3,80}$/u.test(medicalRecordNumber) ||
     !nameIsValid ||
     fullName.length < 2 ||
-    patientCategory !== 'Student' ||
+    (input.patientCategory && patientCategory !== 'Student') ||
     (input.patientType && input.patientType !== 'New Patient') ||
     !['Female', 'Male'].includes(sex) ||
-    !/^[+()\d\s-]{6,30}$/.test(phoneNumber) ||
+    (phoneNumber && !/^[+()\d\s-]{6,30}$/.test(phoneNumber)) ||
+    !Number.isInteger(age) ||
+    age < 0 ||
+    age > 125 ||
+    !validRegistrationDate ||
+    (hasDobPart &&
+      (!hasCompleteDob ||
+        dobDay < 1 ||
+        dobMonth < 1 ||
+        dobMonth > 13 ||
+        dobYear < 1 ||
+        dobYear > 9999 ||
+        dobDay > (dobMonth === 13 ? ((dobYear + 1) % 4 === 0 ? 6 : 5) : 30) ||
+        calculatedAge < 0 ||
+        calculatedAge > 125)) ||
+    !validPriorities.has(priority) ||
+    !['Examination Room', 'Emergency Room'].includes(destinationRoom) ||
+    (destinationRoom !== 'Emergency Room' && priority === 'Emergency') ||
     !universityIdNumber ||
     !/^[\p{L}\p{N}./-]{3,80}$/u.test(universityIdNumber) ||
     !trimString(input.academicDepartment || input.departmentFaculty, 120) ||
-    !dateOfBirth ||
-    !validDateOfBirth ||
-    Number.isNaN(dateOfBirth.getTime()) ||
-    dateOfBirth > new Date() ||
     (governmentIdNumber && !/^[\p{L}\p{N}./-]{3,80}$/u.test(governmentIdNumber)) ||
     (universityIdNumber && !/^[\p{L}\p{N}./-]{3,80}$/u.test(universityIdNumber))
   ) {
     return res.status(400).json({
       success: false,
-      message:
-        'Provide valid patient names, sex, date of birth, category, phone number, and ID values.',
+      message: 'Provide a unique MRN, valid student details, age, destination room, and registration date.',
     });
   }
 
   try {
     const duplicateOr = [];
+    duplicateOr.push({ patientId: { equals: medicalRecordNumber, mode: 'insensitive' } });
     if (governmentIdNumber) {
       duplicateOr.push({ governmentIdNumber: { equals: governmentIdNumber, mode: 'insensitive' } });
     }
     if (universityIdNumber) {
       duplicateOr.push({ universityIdNumber: { equals: universityIdNumber, mode: 'insensitive' } });
     }
-    duplicateOr.push({
-      AND: [
-        { fullName: { equals: fullName, mode: 'insensitive' } },
-        {
-          OR: [
-            { dateOfBirth },
-            ...(phoneNumber ? [{ phoneNumber }] : []),
-          ],
-        },
-      ],
-    });
 
-    const possibleDuplicate = await prisma.patient.findFirst({
+    const duplicatePatient = await prisma.patient.findFirst({
       where: { OR: duplicateOr },
     });
 
-    if (possibleDuplicate) {
+    if (duplicatePatient) {
       return res.status(409).json({
         success: false,
-        message:
-          'A possible matching patient record already exists. Review it before registering again.',
-        existingPatient: patientSummary(possibleDuplicate),
+        message: 'This student or medical record number already exists. Use Returning Student Patient instead.',
+        existingPatient: patientSummary(duplicatePatient),
       });
     }
 
     const identifiers = await generatePatientIdentifiers();
-    const clinicDate = getClinicDateParts(new Date());
-    const today = new Date(
-      Date.UTC(Number(clinicDate.year), Number(clinicDate.month) - 1, Number(clinicDate.day))
-    );
-    const birthDate = new Date(
-      Date.UTC(dateOfBirth.getUTCFullYear(), dateOfBirth.getUTCMonth(), dateOfBirth.getUTCDate())
-    );
-    const age =
-      today.getUTCFullYear() -
-      birthDate.getUTCFullYear() -
-      (today < new Date(Date.UTC(today.getUTCFullYear(), birthDate.getUTCMonth(), birthDate.getUTCDate()))
-        ? 1
-        : 0);
-
-    if (age < 0 || age > 125) {
-      return res
-        .status(400)
-        .json({ success: false, message: 'Date of birth must produce an age between 0 and 125.' });
-    }
-
     const region = trimString(input.region, 100);
-    const town = trimString(input.town, 100);
-    const woreda = trimString(input.woreda, 100);
+    const woreda = trimString(input.woredaSubcity || input.woreda, 100);
     const kebele = trimString(input.kebele, 100);
-    const dormBlock = trimString(input.dormBlock, 80);
-    const houseNumber = trimString(input.houseNumber, 40);
     const campus = trimString(input.campus, 120);
     const academicDepartment = trimString(input.academicDepartment || input.departmentFaculty, 120);
-    const address = [region, town, woreda, kebele, houseNumber].filter(Boolean).join(', ');
+    const address = [region, woreda, kebele].filter(Boolean).join(', ');
     const currentUserId = String(req.user?.id ?? req.user?._id ?? '');
-
-    const patient = await prisma.patient.create({
-      data: {
-        ...identifiers,
-        fullName,
-        firstName,
-        fatherName,
-        grandfatherName,
-        sex,
-        dateOfBirth,
-        age,
-        patientType: 'New Patient',
-        governmentIdNumber: governmentIdNumber || null,
-        universityIdNumber: universityIdNumber || null,
-        allergies: normalizeStringArray(input.allergies),
-        chronicConditions: normalizeStringArray(input.chronicConditions),
-        phoneNumber,
-        patientCategory,
-        campus,
-        academicDepartment,
-        region,
-        town,
-        woreda,
-        kebele,
-        dormBlock,
-        houseNumber,
-        address,
-        emergencyContactName: trimString(input.emergencyContactName, 120),
-        emergencyContactPhone: trimString(input.emergencyContactPhone, 30),
-        createdById: currentUserId || null,
-        updatedById: currentUserId || null,
+    const emergency = destinationRoom === 'Emergency Room';
+    const destination = await prisma.department.findFirst({
+      where: {
+        status: 'Active',
+        usesQueue: true,
+        ...(emergency
+          ? { OR: [{ name: { contains: 'Emergency', mode: 'insensitive' } }, { code: { equals: 'ER', mode: 'insensitive' } }] }
+          : { name: { contains: 'Examination', mode: 'insensitive' } }),
       },
+      orderBy: [{ code: 'asc' }, { name: 'asc' }],
     });
+    if (!destination) {
+      return res.status(409).json({
+        success: false,
+        message: `No active ${destinationRoom} queue is configured. Configure it before registering this student.`,
+      });
+    }
+
+    const now = new Date();
+    const visitId = await createVisitId(now);
+    const { clinicDate, queueNumber } = await createQueueNumber(destination, now);
+    const visitPriority = emergency ? 'Emergency' : priority;
+    const visitType = emergency ? 'Emergency Visit' : 'New Visit';
+    const routedStatus = queueStatusForRoom(destination.name);
+    const registrationPayload = {
+      ...identifiers,
+      patientId: medicalRecordNumber,
+      fullName,
+      firstName,
+      fatherName,
+      grandfatherName,
+      sex,
+      dateOfBirth: null,
+      dobDay,
+      dobMonth,
+      dobYear,
+      age,
+      facilityName,
+      dateOfRegistration,
+      formVersion: 'FMOH ver 02/02',
+      patientType: 'NewPatient',
+      governmentIdNumber: governmentIdNumber || null,
+      universityIdNumber,
+      allergies: [],
+      chronicConditions: [],
+      phoneNumber,
+      patientCategory: 'Student',
+      campus,
+      academicDepartment,
+      region,
+      town: '',
+      woreda,
+      kebele,
+      dormBlock: '',
+      houseNumber: '',
+      address,
+      folderStatus: 'With Room',
+      createdBy: currentUserId || null,
+      updatedBy: currentUserId || null,
+    };
+
+    const { patient, visit, queue } = await prisma.$transaction(async (transaction) => {
+      const createdPatient = await transaction.patient.create({ data: registrationPayload });
+      const createdVisit = await transaction.clinicVisit.create({
+        data: {
+          visitId,
+          patientRecordId: createdPatient.id,
+          patientId: createdPatient.patientId,
+          patientName: createdPatient.fullName,
+          visitDate: now,
+          department: destination.name,
+          visitType: toPrismaVisitType(visitType),
+          priority: visitPriority,
+          status: queueVisitStatus[routedStatus],
+          registeredBy: currentUserId || null,
+          emergency,
+        },
+      });
+      const createdQueue = await transaction.queue.create({
+        data: {
+          patientId: createdPatient.patientId,
+          patientName: createdPatient.fullName,
+          visitId: createdVisit.id,
+          queueNumber,
+          clinicDate,
+          visitType,
+          priority: visitPriority,
+          department: destination.name,
+          status: routedStatus,
+          arrivedAt: now,
+          isEmergency: emergency,
+          routingNote,
+          folderHandoverStatus: 'Sent to Room',
+          handoverStatus: 'With Room',
+          createdBy: currentUserId || null,
+        },
+      });
+      return { patient: createdPatient, visit: createdVisit, queue: createdQueue };
+    });
+
+    if (emergency) {
+      try {
+        await notifyEmergencyQueueArrival({ ...queue, _id: queue.id });
+      } catch (notificationError) {
+        console.error('Emergency queue registration succeeded, but notification failed:', notificationError);
+      }
+    }
+    emitQueueChanged(req, queue, ['patient:routed']);
 
     const auditRecorded = await writeCardRoomAudit(
       req,
       'CARD_ROOM_PATIENT_CREATED',
       'patients',
       patient.id,
-      `Registered patient ${patient.patientId} in Card Room.`
+      `Registered student ${patient.patientId} and routed to ${destination.name} (${queue.queueNumber}).`
     );
 
     return res.status(201).json({
       success: true,
       message: auditRecorded
-        ? 'Patient registered.'
-        : 'Patient registered, but the audit event could not be recorded.',
-      data: patientSummary(patient),
+        ? `Student folder and Patient Card registered and routed to ${destination.name}; handover marked Sent to Room.`
+        : 'Student folder and queue saved, but the audit event could not be recorded.',
+      data: {
+        ...patientSummary(patient),
+        patientStatus: 'Waiting',
+        visits: [{
+          ...visit,
+          _id: visit.id,
+          queue: { ...queue, _id: queue.id },
+        }],
+        visit: { ...visit, _id: visit.id },
+        queue: { ...queue, _id: queue.id },
+      },
       auditRecorded,
     });
   } catch (error) {
     if (error?.code === 'P2002') {
       return res.status(409).json({
         success: false,
-        message: 'A patient or card identifier already exists. Retry registration.',
+        message: 'This student ID or medical record number already exists. Use Returning Student Patient instead.',
       });
     }
     console.error('Failed to register Card Room patient:', error);
@@ -645,24 +1556,64 @@ export const getCardRoomPatient = async (req, res) => {
         department: true,
         status: true,
         arrivedAt: true,
+        folderHandoverStatus: true,
+        handoverStatus: true,
+        receivedByCardRoomAt: true,
+        receivedByStaffName: true,
       },
       orderBy: { arrivedAt: 'desc' },
     });
 
+    const transfers = await prisma.examinationCardRoomTransfer.findMany({
+      where: { patientRecordId: patient.id, visitId: { in: visits.map((visit) => visit.id) } },
+      select: {
+        id: true,
+        visitId: true,
+        sourceRoom: true,
+        status: true,
+        handoverStatus: true,
+        receivedByCardRoomAt: true,
+        receivedByStaffName: true,
+      },
+    });
     const queueByVisitId = new Map(
       queues.filter((q) => q.visitId).map((q) => [String(q.visitId), { ...q, _id: q.id }])
     );
+    const transferByVisitId = new Map(
+      transfers.filter((transfer) => transfer.visitId).map((transfer) => [
+        String(transfer.visitId),
+        {
+          id: transfer.id,
+          _id: transfer.id,
+          visitId: transfer.visitId,
+          department: transfer.sourceRoom || 'Examination Room',
+          status: transfer.handoverStatus === 'Received & Archived' ? 'returned' : 'completed',
+          folderHandoverStatus: transfer.handoverStatus === 'Received & Archived' ? 'In Card Room' : 'Sent to Room',
+          handoverStatus: transfer.handoverStatus,
+          receivedByCardRoomAt: transfer.receivedByCardRoomAt,
+          receivedByStaffName: transfer.receivedByStaffName,
+        },
+      ])
+    );
     const latestQueue = queues[0] || null;
+    const activeQueue = queues.find(
+      (queue) => queue.clinicDate === getClinicDateKey(new Date()) &&
+        activePatientQueueStatuses.includes(queue.status)
+    ) || null;
 
     return res.status(200).json({
       success: true,
       data: {
         ...patientSummary(patient),
-        patientStatus: latestQueue?.status || visits[0]?.status || 'Registered',
+        patientStatus: activeQueue?.status || latestQueue?.status || visits[0]?.status || 'Registered',
+        folderStatus: activeQueue ? `With ${activeQueue.department}` : patient.folderStatus || 'In Card Room',
         visits: visits.map((visit) => ({
           ...visit,
           _id: visit.id,
-          queue: queueByVisitId.get(String(visit.id)) || null,
+          queue:
+            queueByVisitId.get(String(visit.id)) ||
+            transferByVisitId.get(String(visit.id)) ||
+            null,
         })),
       },
     });
@@ -876,6 +1827,24 @@ export const updateCardRoomPatient = async (req, res) => {
     const patient = await prisma.patient.findUnique({ where: { id } });
     if (!patient) return res.status(404).json({ success: false, message: 'Patient record not found.' });
 
+    if (
+      ['firstName', 'fatherName', 'grandfatherName'].some((field) => input[field] !== undefined) &&
+      input.fullName === undefined
+    ) {
+      const fullName = [
+        updates.firstName ?? patient.firstName,
+        updates.fatherName ?? patient.fatherName,
+        updates.grandfatherName ?? patient.grandfatherName,
+      ].filter(Boolean).join(' ').trim();
+      if (fullName.length < 2) {
+        return res.status(400).json({
+          success: false,
+          message: "Enter enough name details to keep the student's full name identifiable.",
+        });
+      }
+      updates.fullName = fullName;
+    }
+
     if (updates.governmentIdNumber || updates.universityIdNumber) {
       const dupOr = [
         ...(updates.governmentIdNumber ? [{ governmentIdNumber: updates.governmentIdNumber }] : []),
@@ -914,7 +1883,7 @@ export const updateCardRoomPatient = async (req, res) => {
       where: { id: patient.id },
       data: {
         ...updates,
-        ...(currentUserId ? { updatedById: currentUserId } : {}),
+        ...(currentUserId ? { updatedBy: currentUserId } : {}),
       },
     });
 
@@ -1038,39 +2007,49 @@ export const createCardRoomVisit = async (req, res) => {
     const { clinicDate, queueNumber } = await createQueueNumber(destination, now);
     const currentUserId = String(req.user?.id ?? req.user?._id ?? '');
     const effectivePriority = emergency ? 'Emergency' : priority;
+    const routedStatus = queueStatusForRoom(destination.name);
 
-    const visit = await prisma.clinicVisit.create({
-      data: {
-        visitId,
-        patientRecordId: patient.id,
-        patientId: patient.patientId,
-        patientName: patient.fullName,
-        visitDate: now,
-        department: destination.name,
-        visitType,
-        priority: effectivePriority,
-        status: 'Waiting',
-        idempotencyKey,
-        registeredById: currentUserId || null,
-        emergency,
-      },
-    });
+    const { visit, queue } = await prisma.$transaction(async (transaction) => {
+      const createdVisit = await transaction.clinicVisit.create({
+        data: {
+          visitId,
+          patientRecordId: patient.id,
+          patientId: patient.patientId,
+          patientName: patient.fullName,
+          visitDate: now,
+          department: destination.name,
+          visitType: toPrismaVisitType(visitType),
+          priority: effectivePriority,
+          status: queueVisitStatus[routedStatus],
+          idempotencyKey,
+          registeredBy: currentUserId || null,
+          emergency,
+        },
+      });
 
-    const queue = await prisma.queue.create({
-      data: {
-        patientId: patient.patientId,
-        patientName: patient.fullName,
-        visitId: visit.id,
-        queueNumber,
-        clinicDate,
-        visitType,
-        priority: effectivePriority,
-        department: destination.name,
-        status: 'waiting',
-        arrivedAt: now,
-        isEmergency: emergency,
-        createdById: currentUserId || null,
-      },
+      const createdQueue = await transaction.queue.create({
+        data: {
+          patientId: patient.patientId,
+          patientName: patient.fullName,
+          visitId: createdVisit.id,
+          queueNumber,
+          clinicDate,
+          visitType,
+          priority: effectivePriority,
+          department: destination.name,
+          status: routedStatus,
+          arrivedAt: now,
+          isEmergency: emergency,
+          folderHandoverStatus: 'Sent to Room',
+          handoverStatus: 'With Room',
+          createdBy: currentUserId || null,
+        },
+      });
+      await transaction.patient.update({
+        where: { id: patient.id },
+        data: { folderStatus: 'With Room' },
+      });
+      return { visit: createdVisit, queue: createdQueue };
     });
 
     let emergencyNotificationWarning = '';
@@ -1095,13 +2074,13 @@ export const createCardRoomVisit = async (req, res) => {
       `Registered ${visit.visitType} ${visit.visitId}; queue ${queue.queueNumber}.`
     );
 
-    emitQueueChanged(req);
+    emitQueueChanged(req, queue, ['patient:routed']);
 
     return res.status(201).json({
       success: true,
       message: emergency
-        ? `Emergency visit registered and routed to ${destination.name} (${queue.queueNumber}).${emergencyNotificationWarning ? ` ${emergencyNotificationWarning}` : ''}`
-        : `Visit registered and queued in ${destination.name} (${queue.queueNumber}).`,
+        ? `Emergency visit and the Individual Folder and Patient Card routed to ${destination.name} (${queue.queueNumber}); handover marked Sent to Room.${emergencyNotificationWarning ? ` ${emergencyNotificationWarning}` : ''}`
+        : `Visit and the Individual Folder and Patient Card routed to ${destination.name} (${queue.queueNumber}); handover marked Sent to Room.`,
       data: {
         visit: { ...visit, _id: visit.id },
         queue: { ...queue, _id: queue.id },
@@ -1133,18 +2112,7 @@ export const listCardRoomVisits = async (req, res) => {
   const { page, limit } = pageParams(req.query);
   const search = trimString(req.query.search, 100);
   const status = trimString(req.query.status, 40);
-  const validStatuses = new Set([
-    'Registered',
-    'Waiting',
-    'Called',
-    'In Service',
-    'Routed',
-    'Sent to Examination',
-    'Completed',
-    'Cancelled',
-    'No-show',
-  ]);
-  if (status && !validStatuses.has(status)) {
+  if (status && !Object.prototype.hasOwnProperty.call(cardRoomVisitStatusValue, status)) {
     return res.status(400).json({ success: false, message: 'Select a valid visit status.' });
   }
 
@@ -1152,7 +2120,7 @@ export const listCardRoomVisits = async (req, res) => {
   const { start, end } = getClinicDayBounds(now);
   const where = {
     visitDate: { gte: start, lt: end },
-    ...(status ? { status } : {}),
+    ...(status ? { status: cardRoomVisitStatusValue[status] } : {}),
     ...(search
       ? {
           OR: [
@@ -1187,12 +2155,16 @@ export const listCardRoomVisits = async (req, res) => {
           },
         })
       : [];
-    const queueByVisitId = new Map(queues.map((queue) => [queue.visitId, attachIdAliases(queue)]));
+    const queueByVisitId = new Map(queues.map((queue) => [
+      queue.visitId,
+      { ...attachIdAliases(queue), queueNumber: displayQueueNumber(queue) },
+    ]));
 
     return res.status(200).json({
       success: true,
       data: visits.map((visit) => ({
         ...attachIdAliases(visit),
+        status: cardRoomVisitStatusLabel[visit.status] || visit.status,
         queue: queueByVisitId.get(visit.id) || null,
       })),
       pagination: { page, limit, total, pages: Math.ceil(total / limit) },
@@ -1215,7 +2187,7 @@ export const listCardRoomQueue = async (req, res) => {
   const status = trimString(req.query.status, 40);
   const priority = trimString(req.query.priority, 20);
   const visitType = trimString(req.query.visitType, 40);
-  const department = trimString(req.query.department, 120);
+  const department = trimString(req.query.room || req.query.department, 120);
   const validQueueStatuses = new Set([
     'waiting',
     'called',
@@ -1225,63 +2197,164 @@ export const listCardRoomQueue = async (req, res) => {
     'completed',
     'no_show',
     'cancelled',
+    'returned',
   ]);
 
   if (
     (status && !validQueueStatuses.has(status)) ||
     (priority && !validPriorities.has(priority)) ||
-    (visitType && !validVisitTypes.has(visitType))
+    (visitType && !validVisitTypes.has(visitType)) ||
+    (department && !['Examination Room', 'Emergency Room'].includes(department))
   ) {
     return res.status(400).json({ success: false, message: 'One or more queue filters are invalid.' });
   }
 
-  const dateWhere = { clinicDate };
-  const where = {
-    ...dateWhere,
-    ...(status ? { status } : {}),
-    ...(priority ? { priority } : {}),
-    ...(visitType ? { visitType } : {}),
-    ...(department ? { department: { equals: department, mode: 'insensitive' } } : {}),
-    ...(search
-      ? {
-          OR: [
-            { patientName: { contains: search, mode: 'insensitive' } },
-            { patientId: { contains: search, mode: 'insensitive' } },
-            { queueNumber: { contains: search, mode: 'insensitive' } },
-            { visitId: { contains: search, mode: 'insensitive' } },
-          ],
-        }
-      : {}),
-  };
-
   try {
-    const [queues, total, visitsToday, waitingPatients, calledPatients, sentToExamination, urgentEmergencyPatients] =
-      await Promise.all([
-        prisma.queue.findMany({
-          where,
-          orderBy: [{ priority: 'desc' }, { arrivedAt: 'asc' }, { id: 'asc' }],
-          skip: (page - 1) * limit,
-          take: limit,
-        }),
-        prisma.queue.count({ where }),
-        prisma.queue.count({ where: dateWhere }),
-        prisma.queue.count({ where: { ...dateWhere, status: 'waiting' } }),
-        prisma.queue.count({ where: { ...dateWhere, status: 'called' } }),
-        prisma.queue.count({ where: { ...dateWhere, status: 'sent_to_examination' } }),
-        prisma.queue.count({
-          where: { ...dateWhere, priority: { in: ['Urgent', 'Emergency'] } },
-        }),
-      ]);
+    const dateWhere = { clinicDate };
+    const queuePatientRows = await prisma.queue.findMany({
+      where: dateWhere,
+      select: { patientId: true },
+    });
+    const linkedPatientIds = [...new Set(queuePatientRows.map(({ patientId }) => patientId).filter(Boolean))];
+    const studentPatients = linkedPatientIds.length
+      ? await prisma.patient.findMany({
+          where: { patientId: { in: linkedPatientIds }, patientCategory: 'Student' },
+          select: {
+            id: true,
+            patientId: true,
+            fullName: true,
+            firstName: true,
+            fatherName: true,
+            grandfatherName: true,
+            universityIdNumber: true,
+            sex: true,
+            age: true,
+            phoneNumber: true,
+            patientCategory: true,
+            dateOfRegistration: true,
+            academicDepartment: true,
+            region: true,
+            woreda: true,
+            kebele: true,
+            address: true,
+          },
+        })
+      : [];
+    const patientByMedicalRecordNumber = new Map(
+      studentPatients.map((patient) => [patient.patientId, patient])
+    );
+    const studentPatientIds = studentPatients.map((patient) => patient.patientId);
+    const baseWhere = { ...dateWhere, patientId: { in: studentPatientIds } };
+    const matchingPatientIds = search
+      ? studentPatients
+          .filter((patient) =>
+            [patient.universityIdNumber, patient.patientId, patient.fullName]
+              .some((value) => String(value || '').toLowerCase().includes(search.toLowerCase()))
+          )
+          .map((patient) => patient.patientId)
+      : [];
+    const where = {
+      ...baseWhere,
+      ...(status === 'returned'
+        ? {
+            AND: [{
+              OR: [
+                { status: 'returned' },
+                {
+                  AND: [
+                    { status: 'completed' },
+                    { folderHandoverStatus: { in: [returnedFolderStatus, 'Returned'] } },
+                  ],
+                },
+              ],
+            }],
+          }
+        : status === 'waiting'
+          ? { status: { in: ['waiting', 'called', 'routed', 'sent_to_examination'] } }
+        : status
+          ? { status }
+          : {}),
+      ...(priority ? { priority } : {}),
+      ...(visitType ? { visitType } : {}),
+      ...(department ? { department: { equals: department, mode: 'insensitive' } } : {}),
+      ...(search
+        ? {
+            OR: [
+              { patientName: { contains: search, mode: 'insensitive' } },
+              { patientId: { contains: search, mode: 'insensitive' } },
+              { queueNumber: { contains: search, mode: 'insensitive' } },
+              { visitId: { contains: search, mode: 'insensitive' } },
+              ...(matchingPatientIds.length ? [{ patientId: { in: matchingPatientIds } }] : []),
+            ],
+          }
+        : {}),
+    };
+    const activeStatuses = ['waiting', 'called', 'routed', 'sent_to_examination', 'in_progress'];
+    const [
+      queues,
+      total,
+      totalCheckedInToday,
+      newPatients,
+      waitingInQueue,
+      inExaminationRoom,
+      inEmergencyRoom,
+      completedReturned,
+    ] = await Promise.all([
+      prisma.queue.findMany({
+        where,
+        include: {
+          visit: {
+            select: { id: true, visitId: true, visitType: true, visitDate: true },
+          },
+        },
+        orderBy: [{ priority: 'desc' }, { arrivedAt: 'asc' }, { id: 'asc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      prisma.queue.count({ where }),
+      prisma.queue.count({ where: baseWhere }),
+      prisma.queue.count({ where: { ...baseWhere, visitType: 'New Visit' } }),
+      prisma.queue.count({ where: { ...baseWhere, status: { in: ['waiting', 'called', 'routed', 'sent_to_examination'] } } }),
+      prisma.queue.count({
+        where: { ...baseWhere, department: { equals: 'Examination Room', mode: 'insensitive' }, status: { in: activeStatuses } },
+      }),
+      prisma.queue.count({
+        where: { ...baseWhere, department: { equals: 'Emergency Room', mode: 'insensitive' }, status: { in: activeStatuses } },
+      }),
+      prisma.queue.count({
+        where: {
+          ...baseWhere,
+          OR: [
+            { status: 'completed' },
+            { status: 'returned' },
+            { folderHandoverStatus: { in: [returnedFolderStatus, 'Returned'] } },
+          ],
+        },
+      }),
+    ]);
 
     return res.status(200).json({
       success: true,
-      data: queues.map(attachIdAliases),
+      data: queues.map((queue) => ({
+        ...attachIdAliases(queue),
+        queueNumber: displayQueueNumber(queue),
+        folderHandoverStatus: normalizeFolderHandoverStatus(queue.folderHandoverStatus),
+        patient: patientByMedicalRecordNumber.get(queue.patientId) || null,
+        displayStatus:
+          queue.status === 'returned' ||
+          (isReturnedFolderStatus(queue.folderHandoverStatus) && queue.status === 'completed')
+            ? 'returned'
+            : queue.status,
+        patientFlow: queue.visitType === 'New Visit' ? 'New' : 'Returning',
+      })),
       summary: {
-        visitsToday,
-        waitingPatients,
-        calledPatients,
-        sentToExamination,
-        urgentEmergencyPatients,
+        totalCheckedInToday,
+        newPatients,
+        returningPatients: Math.max(0, totalCheckedInToday - newPatients),
+        waitingInQueue,
+        inExaminationRoom,
+        inEmergencyRoom,
+        completedReturned,
       },
       pagination: { page, limit, total, pages: Math.ceil(total / limit) },
     });
@@ -1298,14 +2371,27 @@ export const updateCardRoomQueue = async (req, res) => {
   const body = req.body || {};
   const hasStatus = Object.prototype.hasOwnProperty.call(body, 'status');
   const hasPriority = Object.prototype.hasOwnProperty.call(body, 'priority');
-  const hasDepartment = Object.prototype.hasOwnProperty.call(body, 'department');
+  const hasDepartment = ['department', 'room', 'destinationRoom'].some((key) =>
+    Object.prototype.hasOwnProperty.call(body, key)
+  );
+  const hasRoutingNote = Object.prototype.hasOwnProperty.call(body, 'routingNote');
+  const hasFolderHandoverStatus = Object.prototype.hasOwnProperty.call(body, 'folderHandoverStatus');
+  const requestedStatus = body.status;
+  const queueStatus = requestedStatus;
   const cancellationReason = trimString(body.cancellationReason, 500);
+  const routingNote = trimString(body.routingNote, 500);
+  const folderHandoverStatus = requestedStatus === 'returned'
+    ? returnedFolderStatus
+    : normalizeFolderHandoverStatus(body.folderHandoverStatus);
   if (
-    (!hasStatus && !hasPriority && !hasDepartment) ||
-    (hasStatus && !Object.prototype.hasOwnProperty.call(queueVisitStatus, body.status)) ||
+    (!hasStatus && !hasPriority && !hasDepartment && !hasRoutingNote && !hasFolderHandoverStatus) ||
+    (hasStatus && requestedStatus !== 'returned' && !Object.prototype.hasOwnProperty.call(queueVisitStatus, requestedStatus)) ||
     (hasPriority && !validPriorities.has(body.priority)) ||
-    (hasDepartment && !trimString(body.department, 120)) ||
-    (body.status === 'cancelled' && !cancellationReason)
+    (hasDepartment && !trimString(body.department || body.room || body.destinationRoom, 120)) ||
+    (hasRoutingNote && typeof body.routingNote !== 'string') ||
+    (hasFolderHandoverStatus && !['In Card Room', 'Sent to Room', 'Returned', returnedFolderStatus].includes(body.folderHandoverStatus)) ||
+    (requestedStatus === 'cancelled' && !cancellationReason) ||
+    (requestedStatus === 'returned' && hasFolderHandoverStatus && !isReturnedFolderStatus(body.folderHandoverStatus))
   ) {
     return res.status(400).json({ success: false, message: 'Provide valid queue updates.' });
   }
@@ -1317,22 +2403,9 @@ export const updateCardRoomQueue = async (req, res) => {
       return res.status(409).json({ success: false, message: 'Only today’s queue can be updated.' });
     }
 
-    if (hasStatus && body.status !== existing.status) {
-      const allowedTransitions = {
-        waiting: ['called', 'cancelled'],
-        called: ['routed', 'sent_to_examination', 'no_show', 'cancelled'],
-        routed: ['in_progress'],
-        sent_to_examination: ['in_progress'],
-        in_progress: ['completed'],
-      };
-      if (!(allowedTransitions[existing.status] || []).includes(body.status)) {
-        return res.status(409).json({ success: false, message: 'This queue status transition is not allowed.' });
-      }
-    }
-
     let targetDepartment;
     if (hasDepartment) {
-      targetDepartment = trimString(body.department, 120);
+      targetDepartment = trimString(body.department || body.room || body.destinationRoom, 120);
       const department = await prisma.department.findFirst({
         where: {
           name: { equals: targetDepartment, mode: 'insensitive' },
@@ -1347,17 +2420,117 @@ export const updateCardRoomQueue = async (req, res) => {
       targetDepartment = department.name;
     }
 
+    const emergencyRequested = hasPriority && body.priority === 'Emergency';
+    if (emergencyRequested && hasDepartment && !/^emergency/i.test(targetDepartment)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Emergency priority must be routed directly to the Emergency Room.',
+      });
+    }
+    if (emergencyRequested && !hasDepartment) {
+      const emergencyDepartment = await prisma.department.findFirst({
+        where: { code: 'ER', status: 'Active', usesQueue: true },
+        select: { name: true },
+      });
+      if (!emergencyDepartment) {
+        return res.status(409).json({
+          success: false,
+          message: 'No active Emergency Room queue is configured.',
+        });
+      }
+      targetDepartment = emergencyDepartment.name;
+    }
+
+    const emergencyDestination = /^emergency/i.test(
+      String(targetDepartment || existing.department || '').trim()
+    );
+    const isSendToRoom = hasFolderHandoverStatus && body.folderHandoverStatus === 'Sent to Room';
+    const routedDepartment = targetDepartment || (isSendToRoom ? existing.department : '');
+    const routedToRoom = Boolean(routedDepartment && (hasDepartment || emergencyRequested || isSendToRoom));
+    const routedQueueStatus = routedToRoom
+      ? existing.status === 'in_progress'
+        ? existing.status
+        : queueStatusForRoom(routedDepartment)
+      : null;
+    const nextQueueStatus = routedToRoom ? routedQueueStatus : queueStatus;
+    const shouldUpdateQueueStatus = hasStatus || routedToRoom;
+    if (shouldUpdateQueueStatus && nextQueueStatus !== existing.status) {
+      const allowedTransitions = {
+        waiting: ['called', 'routed', 'sent_to_examination', 'cancelled'],
+        called: ['routed', 'sent_to_examination', 'no_show', 'cancelled'],
+        routed: ['sent_to_examination', 'in_progress'],
+        sent_to_examination: ['routed', 'in_progress'],
+        in_progress: ['completed'],
+        completed: ['returned'],
+        cancelled: ['returned'],
+      };
+      if (!(allowedTransitions[existing.status] || []).includes(nextQueueStatus)) {
+        return res.status(409).json({ success: false, message: 'This queue status transition is not allowed.' });
+      }
+    }
+    const emergencyEscalated = emergencyDestination &&
+      emergencyRequested &&
+      !(/^emergency/i.test(String(existing.department || '').trim()) && existing.priority === 'Emergency');
+    if (hasDepartment && !['waiting', 'called', 'routed', 'sent_to_examination'].includes(existing.status)) {
+      return res.status(409).json({
+        success: false,
+        message: 'Only a queue entry that has not started care can be routed to another room.',
+      });
+    }
+    const emergencyTransfer = emergencyDestination &&
+      !/^emergency/i.test(String(existing.department || '').trim());
+    if (emergencyTransfer && !['waiting', 'called', 'routed', 'sent_to_examination'].includes(existing.status)) {
+      return res.status(409).json({
+        success: false,
+        message: 'Only a queue entry that has not started care can be transferred to the Emergency Room.',
+      });
+    }
+    if (emergencyTransfer && !existing.visitId) {
+      return res.status(409).json({
+        success: false,
+        message: 'This queue entry has no linked visit and cannot be safely transferred.',
+      });
+    }
+    if (
+      isReturnedFolderStatus(folderHandoverStatus) &&
+      !['completed', 'cancelled'].includes(existing.status)
+    ) {
+      return res.status(409).json({
+        success: false,
+        message: 'Return the folder only after the room has completed the visit or the visit was cancelled.',
+      });
+    }
+    if (
+      isSendToRoom &&
+      !['waiting', 'called', 'routed', 'sent_to_examination', 'in_progress'].includes(existing.status)
+    ) {
+      return res.status(409).json({
+        success: false,
+        message: 'A completed or cancelled visit cannot be handed over to a room.',
+      });
+    }
+
     const now = new Date();
+    const handoverMutation = routedToRoom || hasFolderHandoverStatus || requestedStatus === 'returned';
     const data = {
-      ...(hasStatus ? { status: body.status } : {}),
+      ...(shouldUpdateQueueStatus ? { status: nextQueueStatus } : {}),
       ...(hasPriority
         ? { priority: body.priority, isEmergency: body.priority === 'Emergency' }
         : {}),
-      ...(hasDepartment ? { department: targetDepartment } : {}),
-      ...(body.status === 'called' ? { calledAt: now } : {}),
-      ...(body.status === 'in_progress' ? { inProgressAt: now } : {}),
-      ...(body.status === 'completed' ? { completedAt: now } : {}),
-      ...(body.status === 'cancelled'
+      ...(emergencyDestination
+        ? { priority: hasPriority ? body.priority : 'Emergency', isEmergency: true }
+        : {}),
+      ...(targetDepartment ? { department: targetDepartment } : {}),
+      ...(hasRoutingNote ? { routingNote } : {}),
+      ...(routedToRoom
+        ? { folderHandoverStatus: 'Sent to Room', handoverStatus: 'With Room' }
+        : hasFolderHandoverStatus || requestedStatus === 'returned'
+          ? { folderHandoverStatus }
+          : {}),
+      ...(nextQueueStatus === 'called' ? { calledAt: now } : {}),
+      ...(nextQueueStatus === 'in_progress' ? { inProgressAt: now } : {}),
+      ...(nextQueueStatus === 'completed' ? { completedAt: now } : {}),
+      ...(nextQueueStatus === 'cancelled'
         ? {
             cancellationReason,
             cancelledBy: String(req.user?.id ?? req.user?._id ?? '') || null,
@@ -1366,21 +2539,98 @@ export const updateCardRoomQueue = async (req, res) => {
         : {}),
     };
     const updatedQueue = await prisma.$transaction(async (transaction) => {
+      let linkedPatient = null;
+      let linkedVisit = null;
+      if (handoverMutation) {
+        if (!existing.visitId) {
+          throw Object.assign(
+            new Error('This queue entry has no linked visit and cannot safely hand over its folder.'),
+            { statusCode: 409 }
+          );
+        }
+        [linkedPatient, linkedVisit] = await Promise.all([
+          transaction.patient.findUnique({
+            where: { patientId: existing.patientId },
+            select: { id: true, patientCategory: true },
+          }),
+          transaction.clinicVisit.findUnique({ where: { id: existing.visitId } }),
+        ]);
+        if (
+          !linkedPatient ||
+          linkedPatient.patientCategory !== 'Student' ||
+          !linkedVisit ||
+          linkedVisit.patientId !== existing.patientId ||
+          (linkedVisit.patientRecordId && linkedVisit.patientRecordId !== linkedPatient.id)
+        ) {
+          throw Object.assign(
+            new Error('The student folder and active visit are not linked to this queue entry.'),
+            { statusCode: 409 }
+          );
+        }
+      }
+
       const queue = await transaction.queue.update({ where: { id }, data });
-      if (existing.visitId) {
-        await transaction.clinicVisit.updateMany({
-          where: { id: existing.visitId },
+      if (linkedPatient && routedToRoom) {
+        await transaction.patient.update({
+          where: { id: linkedPatient.id },
+          data: { folderStatus: 'With Room' },
+        });
+      } else if (linkedPatient && isReturnedFolderStatus(folderHandoverStatus)) {
+        await transaction.patient.update({
+          where: { id: linkedPatient.id },
+          data: { folderStatus: 'In Card Room' },
+        });
+      }
+      if (linkedVisit) {
+        await transaction.clinicVisit.update({
+          where: { id: linkedVisit.id },
           data: {
-            ...(hasStatus ? { status: queueVisitStatus[body.status] } : {}),
+            patientRecordId: linkedPatient.id,
+            ...(shouldUpdateQueueStatus && nextQueueStatus !== 'returned'
+              ? { status: queueVisitStatus[nextQueueStatus] }
+              : {}),
             ...(hasPriority
               ? { priority: body.priority, emergency: body.priority === 'Emergency' }
               : {}),
-            ...(hasDepartment ? { department: targetDepartment } : {}),
+            ...(emergencyDestination
+              ? { priority: hasPriority ? body.priority : 'Emergency', emergency: true }
+              : {}),
+            ...(targetDepartment ? { department: targetDepartment } : {}),
+          },
+        });
+      } else if (existing.visitId) {
+        await transaction.clinicVisit.updateMany({
+          where: { id: existing.visitId },
+          data: {
+            ...(shouldUpdateQueueStatus && nextQueueStatus !== 'returned'
+              ? { status: queueVisitStatus[nextQueueStatus] }
+              : {}),
+            ...(hasPriority
+              ? { priority: body.priority, emergency: body.priority === 'Emergency' }
+              : {}),
+            ...(emergencyDestination
+              ? { priority: hasPriority ? body.priority : 'Emergency', emergency: true }
+              : {}),
+            ...(targetDepartment ? { department: targetDepartment } : {}),
           },
         });
       }
       return queue;
     });
+
+    let emergencyNotificationWarning = '';
+    if (emergencyTransfer) {
+      try {
+        await notifyEmergencyQueueArrival(updatedQueue);
+      } catch (notificationError) {
+        console.error(
+          'Emergency transfer succeeded, but Clinic Head notification failed:',
+          notificationError
+        );
+        emergencyNotificationWarning =
+          ' The transfer succeeded, but the Clinic Head notification could not be created.';
+      }
+    }
 
     const auditRecorded = await writeCardRoomAudit(
       req,
@@ -1389,19 +2639,54 @@ export const updateCardRoomQueue = async (req, res) => {
       updatedQueue.id,
       `Updated queue ${updatedQueue.queueNumber || updatedQueue.id}.`
     );
-    emitQueueChanged(req);
+    const updateMessage = emergencyTransfer
+      ? 'Patient, Individual Folder, and Patient Card transferred to the Emergency Room; handover marked Sent to Room.'
+      : routedToRoom
+        ? `Patient, Individual Folder, and Patient Card routed to ${updatedQueue.department}; handover marked Sent to Room.`
+        : isReturnedFolderStatus(updatedQueue.folderHandoverStatus)
+          ? 'Individual Folder and Patient Card marked Returned to Card Room.'
+          : updatedQueue.folderHandoverStatus === 'Sent to Room' && hasFolderHandoverStatus
+            ? 'Individual Folder and Patient Card marked Sent to Room.'
+            : 'Queue entry updated.';
+    const events = [];
+    if (routedToRoom) events.push('patient:routed');
+    if (emergencyEscalated) events.push('queue:emergency_escalated');
+    emitQueueChanged(req, updatedQueue, events);
     return res.status(200).json({
       success: true,
       message: auditRecorded
-        ? 'Queue entry updated.'
-        : 'Queue entry updated, but the audit event could not be recorded.',
+        ? `${updateMessage}${emergencyNotificationWarning}`
+        : `${updateMessage} The audit event could not be recorded.${emergencyNotificationWarning}`,
       data: attachIdAliases(updatedQueue),
       auditRecorded,
     });
   } catch (error) {
     console.error('Failed to update Card Room queue entry:', error);
-    return res.status(500).json({ success: false, message: 'Unable to update this queue entry.' });
+    const statusCode = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
+    return res.status(statusCode).json({
+      success: false,
+      message: statusCode === 409
+        ? error.message
+        : 'Unable to update this queue entry.',
+    });
   }
+};
+
+export const routeCardRoomQueue = async (req, res) => {
+  const body = req.body || {};
+  const room = trimString(body.room || body.destinationRoom || body.department, 120);
+  const hasFolderHandoverStatus = Object.prototype.hasOwnProperty.call(body, 'folderHandoverStatus');
+  if (
+    (room && !['Examination Room', 'Emergency Room'].includes(room)) ||
+    (!room && !hasFolderHandoverStatus && !Object.prototype.hasOwnProperty.call(body, 'priority'))
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: 'Choose Examination Room or Emergency Room for routing.',
+    });
+  }
+  req.body = { ...body, ...(room ? { department: room } : {}) };
+  return updateCardRoomQueue(req, res);
 };
 
 const aggregateCardRoomReport = async ({ startDate, endDate, patientCategory = '', visitType = '' }) => {

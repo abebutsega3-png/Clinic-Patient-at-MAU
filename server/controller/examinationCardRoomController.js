@@ -210,11 +210,16 @@ const sendToCardRoom = async (req, res) => {
         documents: selectedDocuments,
         snapshot,
         remarks: remarks.trim(),
+        returnedFromRoom: 'Examination Room',
+        clinicalCompletedAt: visit?.completedAt || visit?.visitDate || new Date(),
         ...(actorId ? { sentBy: actorId } : {}),
         sentByName: req.user?.name || req.user?.username || '',
       },
     });
 
+    req.app?.get?.('io')?.emit('incoming:updated', {
+      visitId: createdTransfer.visitId || createdTransfer.id,
+    });
     return res.status(201).json({
       success: true,
       message: 'Documents sent to Card Room.',

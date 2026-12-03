@@ -1,31 +1,72 @@
 import {
+  Activity,
   ClipboardList,
-  Clock3,
   FileText,
+  FolderOpen,
   Inbox,
   LayoutDashboard,
   LogOut,
-  Megaphone,
-  ShoppingCart,
-  UserRound,
+  MessageSquare,
+  Search,
+  Settings,
+  UserPlus,
 } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 
-const menuItems = [
-  { label: 'Dashboard', path: '/card-room', icon: LayoutDashboard, end: true },
-  { label: 'Register New Patient', path: '/card-room/patients', icon: UserRound, end: true },
-  { label: 'Queue Management', path: '/card-room/queue', icon: ClipboardList },
-  { label: 'My Attendance', path: '/card-room/attendance', icon: Clock3 },
-  { label: 'Incoming from Examination', path: '/card-room/incoming-documents', icon: Inbox },
-  { label: 'Patient Card / Records', path: '/card-room/records', icon: FileText },
-    { label: 'Requests & Procurement', path: '/card-room/requests-and-procurement', icon: ShoppingCart },
-  { label: 'Reports', path: '/card-room/reports', icon: ClipboardList },
-  { label: 'Department Report', path: '/department-reports', icon: FileText },
-  { label: 'Announcements', path: '/announcements', icon: Megaphone },
+const menuSections = [
+  {
+    title: 'Overview',
+    items: [
+      { label: 'Dashboard', path: '/card-room', icon: LayoutDashboard, end: true },
+    ],
+  },
+  {
+    title: 'Patient Intake & Routing',
+    items: [
+      { label: 'Register New Student', path: '/card-room/patients', icon: UserPlus, end: true },
+      { label: 'Returning Student', path: '/card-room/returning-patients', icon: Search },
+      { label: 'Queue & Room Routing', path: '/card-room/queue', icon: Activity },
+    ],
+  },
+  {
+    title: 'Folders & Room Returns',
+    items: [
+      {
+        label: 'Incoming (Exam & Emergency)',
+        path: '/card-room/incoming-documents',
+        icon: Inbox,
+        badgeKey: 'incomingCount',
+      },
+      { label: 'Individual Folders & Cards', path: '/card-room/folders', icon: FolderOpen },
+    ],
+  },
+  {
+    title: 'Reports & System',
+    items: [
+      {
+        label: 'Card Room Feedback',
+        path: '/card-room/feedback',
+        icon: MessageSquare,
+        badgeKey: 'feedbackCount',
+      },
+      { label: 'Card Room Report', path: '/card-room/report', icon: FileText },
+      { label: 'Settings', path: '/card-room/settings', icon: Settings },
+    ],
+  },
 ];
 
-const CardRoomSidebar = ({ isOpen = true, onNavigate, onLogout }) => (
-  <aside className={`fixed left-0 top-0 z-30 flex h-screen w-64 flex-col overflow-hidden bg-slate-950 text-slate-300 shadow-xl transition-transform duration-200 ${isOpen ? 'translate-x-0' : '-translate-x-full'} lg:translate-x-0`}>
+const CardRoomSidebar = ({
+  isOpen = true,
+  onNavigate,
+  onLogout,
+  badges = { incomingCount: 0, feedbackCount: 0 },
+}) => (
+  <aside
+    className={`fixed left-0 top-0 z-30 flex h-screen w-64 flex-col overflow-hidden bg-slate-950 text-slate-300 shadow-xl transition-transform duration-200 ${
+      isOpen ? 'translate-x-0' : '-translate-x-full'
+    } lg:translate-x-0`}
+  >
+    {/* Header */}
     <div className="flex items-center gap-3 border-b border-slate-800 px-5 py-5 text-white">
       <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-600">
         <ClipboardList size={21} aria-hidden="true" />
@@ -35,22 +76,50 @@ const CardRoomSidebar = ({ isOpen = true, onNavigate, onLogout }) => (
         <span className="text-[11px] font-medium text-teal-300">MAU Clinic</span>
       </div>
     </div>
-    <nav aria-label="Card Room navigation" className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
-      {menuItems.map(({ label, path, icon: Icon, end }) => (
-        <NavLink
-          key={path}
-          to={path}
-          end={end}
-          onClick={onNavigate}
-          className={({ isActive }) => `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
-            isActive ? 'bg-teal-600 text-white shadow-sm' : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-          }`}
-        >
-          <Icon size={18} className="shrink-0" aria-hidden="true" />
-          <span>{label}</span>
-        </NavLink>
+
+    {/* Navigation */}
+    <nav aria-label="Card Room navigation" className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
+      {menuSections.map((section) => (
+        <div key={section.title} className="space-y-1">
+          <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            {section.title}
+          </p>
+
+          {section.items.map(({ label, path, icon: Icon, end, badgeKey }) => {
+            const count = badgeKey ? badges[badgeKey] : 0;
+
+            return (
+              <NavLink
+                key={path}
+                to={path}
+                end={end}
+                onClick={onNavigate}
+                className={({ isActive }) =>
+                  `flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[13px] font-medium transition ${
+                    isActive
+                      ? 'bg-teal-600 text-white shadow-sm'
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                  }`
+                }
+              >
+                <span className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <Icon size={18} className="shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 leading-4">{label}</span>
+                </span>
+
+                {count > 0 && (
+                  <span className="ml-2 rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                    {count}
+                  </span>
+                )}
+              </NavLink>
+            );
+          })}
+        </div>
       ))}
     </nav>
+
+    {/* Logout */}
     <button
       type="button"
       onClick={onLogout}

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node index.js",
-    "dev": "node --watch-path=./index.js --watch-path=./UserSeed.js --watch-path=./.env --watch-path=./controller --watch-path=./db --watch-path=./middleware --watch-path=./module --watch-path=./router --watch-path=./services --watch-path=./utils index.js",
+    "dev": "node --watch-path=./index.js --watch-path=./UserSeed.js --watch-path=./.env --watch-path=./controller --watch-path=./db --watch-path=./generated --watch-path=./middleware --watch-path=./module --watch-path=./router --watch-path=./services --watch-path=./utils index.js",
     "create-admin": "node UserSeed.js"
   },
   "dependencies": {

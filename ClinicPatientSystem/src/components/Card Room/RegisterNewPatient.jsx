@@ -5,41 +5,43 @@ import {
   ArrowLeft,
   CheckCircle2,
   FileText,
-  IdCard,
   Printer,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
+import { fetchCardRoomSettings } from '../../services/cardRoomSettingsApi.js';
 
-const FACILITY_NAME = 'Mekdela Amba University Student Clinic';
+const FACILITY_NAME = 'MAU  Campus Student Clinic';
 const emptyForm = {
+  facilityName: FACILITY_NAME,
+  medicalRecordNumber: '',
+  dateOfRegistration: '',
   firstName: '',
   fatherName: '',
   grandfatherName: '',
   sex: '',
-  dateOfBirth: '',
+  dobDay: '',
+  dobMonth: '',
+  dobYear: '',
+  age: '',
   phoneNumber: '',
   patientCategory: 'Student',
   region: '',
-  town: '',
-  woreda: '',
+  woredaSubcity: '',
   kebele: '',
-  dormBlock: '',
-  houseNumber: '',
   universityIdNumber: '',
-  allergies: '',
-  chronicConditions: '',
   departmentFaculty: '',
 };
 
-const calculateAge = (dateOfBirth) => {
-  if (!dateOfBirth) return '';
-  const [birthYear, birthMonth, birthDay] = dateOfBirth.split('-').map(Number);
-  if (!birthYear || !birthMonth || !birthDay) return '';
-  const todayParts = Object.fromEntries(new Intl.DateTimeFormat('en', {
+const calculateAge = (day, month, year) => {
+  const birthDay = Number(day);
+  const birthMonth = Number(month);
+  const birthYear = Number(year);
+  if (!birthDay || !birthMonth || !birthYear) return '';
+  const todayParts = Object.fromEntries(new Intl.DateTimeFormat('en-u-ca-ethiopic', {
     timeZone: 'Africa/Addis_Ababa',
     year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
+    month: 'numeric',
+    day: 'numeric',
   }).formatToParts(new Date()).map(({ type, value }) => [type, value]));
   let age = Number(todayParts.year) - birthYear;
   if (
@@ -69,38 +71,6 @@ const formatDate = (date) => {
   }).format(parsed);
 };
 
-const formatDateTime = (date) => {
-  if (!date) return 'Not available';
-  const parsed = new Date(date);
-  if (Number.isNaN(parsed.getTime())) return 'Not available';
-  return new Intl.DateTimeFormat('en', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-    timeZone: 'Africa/Addis_Ababa',
-  }).format(parsed);
-};
-
-function Field({ label, name, value, onChange, required = false, ...props }) {
-  const id = `patient-${name}`;
-  return (
-    <div>
-      <label htmlFor={id} className="mb-1.5 block text-sm font-medium text-slate-700">
-        {label}{required && <span className="ml-1 text-rose-600" aria-hidden="true">*</span>}
-      </label>
-      <input
-        id={id}
-        name={name}
-        value={value}
-        onChange={onChange}
-        required={required}
-        aria-required={required}
-        {...props}
-        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800 shadow-sm outline-none transition placeholder:text-slate-400 focus:border-teal-600 focus:ring-2 focus:ring-teal-100"
-      />
-    </div>
-  );
-}
-
 function SelectField({ label, name, value, onChange, required = false, disabled = false, children }) {
   return (
     <div>
@@ -123,56 +93,83 @@ function SelectField({ label, name, value, onChange, required = false, disabled 
   );
 }
 
+function FolderInput({ label, name, value, onChange, required = false, ...props }) {
+  const id = `folder-${name}`;
+  return (
+    <label htmlFor={id} className="block min-w-0 text-[11px] font-semibold text-slate-700">
+      <span>{label}{required && <span className="text-rose-700"> *</span>}</span>
+      <input
+        id={id}
+        name={name}
+        value={value}
+        onChange={onChange}
+        required={required}
+        aria-invalid={Boolean(props['aria-invalid'])}
+        {...props}
+        className="mt-1 w-full border-0 border-b border-slate-500 bg-transparent px-1 py-2 text-sm font-medium text-slate-900 outline-none focus:border-teal-700 focus:ring-0"
+      />
+    </label>
+  );
+}
+
 function PatientCard({ patient, onPrint }) {
   const fullName = patient.fullName
     || [patient.firstName, patient.fatherName, patient.grandfatherName].filter(Boolean).join(' ');
-  const address = [patient.region, patient.town, patient.woreda, patient.kebele, patient.houseNumber]
+  const address = [patient.region, patient.woredaSubcity || patient.woreda, patient.kebele]
     .filter(Boolean)
     .join(', ') || patient.address;
+  const birthDate = [patient.dobDay, patient.dobMonth, patient.dobYear].every((part) => part != null)
+    ? `${patient.dobDay}/${patient.dobMonth}/${patient.dobYear} E.C.`
+    : formatDate(patient.dateOfBirth);
   const fields = [
-    ['First name', patient.firstName],
-    ["Father's name", patient.fatherName],
-    ["Grandfather's name", patient.grandfatherName],
-    ['Student ID number', patient.universityIdNumber],
-    ['Medical record number', patient.patientId],
-    ['Department', patient.academicDepartment || patient.departmentFaculty],
-    ['Age', patient.age == null ? '' : `${patient.age} years`],
-    ['Sex', patient.sex],
-    ['Date of birth', formatDate(patient.dateOfBirth)],
-    ['Date of registration', formatDateTime(patient.createdAt)],
-    ['Known allergies', Array.isArray(patient.allergies) ? patient.allergies.join(', ') : patient.allergies],
-    ['Chronic conditions', Array.isArray(patient.chronicConditions) ? patient.chronicConditions.join(', ') : patient.chronicConditions],
-    ['Phone number', patient.phoneNumber],
-    ['Dorm block / room number', patient.dormBlock],
-    ['Home address / Kebele', address],
+    ['ስም / NAME', patient.firstName],
+    ["የአባት ስም / FATHER'S NAME", patient.fatherName],
+    ["የአያት ስም / GRAND FATHER'S NAME", patient.grandfatherName],
+    ['ጾታ / SEX', patient.sex],
+    ['ቀን / DATE · ወር / MONTH · ዓ.ም / YEAR', birthDate],
+    ['ዕድሜ / AGE', patient.age == null ? '' : `${patient.age} years`],
+    ['ክልል / REGION', patient.region],
+    ['ወረዳ / WOREDA/SUBCITY', patient.woredaSubcity || patient.woreda],
+    ['ቀበሌ / KEBELE', patient.kebele],
+    ['አድራሻ / ADDRESS', address],
+    ['ዲፓርትመንት / DEPARTMENT', patient.academicDepartment || patient.departmentFaculty],
+    ['የመታወቂያ ቁጥር / ID.no.', patient.universityIdNumber],
+    ['ስልክ ቁጥር / PHONE NUMBER', patient.phoneNumber],
+    ['INITIAL ROUTING', patient.queue?.department || patient.destinationRoom],
+    ['ROUTING NOTE', patient.queue?.routingNote],
   ];
 
   return (
-    <div className="patient-print-card rounded-xl border-2 border-slate-700 bg-white p-5 text-slate-900 sm:p-7">
+    <div className="patient-print-card border-2 border-slate-800 bg-white p-5 text-slate-900 sm:p-8">
       <header className="border-b-2 border-slate-800 pb-4 text-center">
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-slate-500 text-slate-700">
-          <IdCard size={25} aria-hidden="true" />
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border-2 border-slate-700 font-serif text-lg font-black">
+          M
         </div>
-        <p className="mt-2 text-xs font-bold uppercase tracking-wider">Mekdela Amba University</p>
-        <p className="text-sm font-bold uppercase tracking-wider">Student Clinic</p>
-        <h2 className="mt-3 text-xl font-black uppercase tracking-wide">Student Medical Record Card</h2>
-        <p className="mt-1 text-sm font-semibold">{fullName || 'Patient name unavailable'}</p>
+        <p className="mt-2 text-sm font-bold uppercase tracking-wider">MEKDELA AMBA UNIVERSITY</p>
+        <h2 className="mt-1 text-lg font-black uppercase tracking-wide">INDIVIDUAL FOLDER</h2>
+        <p className="mt-1 text-xs font-semibold">{patient.facilityName || FACILITY_NAME}</p>
+        <p className="mt-2 text-sm font-semibold">{fullName || 'Student name'}</p>
+        <div className="mt-4 grid gap-3 text-left sm:grid-cols-2">
+          <p className="border-b border-slate-500 pb-1 text-xs"><b>MEDICAL RECORD NUMBER</b> · {patient.patientId || '—'}</p>
+          <p className="border-b border-slate-500 pb-1 text-xs"><b>DATE OF REGISTRATION</b> · {formatDate(patient.dateOfRegistration || patient.createdAt)}</p>
+        </div>
       </header>
       <dl className="mt-5 grid gap-x-6 gap-y-4 sm:grid-cols-2">
         {fields.map(([label, value]) => (
           <div key={label} className={label === 'Home address / Kebele' ? 'sm:col-span-2' : ''}>
-            <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{label}</dt>
+            <dt className="text-[11px] font-semibold tracking-wide text-slate-600">{label}</dt>
             <dd className="mt-1 min-h-7 border-b border-slate-400 pb-1 text-sm font-semibold text-slate-900">{value || '—'}</dd>
           </div>
         ))}
       </dl>
+      <p className="mt-8 border-t border-slate-700 pt-2 text-right text-xs font-bold">FMOH ver 02/02</p>
       <button
         type="button"
         onClick={onPrint}
         className="no-print mt-5 inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800"
       >
         <Printer size={16} aria-hidden="true" />
-        Print Patient Card
+        Print / Preview Folder
       </button>
     </div>
   );
@@ -203,15 +200,56 @@ function PatientMatch({ patient, onOpen, onSelect }) {
 export default function RegisterNewPatient() {
   const { token } = useAuth();
   const navigate = useNavigate();
-  const [form, setForm] = useState(emptyForm);
+  const [form, setForm] = useState(() => ({ ...emptyForm, dateOfRegistration: getToday() }));
   const [errors, setErrors] = useState({});
   const [notice, setNotice] = useState(null);
   const [saving, setSaving] = useState(false);
   const [registeredPatient, setRegisteredPatient] = useState(null);
+  const [previewPatient, setPreviewPatient] = useState(null);
   const [savedPatientPrompt, setSavedPatientPrompt] = useState(null);
   const [matches, setMatches] = useState([]);
   const [matchOpen, setMatchOpen] = useState(null);
-  const age = useMemo(() => calculateAge(form.dateOfBirth), [form.dateOfBirth]);
+  const [ageManuallyEdited, setAgeManuallyEdited] = useState(false);
+  const [destinationRoom, setDestinationRoom] = useState('Examination Room');
+  const calculatedAge = useMemo(
+    () => calculateAge(form.dobDay, form.dobMonth, form.dobYear),
+    [form.dobDay, form.dobMonth, form.dobYear]
+  );
+  const age = calculatedAge !== '' && !ageManuallyEdited ? String(calculatedAge) : form.age;
+
+  useEffect(() => {
+    let active = true;
+    fetchCardRoomSettings(token)
+      .then((settings) => {
+        if (active && ['Examination Room', 'Emergency Room'].includes(settings.defaultRoutingRoom)) {
+          setDestinationRoom(settings.defaultRoutingRoom);
+        }
+      })
+      .catch((loadError) => {
+        if (active) setNotice({ type: 'error', text: loadError.message || 'Unable to load the default routing room.' });
+      });
+    return () => { active = false; };
+  }, [token]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/card-room/patients/next-mrn', {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then(async (response) => {
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.success || !result.data?.medicalRecordNumber) {
+        throw new Error(result.message || 'Unable to generate a medical record number.');
+      }
+      if (active) {
+        setForm((current) => current.medicalRecordNumber
+          ? current
+          : { ...current, medicalRecordNumber: result.data.medicalRecordNumber, dateOfRegistration: getToday() });
+      }
+    }).catch((loadError) => {
+      if (active) setNotice({ type: 'error', text: loadError.message || 'Unable to generate a medical record number.' });
+    });
+    return () => { active = false; };
+  }, [token]);
 
   const apiRequest = async (url, options = {}) => {
     const response = await fetch(url, {
@@ -233,7 +271,16 @@ export default function RegisterNewPatient() {
 
   const setField = (event) => {
     const { name, value } = event.target;
-    setForm((current) => ({ ...current, [name]: value }));
+    if (['dobDay', 'dobMonth', 'dobYear'].includes(name)) setAgeManuallyEdited(false);
+    if (name === 'age') setAgeManuallyEdited(true);
+    setForm((current) => {
+      const next = { ...current, [name]: value };
+      if (['dobDay', 'dobMonth', 'dobYear'].includes(name)) {
+        const nextAge = calculateAge(next.dobDay, next.dobMonth, next.dobYear);
+        next.age = nextAge === '' ? '' : String(nextAge);
+      }
+      return next;
+    });
     setErrors((current) => ({ ...current, [name]: '' }));
     setNotice(null);
     setMatches([]);
@@ -242,6 +289,9 @@ export default function RegisterNewPatient() {
   const validate = () => {
     const next = {};
     const validName = /^\p{L}[\p{L}\p{M} .'-]*$/u;
+    const mrn = form.medicalRecordNumber.trim();
+    if (!mrn) next.medicalRecordNumber = 'Medical record number is required.';
+    else if (!/^[\p{L}\p{N}./-]{3,80}$/u.test(mrn)) next.medicalRecordNumber = 'Use 3–80 letters, numbers, dots, slashes, or hyphens.';
     ['firstName', 'fatherName', 'grandfatherName'].forEach((field) => {
       const value = form[field].trim();
       if (!value) next[field] = 'This name is required.';
@@ -250,15 +300,24 @@ export default function RegisterNewPatient() {
       }
     });
     if (!form.sex) next.sex = 'Select sex.';
-    if (!form.dateOfBirth) next.dateOfBirth = 'Date of birth is required.';
-    else {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(form.dateOfBirth) || form.dateOfBirth > currentDate) next.dateOfBirth = 'Enter a valid date that is not in the future.';
-      else if (age === '' || age > 125) next.dateOfBirth = 'Date of birth must produce an age between 0 and 125.';
+    const dobParts = [form.dobDay, form.dobMonth, form.dobYear].map((part) => part.trim());
+    const hasDobPart = dobParts.some(Boolean);
+    if (hasDobPart) {
+      const [day, month, year] = dobParts.map(Number);
+      const maxDay = month === 13 && Number.isInteger(year) ? ((year + 1) % 4 === 0 ? 6 : 5) : 30;
+      if (
+        dobParts.some((part) => !part)
+        || !Number.isInteger(day) || day < 1 || day > maxDay
+        || !Number.isInteger(month) || month < 1 || month > 13
+        || !Number.isInteger(year) || year < 1
+        || year > 9999
+        || calculatedAge === '' || calculatedAge < 0 || calculatedAge > 125
+      ) next.dateOfBirth = 'Enter a valid Ethiopian calendar date.';
     }
-    if (form.patientCategory !== 'Student') next.patientCategory = 'Patient category must be Student.';
-    if (!form.phoneNumber.trim()) {
-      next.phoneNumber = 'Phone number is required.';
-    } else if (!/^[+()\d\s-]{6,30}$/.test(form.phoneNumber.trim())) {
+    if (!/^\d+$/.test(String(age)) || Number(age) < 0 || Number(age) > 125) {
+      next.age = 'Enter an age from 0 to 125, or enter a date of birth.';
+    }
+    if (form.phoneNumber.trim() && !/^[+()\d\s-]{6,30}$/.test(form.phoneNumber.trim())) {
       next.phoneNumber = 'Enter a valid phone number.';
     }
     if (!form.universityIdNumber.trim()) {
@@ -269,6 +328,7 @@ export default function RegisterNewPatient() {
     if (!form.departmentFaculty.trim()) {
       next.departmentFaculty = 'Department is required.';
     }
+    if (!form.dateOfRegistration) next.dateOfRegistration = 'Registration date is required.';
     setErrors(next);
     return Object.keys(next).length === 0;
   };
@@ -289,15 +349,15 @@ export default function RegisterNewPatient() {
     const fullName = [form.firstName, form.fatherName, form.grandfatherName].map((item) => item.trim()).join(' ');
     const identityMatch = patient.universityIdNumber
       && patient.universityIdNumber.trim().toLowerCase() === form.universityIdNumber.trim().toLowerCase();
+    const mrnMatch = patient.patientId
+      && patient.patientId.trim().toLowerCase() === form.medicalRecordNumber.trim().toLowerCase();
     const nameMatch = String(patient.fullName || '').trim().toLowerCase() === fullName.trim().toLowerCase();
-    const birthMatch = patient.dateOfBirth && form.dateOfBirth
-      && new Date(patient.dateOfBirth).toISOString().slice(0, 10) === form.dateOfBirth;
     const phoneMatch = form.phoneNumber
       && String(patient.phoneNumber || '').trim().toLowerCase() === form.phoneNumber.trim().toLowerCase();
-    return Boolean(identityMatch || (nameMatch && (birthMatch || phoneMatch)));
+    return Boolean(identityMatch || mrnMatch || (nameMatch && phoneMatch));
   };
 
-  const handleSubmit = async (event, registerVisit = false) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
     setNotice(null);
     if (saving || registeredPatient) return;
@@ -309,6 +369,7 @@ export default function RegisterNewPatient() {
     setSaving(true);
     try {
       const searchTerms = [
+        form.medicalRecordNumber.trim(),
         form.universityIdNumber.trim(),
         [form.firstName, form.fatherName, form.grandfatherName].map((item) => item.trim()).join(' '),
       ].filter(Boolean);
@@ -332,7 +393,19 @@ export default function RegisterNewPatient() {
 
       const payload = {
         ...form,
+        age: Number(age),
+        ageManualOverride: ageManuallyEdited,
+        destinationRoom,
+        priority: 'Normal',
+        routingNote: '',
+        medicalRecordNumber: form.medicalRecordNumber.trim(),
+        dateOfRegistration: form.dateOfRegistration,
+        dobDay: form.dobDay,
+        dobMonth: form.dobMonth,
+        dobYear: form.dobYear,
+        woredaSubcity: form.woredaSubcity,
         patientType: 'New Patient',
+        patientCategory: 'Student',
         fullName: [form.firstName, form.fatherName, form.grandfatherName].map((item) => item.trim()).join(' '),
       };
       const result = await apiRequest('/api/card-room/patients', {
@@ -341,16 +414,10 @@ export default function RegisterNewPatient() {
       });
       setRegisteredPatient(result.data);
       setMatches([]);
-      if (registerVisit) {
-        navigate(`/card-room/visits/new?patientId=${encodeURIComponent(result.data.id)}`, {
-          state: { patient: result.data },
-        });
-      } else {
-        setSavedPatientPrompt({
-          patient: result.data,
-          message: result.message || 'Patient registered successfully.',
-        });
-      }
+      setSavedPatientPrompt({
+        patient: result.data,
+        message: result.message || 'Patient folder registered and added to the room queue.',
+      });
     } catch (saveError) {
       const existing = saveError.details?.existingPatient;
       if (existing) setMatches([existing]);
@@ -366,14 +433,54 @@ export default function RegisterNewPatient() {
   const clearForm = () => {
     if (saving) return;
     if (Object.values(form).some(Boolean) && !window.confirm('Clear all entered patient details?')) return;
-    setForm(emptyForm);
+    setForm({ ...emptyForm, medicalRecordNumber: form.medicalRecordNumber, dateOfRegistration: getToday() });
     setErrors({});
     setNotice(null);
     setMatches([]);
     setRegisteredPatient(null);
+    setSavedPatientPrompt(null);
+    setAgeManuallyEdited(false);
   };
 
-  const currentDate = getToday();
+  const startAnotherStudent = async () => {
+    setForm({ ...emptyForm, dateOfRegistration: getToday() });
+    setErrors({});
+    setNotice(null);
+    setMatches([]);
+    setRegisteredPatient(null);
+    setSavedPatientPrompt(null);
+    setAgeManuallyEdited(false);
+    setPreviewPatient(null);
+    try {
+      const response = await fetch('/api/card-room/patients/next-mrn', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.success || !result.data?.medicalRecordNumber) {
+        throw new Error(result.message || 'Unable to generate a medical record number.');
+      }
+      setForm((current) => ({ ...current, medicalRecordNumber: result.data.medicalRecordNumber }));
+    } catch (loadError) {
+      setNotice({ type: 'error', text: loadError.message || 'Unable to generate a medical record number.' });
+    }
+  };
+
+  const previewFolder = () => {
+    setPreviewPatient(registeredPatient || {
+      ...form,
+      fullName: [form.firstName, form.fatherName, form.grandfatherName].filter(Boolean).join(' '),
+      patientId: form.medicalRecordNumber,
+      academicDepartment: form.departmentFaculty,
+      universityIdNumber: form.universityIdNumber,
+      age: age === '' ? null : Number(age),
+      dobDay: form.dobDay ? Number(form.dobDay) : null,
+      dobMonth: form.dobMonth ? Number(form.dobMonth) : null,
+      dobYear: form.dobYear ? Number(form.dobYear) : null,
+      woredaSubcity: form.woredaSubcity,
+      destinationRoom,
+      queue: { department: destinationRoom, routingNote: '' },
+    });
+  };
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -387,8 +494,8 @@ export default function RegisterNewPatient() {
       `}</style>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">Register New Patient</h1>
-          <p className="mt-1 text-sm text-slate-500">Register a new student. Use Quick Search / Check-in for returning patients.</p>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">Register New Student Patient</h1>
+          <p className="mt-1 text-sm text-slate-500">Complete a new MAU Individual Folder. New registrations enter the {destinationRoom} queue.</p>
         </div>
       </div>
 
@@ -408,107 +515,112 @@ export default function RegisterNewPatient() {
         <PatientCard patient={registeredPatient} onPrint={() => window.print()} />
       )}
 
-      <section className="overflow-hidden rounded-lg border border-emerald-700 bg-white shadow-sm">
-        <div className="bg-emerald-700 px-4 py-2">
-          <h2 className="text-sm font-semibold text-white">Patient Identification</h2>
-        </div>
-        <div className="grid gap-4 p-4 sm:grid-cols-2">
+      <section className="folder-paper rounded-sm border-2 border-slate-800 bg-white px-4 py-5 shadow-sm sm:px-8">
+        <header className="border-b-2 border-slate-800 pb-4 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border-2 border-slate-700 font-serif text-lg font-black">M</div>
+          <p className="mt-2 text-sm font-black uppercase tracking-[0.16em] text-slate-900">MEKDELA AMBA UNIVERSITY</p>
+          <h2 className="mt-1 text-xl font-black uppercase tracking-wide text-slate-900">INDIVIDUAL FOLDER</h2>
+          <p className="mt-1 text-xs font-medium text-slate-700">Student Health Service · Card Room</p>
+          <div className="mx-auto mt-4 max-w-xl">
+            <FolderInput
+              label="የጤና ተቋም ስም / NAME OF FACILITY"
+              name="facilityName"
+              value={form.facilityName}
+              onChange={setField}
+              form="new-student-folder"
+              required
+              maxLength={200}
+            />
+          </div>
+        </header>
+        <div className="grid gap-x-8 gap-y-3 border-b border-slate-700 py-4 sm:grid-cols-2">
           <div>
-            <p className="mb-1.5 text-sm font-medium text-slate-700">Facility Name</p>
-            <div className="rounded border border-slate-300 bg-slate-100 px-3 py-2.5 text-sm text-slate-700">{FACILITY_NAME}</div>
+            <FolderInput
+              label="የህክምና ካርድ ቁጥር / MEDICAL RECORD NUMBER"
+              name="medicalRecordNumber"
+              value={form.medicalRecordNumber}
+              onChange={setField}
+              form="new-student-folder"
+              required
+              maxLength={80}
+              aria-invalid={Boolean(errors.medicalRecordNumber)}
+            />
+            {errors.medicalRecordNumber && <p className="mt-1 text-xs text-rose-700">{errors.medicalRecordNumber}</p>}
           </div>
           <div>
-            <p className="mb-1.5 text-sm font-medium text-slate-700">Medical Record Number</p>
-            <div className="rounded border border-slate-300 bg-slate-100 px-3 py-2.5 text-sm font-semibold text-slate-700" aria-live="polite">
-              {registeredPatient?.patientId || 'Assigned after successful registration'}
-            </div>
+            <FolderInput
+              label="የተመዘገበበት ቀን / DATE OF REGISTRATION"
+              name="dateOfRegistration"
+              type="date"
+              value={form.dateOfRegistration}
+              onChange={setField}
+              form="new-student-folder"
+              required
+            />
+            {errors.dateOfRegistration && <p className="mt-1 text-xs text-rose-700">{errors.dateOfRegistration}</p>}
           </div>
         </div>
-      </section>
 
-      <form onSubmit={(event) => handleSubmit(event)} className="space-y-3">
-            <section className="overflow-hidden rounded-lg border border-emerald-700 bg-white">
-              <div className="bg-emerald-700 px-4 py-2">
-                <h2 className="text-sm font-semibold text-white">Personal Information</h2>
-              </div>
-              <div className="space-y-3 p-4">
+      <form id="new-student-folder" onSubmit={(event) => handleSubmit(event)} className="folder-paper space-y-3 bg-white px-4 pb-5 sm:px-8">
+            <section className="border-b border-slate-700 py-4">
+              <h2 className="mb-4 text-xs font-black uppercase tracking-wide text-slate-800">Student identity · የተማሪ መረጃ</h2>
+              <div className="space-y-5">
                 <div className="grid gap-3 sm:grid-cols-3">
                 {[
-                  ['firstName', 'First Name'],
-                  ['fatherName', "Father's Name"],
-                  ['grandfatherName', "Grandfather's Name"],
+                  ['firstName', 'ስም / NAME'],
+                  ['fatherName', "የአባት ስም / FATHER'S NAME"],
+                  ['grandfatherName', "የአያት ስም / GRAND FATHER'S NAME"],
                 ].map(([name, label]) => (
                   <div key={name}>
-                    <Field label={label} name={name} value={form[name]} onChange={setField} required autoComplete="off" maxLength={60} aria-invalid={Boolean(errors[name])} />
+                    <FolderInput label={label} name={name} value={form[name]} onChange={setField} required autoComplete="off" maxLength={60} aria-invalid={Boolean(errors[name])} />
                     {errors[name] && <p className="mt-1 text-xs text-rose-700">{errors[name]}</p>}
                   </div>
                 ))}
                 </div>
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                   <div>
-                  <SelectField label="Sex" name="sex" value={form.sex} onChange={setField} required>
-                    <option value="">Select sex</option>
-                    <option value="Male">Male</option>
-                    <option value="Female">Female</option>
-                  </SelectField>
-                  {errors.sex && <p className="mt-1 text-xs text-rose-700">{errors.sex}</p>}
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      ጾታ / SEX <span className="text-rose-700">*</span>
+                      <select name="sex" value={form.sex} onChange={setField} required className="mt-1 w-full border-0 border-b border-slate-500 bg-transparent px-1 py-2 text-sm outline-none focus:border-teal-700 focus:ring-0">
+                        <option value="">Select</option>
+                        <option value="Male">Male</option>
+                        <option value="Female">Female</option>
+                      </select>
+                    </label>
+                    {errors.sex && <p className="mt-1 text-xs text-rose-700">{errors.sex}</p>}
                   </div>
-                  <label className="block text-sm font-medium text-slate-700">
-                    Known allergies (separate multiple entries with commas)
-                    <textarea name="allergies" value={form.allergies} onChange={setField} maxLength={1000} rows={2} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="e.g. Penicillin, latex" />
-                  </label>
-                  <label className="block text-sm font-medium text-slate-700">
-                    Chronic conditions (separate multiple entries with commas)
-                    <textarea name="chronicConditions" value={form.chronicConditions} onChange={setField} maxLength={1000} rows={2} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="e.g. Asthma, diabetes" />
-                  </label>
-                  <div>
-                  <Field label="Date of Birth" name="dateOfBirth" type="date" value={form.dateOfBirth} onChange={setField} required max={currentDate} aria-invalid={Boolean(errors.dateOfBirth)} />
-                  {errors.dateOfBirth && <p className="mt-1 text-xs text-rose-700">{errors.dateOfBirth}</p>}
-                  </div>
-                  <div>
-                  <label htmlFor="patient-age" className="mb-1.5 block text-sm font-medium text-slate-700">Age</label>
-                  <input id="patient-age" value={age === '' ? '' : `${age} years`} readOnly placeholder="Auto-calculated" className="w-full rounded border border-slate-300 bg-slate-100 px-3 py-2.5 text-sm text-slate-600" />
+                  <div className="sm:col-span-2">
+                    <span className="block text-[11px] font-semibold text-slate-700">የልደት ቀን / DATE OF BIRTH</span>
+                    <div className="mt-1 grid grid-cols-3 gap-3">
+                      <FolderInput label="ቀን / DATE" name="dobDay" type="number" min="1" max="30" value={form.dobDay} onChange={setField} placeholder="DD" />
+                      <FolderInput label="ወር / MONTH" name="dobMonth" type="number" min="1" max="13" value={form.dobMonth} onChange={setField} placeholder="MM" />
+                      <FolderInput label="ዓ.ም / YEAR" name="dobYear" type="number" min="1" max="9999" value={form.dobYear} onChange={setField} placeholder="YYYY" />
+                    </div>
+                    {errors.dateOfBirth && <p className="mt-1 text-xs text-rose-700">{errors.dateOfBirth}</p>}
                   </div>
                   <div>
-                  <SelectField label="Patient Category" name="patientCategory" value={form.patientCategory} onChange={setField} required>
-                    <option value="Student">Student</option>
-                  </SelectField>
-                  {errors.patientCategory && <p className="mt-1 text-xs text-rose-700">{errors.patientCategory}</p>}
+                    <FolderInput label="ዕድሜ / AGE (years)" name="age" type="number" min="0" max="125" value={age} onChange={setField} required aria-invalid={Boolean(errors.age)} />
+                    {errors.age && <p className="mt-1 text-xs text-rose-700">{errors.age}</p>}
                   </div>
-                  <div className="sm:col-span-2 lg:col-span-2">
-                    <Field label="Phone Number" name="phoneNumber" type="tel" value={form.phoneNumber} onChange={setField} autoComplete="tel" maxLength={30} required aria-invalid={Boolean(errors.phoneNumber)} placeholder="+251…" />
+                  <div>
+                    <FolderInput label="ስልክ ቁጥር / PHONE NUMBER" name="phoneNumber" type="tel" value={form.phoneNumber} onChange={setField} autoComplete="tel" maxLength={30} aria-invalid={Boolean(errors.phoneNumber)} placeholder="0900833622" />
                     {errors.phoneNumber && <p className="mt-1 text-xs text-rose-700">{errors.phoneNumber}</p>}
                   </div>
                 </div>
               </div>
             </section>
 
-            <section className="overflow-hidden rounded-lg border border-emerald-700 bg-white">
-              <div className="bg-emerald-700 px-4 py-2">
-                <h2 className="text-sm font-semibold text-white">Address Information</h2>
-              </div>
-              <div className="grid gap-x-4 gap-y-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
-                <Field label="Dorm Block / Room No." name="dormBlock" value={form.dormBlock} onChange={setField} maxLength={80} />
-                <Field label="Kebele" name="kebele" value={form.kebele} onChange={setField} maxLength={100} />
-                <Field label="Woreda / Subcity" name="woreda" value={form.woreda} onChange={setField} maxLength={100} />
-                <Field label="Town" name="town" value={form.town} onChange={setField} maxLength={100} />
-                <Field label="House Number" name="houseNumber" value={form.houseNumber} onChange={setField} maxLength={40} />
-                <Field label="Region (Optional)" name="region" value={form.region} onChange={setField} maxLength={100} />
-              </div>
-            </section>
-
-            <section className="overflow-hidden rounded-lg border border-emerald-700 bg-white">
-              <div className="bg-emerald-700 px-4 py-2">
-                <h2 className="text-sm font-semibold text-white">Identity and Institutional Information</h2>
-              </div>
-              <div className="grid gap-x-4 gap-y-3 p-4 sm:grid-cols-2">
+            <section className="border-b border-slate-700 py-4">
+              <h2 className="mb-4 text-xs font-black uppercase tracking-wide text-slate-800">Address & university details · አድራሻ</h2>
+              <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
+                <FolderInput label="ክልል / REGION" name="region" value={form.region} onChange={setField} maxLength={100} />
+                <FolderInput label="ወረዳ / ክፍለ-ከተማ / WOREDA/SUBCITY" name="woredaSubcity" value={form.woredaSubcity} onChange={setField} maxLength={100} />
+                <FolderInput label="ቀበሌ / KEBELE" name="kebele" value={form.kebele} onChange={setField} maxLength={100} />
+                <FolderInput label="ዲፓርትመንት / DEPARTMENT" name="departmentFaculty" value={form.departmentFaculty} onChange={setField} required maxLength={120} aria-invalid={Boolean(errors.departmentFaculty)} />
+                {errors.departmentFaculty && <p className="mt-1 text-xs text-rose-700">{errors.departmentFaculty}</p>}
                 <div>
-                  <Field label="Student ID Number" name="universityIdNumber" value={form.universityIdNumber} onChange={setField} required maxLength={80} aria-invalid={Boolean(errors.universityIdNumber)} placeholder="e.g. 1404253" />
+                  <FolderInput label="የመታወቂያ ቁጥር / ID.no." name="universityIdNumber" value={form.universityIdNumber} onChange={setField} required maxLength={80} aria-invalid={Boolean(errors.universityIdNumber)} placeholder="e.g. 1404253" />
                   {errors.universityIdNumber && <p className="mt-1 text-xs text-rose-700">{errors.universityIdNumber}</p>}
-                </div>
-                <div>
-                  <Field label="Department / Faculty" name="departmentFaculty" value={form.departmentFaculty} onChange={setField} required maxLength={120} aria-invalid={Boolean(errors.departmentFaculty)} placeholder="Patient's university department or faculty" />
-                  {errors.departmentFaculty && <p className="mt-1 text-xs text-rose-700">{errors.departmentFaculty}</p>}
                 </div>
               </div>
             </section>
@@ -527,9 +639,10 @@ export default function RegisterNewPatient() {
               </section>
             )}
 
-            <div className="flex flex-col-reverse gap-3 rounded-lg border border-emerald-700 bg-white p-3 sm:flex-row sm:items-center sm:justify-end">
+            <p className="border-t border-slate-700 pt-3 text-right text-xs font-bold tracking-wide">FMOH ver 02/02</p>
+            <div className="flex flex-col-reverse gap-3 border-t border-slate-700 py-4 sm:flex-row sm:items-center sm:justify-end">
               <div className="flex flex-wrap gap-2">
-                <button type="button" onClick={() => navigate('/card-room/patients')} className="rounded border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                <button type="button" onClick={() => navigate('/card-room/returning-patients')} className="rounded border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
                   Cancel
                 </button>
                 <button type="button" onClick={clearForm} disabled={saving} className="rounded border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60">
@@ -537,15 +650,30 @@ export default function RegisterNewPatient() {
                 </button>
               </div>
               <div className="flex flex-wrap gap-2">
-                <button type="submit" disabled={saving || Boolean(registeredPatient)} className="rounded bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-60">
-                  {saving ? 'Saving…' : 'Save Patient'}
+                <button type="button" onClick={previewFolder} className="rounded border border-slate-400 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                  Print / Preview Folder
                 </button>
-                <button type="button" onClick={(event) => handleSubmit(event, true)} disabled={saving || Boolean(registeredPatient)} className="rounded bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-60">
-                  {saving ? 'Saving…' : 'Save & Register Visit'}
+                <button type="submit" disabled={saving || Boolean(registeredPatient)} className="rounded bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-60">
+                  {saving ? 'Saving folder and routing…' : 'Save & Route Student'}
                 </button>
               </div>
             </div>
         </form>
+      </section>
+
+        {previewPatient && (
+          <div className="folder-preview-overlay fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/60 p-4" role="presentation" onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPreviewPatient(null);
+          }}>
+            <section role="dialog" aria-modal="true" aria-label="Individual folder preview" className="my-auto w-full max-w-4xl rounded-xl bg-white p-4 shadow-2xl sm:p-6">
+              <div className="no-print mb-4 flex justify-end gap-2">
+                <button type="button" onClick={() => setPreviewPatient(null)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700">Close preview</button>
+                <button type="button" onClick={() => window.print()} className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white">Print Folder</button>
+              </div>
+              <PatientCard patient={previewPatient} onPrint={() => window.print()} />
+            </section>
+          </div>
+        )}
 
       {matchOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="presentation" onMouseDown={(event) => {
@@ -605,34 +733,24 @@ export default function RegisterNewPatient() {
               <p className="text-sm font-semibold text-slate-900">{savedPatientPrompt.patient.fullName}</p>
               <p className="mt-1 text-sm text-slate-600">MRN: {savedPatientPrompt.patient.patientId}</p>
             </div>
-            <p className="mt-4 text-sm text-slate-600">Would you like to register a visit and issue a department queue ticket now?</p>
+            <p className="mt-4 text-sm text-slate-600">The folder and initial room queue entry have been saved together.</p>
             <div className="mt-5 flex flex-wrap justify-end gap-2">
               <button
                 type="button"
-                onClick={() => navigate('/card-room/patients', {
-                  state: { savedPatient: savedPatientPrompt.patient, message: savedPatientPrompt.message },
-                })}
+                onClick={startAnotherStudent}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
               >
-                Return to Patient List
+                Route Another Student
               </button>
               <button
                 type="button"
-                onClick={() => navigate(`/card-room/visits/new?patientId=${encodeURIComponent(savedPatientPrompt.patient.id)}`, {
-                  state: { patient: savedPatientPrompt.patient },
-                })}
+                onClick={() => navigate('/card-room/records', { state: { patient: savedPatientPrompt.patient } })}
                 className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
               >
-                Register Visit / Queue Ticket
+                View Folder
               </button>
-              <button
-                type="button"
-                onClick={() => navigate(`/card-room/visits/new?patientId=${encodeURIComponent(savedPatientPrompt.patient.id)}`, {
-                  state: { patient: savedPatientPrompt.patient, emergencyVisit: true },
-                })}
-                className="rounded-lg bg-rose-700 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-800"
-              >
-                Emergency Check-in
+              <button type="button" onClick={() => window.print()} className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-900">
+                Print Folder
               </button>
             </div>
           </section>

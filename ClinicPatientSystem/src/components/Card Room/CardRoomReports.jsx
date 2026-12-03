@@ -46,14 +46,14 @@ function getPresetRange(preset) {
 
 function MetricCard({ title, value, description, icon: Icon, tone }) {
   return (
-    <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div className="flex items-start justify-between gap-3">
+    <article className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition-shadow hover:shadow-md sm:p-5">
+      <div className="flex min-w-0 items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-sm font-medium text-slate-500">{title}</p>
-          <p className="mt-2 text-3xl font-bold text-slate-900">{value ?? '—'}</p>
-          <p className="mt-1 text-xs text-slate-500">{description}</p>
+          <p className="text-xs font-semibold text-slate-500 sm:text-sm">{title}</p>
+          <p className="mt-2 break-words text-2xl font-bold leading-tight text-slate-900 sm:text-3xl">{value ?? '—'}</p>
+          <p className="mt-2 text-xs leading-5 text-slate-500">{description}</p>
         </div>
-        <span className={`rounded-xl p-3 ${tone}`}><Icon size={20} aria-hidden="true" /></span>
+        <span className={`shrink-0 rounded-xl p-2.5 sm:p-3 ${tone}`}><Icon size={19} aria-hidden="true" /></span>
       </div>
     </article>
   );
@@ -282,7 +282,16 @@ export default function CardRoomReports() {
       </header>
 
       <section className="reports-no-print rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-800">Report filters</h2>
+            <p className="mt-0.5 text-xs text-slate-500">Choose a period and patient groups to include.</p>
+          </div>
+          <span className="rounded-full bg-teal-50 px-3 py-1 text-[11px] font-semibold text-teal-800">
+            {startDate} – {endDate}
+          </span>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <label className="text-xs font-semibold text-slate-500">Report period
             <select value={preset} onChange={(event) => changePreset(event.target.value)} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium text-slate-800">
               <option value="today">Today</option><option value="week">This week</option><option value="month">This month</option><option value="custom">Custom range</option>
@@ -311,16 +320,24 @@ export default function CardRoomReports() {
       {notice && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">{notice}</p>}
 
       <div className="card-reports-print space-y-6">
-        <section aria-label="Report summary" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-6">
+        <section aria-label="Report summary" className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <MetricCard title="Patients Registered" value={loading ? '…' : report ? summary.registrations ?? 0 : '—'} description="New patient records in the selected period" icon={Users} tone="bg-sky-50 text-sky-700" />
           <MetricCard title="New vs Follow-up Visits" value={loading ? '…' : report ? `${summary.newVisits ?? 0} / ${summary.repeatVisits ?? 0}` : '—'} description="New visits / follow-up visits" icon={RefreshCw} tone="bg-amber-50 text-amber-700" />
           <MetricCard title="Emergency Visits" value={loading ? '…' : report ? summary.emergencyVisits ?? 0 : '—'} description="Emergency visits in the selected period" icon={AlertTriangle} tone="bg-rose-50 text-rose-700" />
-          <MetricCard title="Average Wait to Service" value={loading ? '…' : report ? summary.averageWaitingMinutes == null ? 'Insufficient data' : `${summary.averageWaitingMinutes} min` : '—'} description={report ? `Based on ${summary.measuredWaitingVisits ?? 0} recorded service starts; older records without timestamps are excluded.` : 'From arrival until service starts'} icon={Clock3} tone="bg-violet-50 text-violet-700" />
+          <MetricCard title="Average Wait to Service" value={loading ? '…' : report ? summary.averageWaitingMinutes == null ? '—' : `${summary.averageWaitingMinutes} min` : '—'} description={report ? summary.averageWaitingMinutes == null ? 'No service-start timestamps available' : `Average from ${summary.measuredWaitingVisits ?? 0} recorded service starts` : 'From arrival until service starts'} icon={Clock3} tone="bg-violet-50 text-violet-700" />
           <MetricCard title="Peak Hour" value={loading ? '…' : report ? summary.peakHour || 'No visits' : '—'} description={report ? `${summary.peakHourVisits ?? 0} visits during this hour` : 'Busiest arrival hour'} icon={BarChart3} tone="bg-orange-50 text-orange-700" />
           <MetricCard title="Total Visits" value={loading ? '…' : report ? summary.visits ?? 0 : '—'} description="All registered visits in the selected period" icon={Send} tone="bg-teal-50 text-teal-700" />
         </section>
 
-        <section className="grid gap-6 lg:grid-cols-2">
+        <section aria-labelledby="report-breakdown-heading" className="space-y-3">
+          <header className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <h2 id="report-breakdown-heading" className="text-lg font-bold text-slate-900">Report breakdown</h2>
+              <p className="mt-0.5 text-xs text-slate-500">Compare clinic activity by department, visit type, patient group, and arrival time.</p>
+            </div>
+            <span className="text-xs font-medium text-slate-500">{startDate} – {endDate}</span>
+          </header>
+          <div className="grid gap-4 lg:grid-cols-2">
           {[
             { title: 'Department Breakdown', rows: report?.departmentBreakdown || [], name: 'department' },
             { title: 'Visit Type Breakdown', rows: report?.visitTypes || [], name: 'visitType' },
@@ -328,9 +345,11 @@ export default function CardRoomReports() {
             { title: 'Peak Hours (Africa/Addis_Ababa)', rows: report?.hourlyBreakdown || [], name: 'hour' },
           ].map(({ title, rows: items, name }) => (
             <article key={title} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-              <header className="border-b border-slate-100 px-5 py-4">
-                <h2 className="font-semibold text-slate-900">{title}</h2>
-                <p className="mt-1 text-xs text-slate-500">{startDate} to {endDate}</p>
+              <header className="flex items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/80 px-4 py-3 sm:px-5">
+                <h3 className="font-semibold text-slate-900">{title}</h3>
+                <span className="rounded-full bg-white px-2.5 py-1 text-[10px] font-semibold text-slate-500 shadow-sm">
+                  {items.length} {items.length === 1 ? 'group' : 'groups'}
+                </span>
               </header>
               {loading ? <p className="p-5 text-sm text-slate-500">Loading aggregate statistics…</p>
                 : items.length ? (
@@ -355,11 +374,12 @@ export default function CardRoomReports() {
                 ) : <p className="p-5 text-sm text-slate-500">No data is available for this period and the selected filters. Try a different date range or clear a filter.</p>}
             </article>
           ))}
-          <aside className="rounded-2xl border border-sky-200 bg-sky-50 p-5 text-sm text-sky-900 lg:col-span-2">
-            <h2 className="font-semibold">Data privacy</h2>
-            <p className="mt-1">{report?.privacy || 'Reports and exports show aggregate statistics only. Patient identifiers and clinical details are excluded.'}</p>
-          </aside>
+          </div>
         </section>
+        <aside className="rounded-2xl border border-sky-200 bg-gradient-to-r from-sky-50 to-white p-4 text-sm text-sky-900 sm:p-5">
+          <h2 className="font-semibold">Data privacy</h2>
+          <p className="mt-1 leading-5">{report?.privacy || 'Reports and exports show aggregate statistics only. Patient identifiers and clinical details are excluded.'}</p>
+        </aside>
       </div>
     </div>
   );

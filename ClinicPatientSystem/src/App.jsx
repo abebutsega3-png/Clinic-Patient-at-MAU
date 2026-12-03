@@ -56,9 +56,14 @@ import { CardRoomDashboard, CardRoomLayout, CardRoomUnavailable } from './compon
 import RegisterNewPatient, { CardRoomVisitRegistration } from './components/Card Room/RegisterNewPatient.jsx';
 import CardRoomPatients from './components/Card Room/CardRoomPatients.jsx';
 import CardRoomQueue from './components/Card Room/CardRoomQueue.jsx';
-import CardRoomIncomingDocuments from './components/Card Room/CardRoomIncomingDocuments.jsx';
+import IncomingExamEmergencyPage from './components/Card Room/IncomingExamEmergencyPage.jsx';
+import IndividualFolderAndCardPage from './components/Card Room/IndividualFolderAndCardPage.jsx';
+import CardRoomFeedbackPage from './components/Card Room/CardRoomFeedbackPage.jsx';
+import CardRoomReportPage from './components/Card Room/CardRoomReportPage.jsx';
+import CardRoomSettingsPage from './components/Card Room/CardRoomSettingsPage.jsx';
+import CardRoomProfilePage from './components/Card Room/CardRoomProfilePage.jsx';
+import CardRoomAttendancePage from './components/Card Room/CardRoomAttendancePage.jsx';
 import CardRoomRecords from './components/Card Room/CardRoomRecords.jsx';
-import CardRoomReports from './components/Card Room/CardRoomReports.jsx';
 import CardRoomVisits from './components/Card Room/CardRoomVisits.jsx';
 import RequestsAndProcurement from './components/Card Room/RequestsAndProcurement.jsx';
 import DispensaryRoomSidebar from './components/Dispensary Room/Dispensary Room Sidebar.jsx';
@@ -302,12 +307,19 @@ function App() {
         <Route path="/card-room" element={<CardRoomLayout />}>
           <Route index element={<CardRoomDashboard />} />
           <Route path="attendance" element={<MyAttendance />} />
-          <Route path="patients" element={<CardRoomPatients />} />
-          <Route path="register" element={<RegisterNewPatient />} />
+          <Route path="patients" element={<RegisterNewPatient />} />
+          <Route path="returning-patients" element={<CardRoomPatients />} />
+          <Route path="register" element={<Navigate to="/card-room/patients" replace />} />
           <Route path="queue" element={<CardRoomQueue />} />
-          <Route path="incoming-documents" element={<CardRoomIncomingDocuments />} />
+          <Route path="incoming-documents" element={<IncomingExamEmergencyPage />} />
+          <Route path="folders" element={<IndividualFolderAndCardPage />} />
+          <Route path="feedback" element={<CardRoomFeedbackPage />} />
+          <Route path="report" element={<CardRoomReportPage />} />
+          <Route path="attendance" element={<CardRoomAttendancePage />} />
+          <Route path="profile" element={<CardRoomProfilePage />} />
+          <Route path="settings" element={<CardRoomSettingsPage />} />
           <Route path="records" element={<CardRoomRecords />} />
-          <Route path="reports" element={<CardRoomReports />} />
+          <Route path="reports" element={<Navigate to="/card-room/report" replace />} />
           <Route path="visits" element={<CardRoomVisits />} />
           <Route path="visits/new" element={<CardRoomVisitRegistration />} />
           <Route path="requests-and-procurement" element={<RequestsAndProcurement />} />

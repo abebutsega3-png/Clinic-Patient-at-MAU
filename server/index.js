@@ -26,6 +26,12 @@ import storeRequisitionRoutes from './router/StorerequisitionRoutes.js';
 import departmentRoutes from './router/departmentRoutes.js';
 import masterDataRoutes from './router/masterDataRoutes.js';
 import cardRoomRoutes from './router/cardRoomRoutes.js';
+import cardRoomAttendanceRoutes from './router/cardRoomAttendanceRoutes.js';
+import incomingExamEmergencyRoutes from './router/incomingExamEmergencyRoutes.js';
+import individualFolderAndCardRoutes from './router/individualFolderAndCardRoutes.js';
+import cardRoomFeedbackRoutes from './router/cardRoomFeedbackRoutes.js';
+import cardRoomReportRoutes from './router/cardRoomReportRoutes.js';
+import cardRoomSettingsRoutes from './router/cardRoomSettingsRoutes.js';
 import examinationRoutes from './router/examinationDashboaredRoutes.js';
 import referralLogBookRoutes from './router/referralLogBookRoutes.js';
 import emergencyRoutes from './router/emergencyRoutes.js';
@@ -77,6 +83,12 @@ app.use('/api/pharmacy', clinicHeadPharmacyRoutes);
 app.use('/api/reports', clinicHeadReportRoutes);
 app.use('/api/clinic-head/settings', clinicHeadSettingsRoutes);
 app.use('/api/public/clinic', publicClinicRoutes);
+app.use('/api/card-room/attendance', cardRoomAttendanceRoutes);
+app.use('/api/card-room/incoming', incomingExamEmergencyRoutes);
+app.use('/api/card-room/folders', individualFolderAndCardRoutes);
+app.use('/api/card-room/feedback', cardRoomFeedbackRoutes);
+app.use('/api/card-room/reports', cardRoomReportRoutes);
+app.use('/api/card-room/settings', cardRoomSettingsRoutes);
 app.use('/api/card-room', cardRoomRoutes);
 app.use('/api/examination', examinationRoutes);
 app.use('/api/referral-log', referralLogBookRoutes);
@@ -119,7 +131,7 @@ app.use((err, req, res, next) => {
   });
 });
 
-const PORT = Number(process.env.BACKEND_PORT || process.env.PORT || 5000);
+const PORT = Number(process.env.BACKEND_PORT || process.env.PORT || 5001);
 let shuttingDown = false;
 let inventoryAlertInterval;
 
