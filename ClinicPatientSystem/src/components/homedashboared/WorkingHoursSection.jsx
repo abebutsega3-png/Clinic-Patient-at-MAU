@@ -70,13 +70,15 @@ const formatTime = (time) => {
 
 export default function WorkingHoursSection({ overview, loading, error }) {
   const [now, setNow] = useState(() => getClinicTime());
-  const workingHours = overview?.workingHours;
+  const hasPublishedHours = Boolean(overview?.workingHoursConfigured);
+  const workingHours = hasPublishedHours ? overview?.workingHours : null;
   const currentTime = `${now.hour}:${now.minute}`;
-  const isOpen = isOpenAt(workingHours, now.weekday, currentTime);
-  const nextOpening = !isOpen && getNextOpening(workingHours, now.weekday, currentTime);
+  const isOpen = hasPublishedHours && isOpenAt(workingHours, now.weekday, currentTime);
+  const nextOpening = hasPublishedHours && !isOpen && getNextOpening(workingHours, now.weekday, currentTime);
   const emergencyAvailable = Boolean(
-    workingHours?.allDayService
-    || workingHours?.allDayDepartments?.some((department) => department.toLowerCase() === 'emergency')
+    hasPublishedHours
+    && (workingHours?.allDayService
+      || workingHours?.allDayDepartments?.some((department) => department.toLowerCase() === 'emergency'))
   );
   const emergencyPhone = overview?.emergencyPhone || '+251583209653';
 
@@ -92,8 +94,10 @@ export default function WorkingHoursSection({ overview, loading, error }) {
           <p className="text-xs font-bold uppercase tracking-wider text-sky-600">Plan Your Visit</p>
           <h2 className="mt-2 text-2xl font-bold text-[#102f5e] sm:text-3xl">Working Hours</h2>
           <div className="mt-3 inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold">
-            {loading || error ? (
-              <span className="text-slate-600">{loading ? 'Checking current hours…' : 'Current hours unavailable'}</span>
+            {loading || error || !hasPublishedHours ? (
+              <span className="text-slate-600">
+                {loading ? 'Checking current hours…' : error ? 'Current hours unavailable' : 'Current hours not published'}
+              </span>
             ) : (
               <span className={`inline-flex flex-wrap items-center justify-center gap-2 ${isOpen ? 'text-emerald-700' : 'text-rose-700'}`}>
                 <span className={`h-2.5 w-2.5 rounded-full ${isOpen ? 'bg-emerald-500' : 'bg-rose-500'}`} />
@@ -118,6 +122,10 @@ export default function WorkingHoursSection({ overview, loading, error }) {
           ) : error ? (
             <p role="status" className="p-5 text-sm text-amber-800">
               Unable to load the clinic schedule: {error}
+            </p>
+          ) : !hasPublishedHours ? (
+            <p role="status" className="p-5 text-sm text-slate-600">
+              Clinic hours have not been published. Please call to confirm before visiting.
             </p>
           ) : (
             <div className="divide-y divide-slate-100">
@@ -152,7 +160,9 @@ export default function WorkingHoursSection({ overview, loading, error }) {
         </div>
 
         <p className="mt-4 text-center text-sm leading-6 text-slate-600">
-          Clinic hours may change on public holidays. Please bring your patient card when you visit.
+          {hasPublishedHours
+            ? 'Clinic hours may change on public holidays. Please bring your patient card when you visit.'
+            : 'Please contact the clinic to confirm current availability before travelling.'}
         </p>
       </div>
     </section>

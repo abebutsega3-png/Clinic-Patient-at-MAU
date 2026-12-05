@@ -14,7 +14,7 @@ export function AuthProvider({ children }) {
     }
   });
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY));
-  const loading = false;
+  const [loading, setLoading] = useState(Boolean(localStorage.getItem(TOKEN_KEY)));
 
   useEffect(() => {
     if (!user) {
@@ -24,6 +24,42 @@ export function AuthProvider({ children }) {
 
     localStorage.setItem(STORAGE_KEY, JSON.stringify(user));
   }, [user]);
+
+  useEffect(() => {
+    if (!token) {
+      setLoading(false);
+      return undefined;
+    }
+    let active = true;
+    const validateSession = async () => {
+      try {
+        const response = await fetch('/api/auth/me', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!response.ok) {
+          if (active) {
+            setUser(null);
+            setToken(null);
+            localStorage.removeItem(STORAGE_KEY);
+            localStorage.removeItem(TOKEN_KEY);
+          }
+          return;
+        }
+        const result = await response.json().catch(() => null);
+        if (active && result?.success && result.user) {
+          setUser(result.user);
+        }
+      } catch {
+        if (active) setLoading(false);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void validateSession();
+    return () => {
+      active = false;
+    };
+  }, [token]);
 
   const login = (userData, accessToken) => {
     setUser(userData);

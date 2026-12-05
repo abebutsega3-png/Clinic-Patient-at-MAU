@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   ListOrdered,
   LogOut,
+  MessageSquareText,
   Settings,
   ShieldCheck,
   UserRound,
@@ -46,6 +47,7 @@ const navigationGroups = [
   {
     title: 'Monitoring',
     items: [
+      { label: 'Contact Messages', path: '/admin/contact-messages', icon: MessageSquareText },
       { label: 'Reports & Analytics', path: '/admin/reports', icon: BarChart3 },
       { label: 'Audit Logs', path: '/admin/audit-logs', icon: ClipboardList },
     ],

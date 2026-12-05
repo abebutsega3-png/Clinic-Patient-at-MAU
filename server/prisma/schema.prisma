@@ -126,6 +126,15 @@ enum ProcurementRequestStatus {
   Rejected
 }
 
+enum ContactMessageStatus {
+  NEW
+  READ
+  IN_PROGRESS
+  RESOLVED
+
+  @@map("contact_message_status")
+}
+
 model User {
   id                                    String                             @id @default(cuid())
   name                                  String
@@ -1317,4 +1326,21 @@ model CardRoomFeedback {
   @@index([senderUnit, createdAt], map: "card_room_feedback_sender_created_at_idx")
   @@index([studentRef], map: "card_room_feedback_student_ref_idx")
   @@map("card_room_feedback")
+}
+
+model ContactMessage {
+  id        String               @id @default(cuid())
+  fullName  String               @db.VarChar(120)
+  studentId String?              @db.VarChar(50)
+  email     String               @db.VarChar(254)
+  phone     String?              @db.VarChar(30)
+  subject   String               @db.VarChar(160)
+  message   String               @db.Text
+  status    ContactMessageStatus @default(NEW)
+  createdAt DateTime             @default(now()) @db.Timestamp(3)
+  updatedAt DateTime             @updatedAt @db.Timestamp(3)
+
+  @@index([status, createdAt], map: "contact_messages_status_createdAt_idx")
+  @@index([createdAt], map: "contact_messages_createdAt_idx")
+  @@map("contact_messages")
 }

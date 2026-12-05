@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ChevronDown, Mail, Menu, Phone, ShieldPlus, UserRound, X } from 'lucide-react';
-import { FaFacebookF, FaXTwitter } from 'react-icons/fa6';
 
 const departments = [
   { label: 'Card Room', id: 'department-card-room', href: '/departments/card-room' },
@@ -11,19 +10,6 @@ const departments = [
   { label: 'Injection and Dressing Room', id: 'department-injection-and-dressing-room' },
   { label: 'Dispensary Room', id: 'department-dispensary-room' },
   { label: 'Drug Store', id: 'department-drug-store' },
-];
-
-const socialLinks = [
-  {
-    label: 'Search Mekdela Amba University on Facebook',
-    href: 'https://www.facebook.com/search/top?q=Mekdela%20Amba%20University',
-    icon: FaFacebookF,
-  },
-  {
-    label: 'Search Mekdela Amba University on X',
-    href: 'https://x.com/search?q=Mekdela%20Amba%20University',
-    icon: FaXTwitter,
-  },
 ];
 
 export default function Navbar() {
@@ -41,7 +27,7 @@ export default function Navbar() {
 
       const headerHeight = document.querySelector('header')?.offsetHeight || 0;
       const activationLine = window.scrollY + headerHeight + 24;
-      const sections = ['services', 'contact']
+      const sections = ['departments', 'services', 'contact']
         .map((id) => document.getElementById(id))
         .filter(Boolean);
       const currentSection = sections
@@ -63,6 +49,9 @@ export default function Navbar() {
   const isActive = (href) => {
     if (href === '/') return pathname === '/' && !activeSection;
     if (href === '/about') return pathname === '/about';
+    if (href === '/services') return pathname === '/services';
+    if (href === '/contact') return pathname === '/contact';
+    if (href === '/#departments') return pathname === '/' && activeSection === 'departments';
     if (href === '/#services') return pathname === '/' && activeSection === 'services';
     if (href === '/#contact') return pathname === '/' && activeSection === 'contact';
     return false;
@@ -70,56 +59,42 @@ export default function Navbar() {
 
   return (
     <header className="sticky top-0 z-50">
-      <div className="bg-sky-500 text-white">
-        <div className="mx-auto flex min-h-8 max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-1 text-xs sm:px-6 lg:px-8">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-            <a href="tel:+251583209653" className="inline-flex items-center gap-1.5 hover:text-sky-100">
+      <div className="bg-[#58a5f5] text-white">
+        <div className="mx-auto flex min-h-8 max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-1 text-[11px] sm:px-6 sm:text-xs lg:px-8">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 sm:gap-x-5">
+            <a href="tel:+251583209653" className="inline-flex items-center gap-1.5 whitespace-nowrap transition-colors hover:text-blue-950">
               <Phone size={13} aria-hidden="true" />
               +251 583 20 9653
             </a>
-            <a href="mailto:support@clinicmau.org" className="hidden items-center gap-1.5 hover:text-sky-100 sm:inline-flex">
+            <a href="mailto:support@clinicmau.org" className="inline-flex items-center gap-1.5 whitespace-nowrap transition-colors hover:text-blue-950">
               <Mail size={13} aria-hidden="true" />
               support@clinicmau.org
             </a>
           </div>
           <div className="ml-auto flex items-center gap-4">
-            <Link to="/login" className="inline-flex items-center gap-1.5 whitespace-nowrap hover:text-sky-100">
+            <Link to="/login" className="inline-flex min-h-7 items-center gap-1.5 whitespace-nowrap transition-colors hover:text-blue-950">
               <UserRound size={15} aria-hidden="true" />
               <span>Staff Login</span>
             </Link>
-            <div className="hidden items-center gap-3 sm:flex">
-              {socialLinks.map(({ label, href, icon: Icon }) => (
-                <a
-                  key={label}
-                  href={href}
-                  aria-label={label}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="hover:text-sky-100"
-                >
-                  <Icon size={13} aria-hidden="true" />
-                </a>
-              ))}
-            </div>
           </div>
         </div>
       </div>
 
       <div className="relative border-b border-slate-100 bg-white">
-        <div className="mx-auto flex min-h-[72px] max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-8">
+        <div className="mx-auto flex min-h-[84px] max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:gap-6 lg:px-8">
           <Link
             to="/"
             className="flex min-w-0 items-center gap-3"
             aria-label="Mekdela Amba University Clinic home"
           >
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-700 text-white">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-blue-700 text-white">
               <ShieldPlus size={27} aria-hidden="true" />
             </span>
             <span className="min-w-0 leading-tight">
               <span className="block truncate text-sm font-bold text-[#102f5e] sm:text-base">
                 Mekdela Amba University
               </span>
-              <span className="block text-xs font-medium text-sky-600 sm:text-sm">Clinic System</span>
+              <span className="block text-xs font-medium text-sky-600 sm:text-sm">Student Clinic System</span>
             </span>
           </Link>
 
@@ -128,7 +103,7 @@ export default function Navbar() {
               to="/"
               aria-current={isActive('/') ? 'page' : undefined}
               className={`border-b-2 px-0.5 py-2 text-sm transition-colors hover:border-blue-600 hover:text-blue-700 ${
-                isActive('/') ? 'border-blue-600 font-semibold text-blue-700' : 'border-transparent text-slate-700'
+                isActive('/')                 ? 'border-blue-600 font-semibold text-blue-700' : 'border-transparent text-slate-700'
               }`}
             >
               Home
@@ -148,7 +123,7 @@ export default function Navbar() {
                 aria-expanded={departmentsOpen}
                 onClick={() => setDepartmentsOpen((open) => !open)}
                 className={`inline-flex items-center gap-1 border-b-2 px-0.5 py-2 text-sm transition-colors hover:border-blue-600 hover:text-blue-700 ${
-                  isActive('/#services') ? 'border-blue-600 font-semibold text-blue-700' : 'border-transparent text-slate-700'
+                  isActive('/#departments') ? 'border-blue-600 font-semibold text-blue-700' : 'border-transparent text-slate-700'
                 }`}
               >
                 Departments
@@ -180,24 +155,24 @@ export default function Navbar() {
                 </div>
               )}
             </div>
-            <a
-              href="/#services"
-              aria-current={isActive('/#services') ? 'location' : undefined}
+            <Link
+              to="/services"
+              aria-current={isActive('/services') ? 'page' : undefined}
               className={`border-b-2 px-0.5 py-2 text-sm transition-colors hover:border-blue-600 hover:text-blue-700 ${
-                isActive('/#services') ? 'border-blue-600 font-semibold text-blue-700' : 'border-transparent text-slate-700'
+                isActive('/services') ? 'border-blue-600 font-semibold text-blue-700' : 'border-transparent text-slate-700'
               }`}
             >
               Services
-            </a>
-            <a
-              href="/#contact"
-              aria-current={isActive('/#contact') ? 'location' : undefined}
+            </Link>
+            <Link
+              to="/contact"
+              aria-current={isActive('/contact') ? 'page' : undefined}
               className={`border-b-2 px-0.5 py-2 text-sm transition-colors hover:border-blue-600 hover:text-blue-700 ${
-                isActive('/#contact') ? 'border-blue-600 font-semibold text-blue-700' : 'border-transparent text-slate-700'
+                isActive('/contact') ? 'border-blue-600 font-semibold text-blue-700' : 'border-transparent text-slate-700'
               }`}
             >
               Contact Us
-            </a>
+            </Link>
           </nav>
 
           <button
@@ -224,6 +199,7 @@ export default function Navbar() {
               </Link>
               <Link
                 to="/about"
+                aria-current={isActive('/about') ? 'page' : undefined}
                 onClick={() => setMobileMenuOpen(false)}
                 className={`rounded-lg px-3 py-2.5 text-sm font-medium hover:bg-blue-50 hover:text-blue-700 ${isActive('/about') ? 'text-blue-700' : 'text-slate-700'}`}
               >
@@ -269,20 +245,22 @@ export default function Navbar() {
                   ))}
                 </div>
               )}
-              <a
-                href="/#services"
+              <Link
+                to="/services"
+                aria-current={isActive('/services') ? 'page' : undefined}
                 onClick={() => setMobileMenuOpen(false)}
-                className={`rounded-lg px-3 py-2.5 text-sm font-medium hover:bg-blue-50 hover:text-blue-700 ${isActive('/#services') ? 'text-blue-700' : 'text-slate-700'}`}
+                className={`rounded-lg px-3 py-2.5 text-sm font-medium hover:bg-blue-50 hover:text-blue-700 ${isActive('/services') ? 'text-blue-700' : 'text-slate-700'}`}
               >
                 Services
-              </a>
-              <a
-                href="/#contact"
+              </Link>
+              <Link
+                to="/contact"
+                aria-current={isActive('/contact') ? 'page' : undefined}
                 onClick={() => setMobileMenuOpen(false)}
-                className={`rounded-lg px-3 py-2.5 text-sm font-medium hover:bg-blue-50 hover:text-blue-700 ${isActive('/#contact') ? 'text-blue-700' : 'text-slate-700'}`}
+                className={`rounded-lg px-3 py-2.5 text-sm font-medium hover:bg-blue-50 hover:text-blue-700 ${isActive('/contact') ? 'text-blue-700' : 'text-slate-700'}`}
               >
                 Contact Us
-              </a>
+              </Link>
             </nav>
           )}
         </div>

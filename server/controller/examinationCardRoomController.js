@@ -220,6 +220,7 @@ const sendToCardRoom = async (req, res) => {
     req.app?.get?.('io')?.emit('incoming:updated', {
       visitId: createdTransfer.visitId || createdTransfer.id,
     });
+    req.app?.get?.('io')?.emit('folder:returned-to-card-room', attachIdAliases(createdTransfer));
     return res.status(201).json({
       success: true,
       message: 'Documents sent to Card Room.',

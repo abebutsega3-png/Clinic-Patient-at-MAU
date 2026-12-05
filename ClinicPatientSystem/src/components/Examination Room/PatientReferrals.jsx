@@ -218,7 +218,7 @@ export default function PatientReferrals({
 
   return (
     <section className="space-y-4 text-slate-900">
-      <header className="flex flex-wrap items-end justify-between gap-3">
+      <header className="flex flex-wrap items-end justify-between gap-3 print:hidden">
         <div>
           <h1 className="text-2xl font-bold">Patient Referrals</h1>
           <p className="mt-1 text-sm text-slate-500">Issued referrals · MAU Student Clinic Referral Slip</p>
@@ -232,8 +232,8 @@ export default function PatientReferrals({
       {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
       {notice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(280px,0.75fr)_minmax(0,1.4fr)]">
-        <aside className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+      <div className="grid gap-4 xl:grid-cols-[minmax(280px,0.75fr)_minmax(0,1.4fr)] print:block">
+        <aside className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm print:hidden">
           <div className="border-b border-slate-200 p-3">
             <label className="relative block">
               <Search size={15} className="absolute left-2.5 top-2.5 text-slate-400" />
@@ -245,7 +245,7 @@ export default function PatientReferrals({
               />
             </label>
           </div>
-          <div className="max-h-[70vh] divide-y divide-slate-100 overflow-y-auto">
+          <div className="max-h-[70vh] divide-y divide-slate-100 overflow-y-auto print:hidden">
             {filteredReferrals.map((visit) => {
               const isSelected = String(visit._id) === String(selectedReferral?._id);
               return (

@@ -439,6 +439,7 @@ const RolesPermissions = () => {
   const [newRoleForm, setNewRoleForm] = useState(newRoleFormDefaults);
   const [newRolePermissions, setNewRolePermissions] = useState([]);
   const [newRoleTemplate, setNewRoleTemplate] = useState('');
+  const [activeWizardPermissionTab, setActiveWizardPermissionTab] = useState('matrix');
   const [departments, setDepartments] = useState([]);
   const [departmentsLoading, setDepartmentsLoading] = useState(false);
   const [departmentsError, setDepartmentsError] = useState('');
@@ -744,6 +745,7 @@ const RolesPermissions = () => {
     setNewRoleForm(newRoleFormDefaults);
     setNewRolePermissions([]);
     setNewRoleTemplate('');
+    setActiveWizardPermissionTab('matrix');
     setWizardStep(1);
     setDepartments([]);
     setDepartmentsError('');
@@ -804,6 +806,7 @@ const RolesPermissions = () => {
       setNewRoleForm(newRoleFormDefaults);
       setNewRolePermissions([]);
       setNewRoleTemplate('');
+      setActiveWizardPermissionTab('matrix');
       setWizardStep(1);
       navigate('/admin/roles-permissions', { replace: true });
     } catch (createError) {
@@ -1228,55 +1231,147 @@ const RolesPermissions = () => {
 
               {wizardStep === 2 && (
                 <>
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h1 className="flex items-center gap-2 text-sm font-bold text-slate-800">
-                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-[10px] text-white">2</span>
-                        Set Permissions
-                      </h1>
-                      <p className="mt-1 pl-7 text-xs text-slate-500">
-                        Choose a clinic template or customize access for {newRoleForm.displayName || 'this role'} ({newRoleForm.roleCode || 'no code'}).
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
+                  <div className="mb-3 overflow-hidden rounded-lg border border-slate-200 bg-white">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-3 py-2">
+                      <div>
+                        <h1 className="flex items-center gap-2 text-sm font-bold text-slate-800">
+                          <span className="flex h-7 w-7 items-center justify-center rounded-md bg-blue-600 text-white">
+                            <LockKeyhole size={15} />
+                          </span>
+                          Permission Management
+                        </h1>
+                        <p className="mt-1 text-[10px] text-slate-500">
+                          Manage permissions and assign them to roles.
+                        </p>
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
-                          setNewRolePermissions(permissionModules
-                            .filter((module) => !module.adminOnly)
-                            .flatMap((module) => module.rows.flatMap(({ cells }) => Object.values(cells))));
-                          setNewRoleTemplate('');
+                          setActiveWizardPermissionTab('all');
                         }}
-                        className="rounded-md border border-blue-200 px-3 py-1.5 text-xs font-semibold text-blue-600 hover:bg-blue-50"
+                        className="rounded-md bg-blue-600 px-3 py-2 text-[10px] font-semibold text-white hover:bg-blue-700"
                       >
-                        Select All
+                        + Create Permission
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setNewRolePermissions([]);
-                          setNewRoleTemplate('');
-                        }}
-                        className="rounded-md border border-rose-200 px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50"
-                      >
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1 px-3 pt-2 text-[10px]">
+                      <button type="button" onClick={() => setActiveWizardPermissionTab('matrix')} className={`rounded-t-md px-3 py-2 font-semibold ${activeWizardPermissionTab === 'matrix' ? 'bg-blue-600 text-white' : 'text-slate-500 hover:bg-slate-100'}`}>
+                        Permission Matrix
+                      </button>
+                      <button type="button" onClick={() => setActiveWizardPermissionTab('all')} className={`rounded-t-md px-3 py-2 font-semibold ${activeWizardPermissionTab === 'all' ? 'bg-blue-600 text-white' : 'text-slate-500 hover:bg-slate-100'}`}>
+                        All Permissions
+                      </button>
+                      <button type="button" onClick={() => setActiveWizardPermissionTab('groups')} className={`rounded-t-md px-3 py-2 font-semibold ${activeWizardPermissionTab === 'groups' ? 'bg-blue-600 text-white' : 'text-slate-500 hover:bg-slate-100'}`}>
+                        Permission Groups
+                      </button>
+                      <button type="button" className="ml-auto rounded-md border border-rose-200 px-2.5 py-1.5 font-semibold text-rose-600 hover:bg-rose-50" onClick={() => {
+                        setNewRolePermissions([]);
+                        setNewRoleTemplate('');
+                      }}>
                         Deselect All
                       </button>
                     </div>
+                    <div className="mx-3 mb-2 mt-1 flex items-center gap-2 rounded-md bg-blue-50 px-3 py-2 text-[10px] text-blue-800">
+                      <ShieldCheck size={13} />
+                      Configure what each role can do in the system.
+                    </div>
                   </div>
 
+                    {activeWizardPermissionTab === 'all' && (
+                      <div className="mb-3 overflow-hidden rounded-lg border border-slate-200">
+                        <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-3 py-2">
+                          <h2 className="text-xs font-bold text-slate-700">All Permissions</h2>
+                          <span className="text-[10px] text-slate-500">{newRolePermissions.length} selected</span>
+                        </div>
+                        <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                          {permissionModules.filter((module) => !module.adminOnly).map((module) => (
+                            <section key={module.name} className="p-3">
+                              <h3 className="mb-2 text-[9px] font-bold uppercase tracking-wide text-slate-500">{module.name}</h3>
+                              <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+                                {module.rows.flatMap((row) => permissionColumns.map((column) => {
+                                  const permission = row.cells[column];
+                                  if (!permission) return null;
+                                  const disabled = column !== 'View' && !newRolePermissions.includes(row.cells.View);
+                                  return (
+                                    <label key={`${row.name}:${column}`} className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-[10px] ${newRolePermissions.includes(permission) ? 'border-blue-200 bg-blue-50 text-blue-800' : 'border-slate-200 text-slate-600'}`}>
+                                      <input
+                                        type="checkbox"
+                                        checked={newRolePermissions.includes(permission)}
+                                        disabled={disabled}
+                                        onChange={() => toggleNewRolePermission(permission)}
+                                        className="h-3 w-3 accent-blue-600 disabled:opacity-40"
+                                      />
+                                      <span>{row.name}: {column}</span>
+                                    </label>
+                                  );
+                                })).filter(Boolean)}
+                              </div>
+                            </section>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {activeWizardPermissionTab === 'groups' && (
+                      <div className="mb-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                        {permissionModules.filter((module) => !module.adminOnly).map((module) => {
+                          const modulePermissions = module.rows.flatMap((row) => Object.values(row.cells).filter(Boolean));
+                          const selectedCount = modulePermissions.filter((permission) => newRolePermissions.includes(permission)).length;
+                          return (
+                            <button
+                              type="button"
+                              key={module.name}
+                              onClick={() => {
+                                setNewRoleTemplate('');
+                                setNewRolePermissions((current) => {
+                                  const hasAll = modulePermissions.every((permission) => current.includes(permission));
+                                  return hasAll
+                                    ? current.filter((permission) => !modulePermissions.includes(permission))
+                                    : [...new Set([...current, ...modulePermissions])];
+                                });
+                              }}
+                              className={`rounded-lg border p-3 text-left transition hover:border-blue-300 hover:bg-blue-50 ${selectedCount === modulePermissions.length ? 'border-blue-300 bg-blue-50' : 'border-slate-200 bg-white'}`}
+                            >
+                              <span className="block text-xs font-bold text-slate-700">{module.name}</span>
+                              <span className="mt-1 block text-[10px] text-slate-500">{selectedCount}/{modulePermissions.length} permissions selected</span>
+                              <span className="mt-2 block text-[9px] font-semibold text-blue-600">
+                                {selectedCount === modulePermissions.length ? 'Remove group' : 'Add group'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {activeWizardPermissionTab === 'matrix' && (
+                      <>
                   <section className="mb-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
                     <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <h2 className="text-xs font-bold text-slate-800">Permission templates</h2>
+                        <h2 className="text-xs font-bold text-slate-800">Clinic role templates</h2>
                         <p className="text-[10px] text-slate-500">
-                          Applying a template changes permissions only; your role name stays the same.
+                          Apply a template, or customize permissions for {newRoleForm.displayName || 'this role'}.
                         </p>
                       </div>
-                      <span className="text-[10px] font-medium text-slate-500">
-                        {newRoleForm.displayName || 'New role'} · {newRoleForm.status}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-medium text-slate-500">
+                          {newRoleForm.displayName || 'New role'} · {newRoleForm.status}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewRolePermissions(permissionModules
+                              .filter((module) => !module.adminOnly)
+                              .flatMap((module) => module.rows.flatMap(({ cells }) => Object.values(cells))));
+                            setNewRoleTemplate('');
+                          }}
+                          className="rounded-md border border-blue-200 px-2.5 py-1.5 text-[10px] font-semibold text-blue-600 hover:bg-blue-50"
+                        >
+                          Select All
+                        </button>
+                      </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
                       {newRoleTemplates.map(({ title, permissionRole, icon: Icon, color }) => {
                         const isActive = newRoleTemplate === title;
                         return (
@@ -1362,6 +1457,8 @@ const RolesPermissions = () => {
                       ))}
                     </table>
                   </div>
+                    </>
+                  )}
 
                   <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
                     <section className="rounded-md border border-blue-100 bg-blue-50/70 p-2.5">

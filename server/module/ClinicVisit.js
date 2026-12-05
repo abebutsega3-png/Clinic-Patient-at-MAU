@@ -94,6 +94,12 @@ function normalizeExamination(exam) {
     patientCondition: exam.patientCondition ?? '',
     disposition: exam.disposition ?? '',
     followUpDate: typeof exam.followUpDate === 'string' ? exam.followUpDate.trim() : '',
+    sickLeaveStartDate:
+      typeof exam.sickLeaveStartDate === 'string' ? exam.sickLeaveStartDate.trim() : '',
+    sickLeaveEndDate:
+      typeof exam.sickLeaveEndDate === 'string' ? exam.sickLeaveEndDate.trim() : '',
+    sickLeaveReason:
+      typeof exam.sickLeaveReason === 'string' ? exam.sickLeaveReason.trim() : '',
     prescriptionPatientType: exam.prescriptionPatientType || 'outpatient',
     prescriptionStatus: exam.prescriptionStatus ?? '',
     prescriber: {

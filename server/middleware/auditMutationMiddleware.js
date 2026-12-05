@@ -22,6 +22,7 @@ const MODULE_PATTERNS = [
   [/\/(?:notifications|announcements)(?:\/|$)/, 'notifications'],
   [/\/(?:system-settings|clinic-head\/settings|backup|restore)(?:\/|$)/, 'system_settings'],
   [/\/(?:attendance|staff|shifts?|roster)(?:\/|$)/, 'staff_management'],
+  [/\/contact(?:\/|$)/, 'contact_messages'],
   [/\/(?:patients?|visits?|card-room)(?:\/|$)/, 'patient_management'],
   [/\/emergency(?:\/|$)/, 'emergency'],
   [/\/approvals?(?:\/|$)/, 'clinic_workflow'],

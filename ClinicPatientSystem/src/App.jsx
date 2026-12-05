@@ -2,11 +2,11 @@ import { useState } from 'react';
 import Navbar from './components/homedashboared/Navbar.jsx';
 import AdminNavbar from './components/Admindashboared/Navbar.jsx';
 import AdminSidebar from './components/Admindashboared/AdminSidebar.jsx';
-import ServicesSection from './components/homedashboared/ServicesSection.jsx';
 import AppointmentSection from './components/homedashboared/AppointmentSection.jsx';
 import Footer from './components/homedashboared/Footer.jsx';
 import HomePage from './page/HomePage.jsx';
 import AboutPage from './page/AboutPage.jsx';
+import ServicesPage from './page/ServicesPage.jsx';
 import WorkingHoursPage from './page/WorkingHoursPage.jsx';
 import CardRoomPublicPage from './page/CardRoomPublicPage.jsx';
 import ExaminationRoomPublicPage from './page/ExaminationRoomPublicPage.jsx';
@@ -24,6 +24,7 @@ import SystemAdminReportAnalyticsPage from './components/Admindashboared/SystemA
 import AdminAuditLogs from './components/Admindashboared/AdminAuditLogs.jsx';
 import AdminSystemSettings from './components/Admindashboared/AdminSystemSettings.jsx';
 import AdminNotifications from './components/Admindashboared/AdminNotifications.jsx';
+import AdminContactMessages from './components/Admindashboared/AdminContactMessages.jsx';
 import ForcePasswordChange from './page/ForcePasswordChange.jsx';
 import { useAuth } from './components/context/AuthContext.jsx';
 import ClinicHeadDashboard from './page/ClinicHeadDashboard.jsx';
@@ -223,7 +224,7 @@ function App() {
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/about" element={<AboutPage />} />
-        <Route path="/services" element={<><Navbar /><ServicesSection /><Footer /></>} />
+        <Route path="/services" element={<ServicesPage />} />
         <Route path="/working-hours" element={<WorkingHoursPage />} />
         <Route path="/departments/card-room" element={<CardRoomPublicPage />} />
         <Route path="/departments/examination-room" element={<ExaminationRoomPublicPage />} />
@@ -246,6 +247,7 @@ function App() {
           <Route path="master-data" element={<MasterData />} />
           <Route path="reports" element={<SystemAdminReportAnalyticsPage />} />
           <Route path="reports/details" element={<AdminReports />} />
+          <Route path="contact-messages" element={<AdminContactMessages />} />
           <Route path="audit-logs" element={<AdminAuditLogs />} />
           <Route path="settings" element={<AdminSystemSettings />} />
           <Route path="notifications" element={<AdminNotifications />} />

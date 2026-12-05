@@ -77,7 +77,7 @@ export default function LoginPage() {
       } else if (hasRole('emergency staff', 'emergency room')) {
         navigate('/emergency-room/staff', { replace: true });
       } else if (hasRole('examination', 'exam room', 'doctor')) {
-        navigate('/examination-room', { replace: true });
+        navigate(location.state?.from?.pathname || '/examination-room', { replace: true });
       } else if (result.user.department) {
         navigate('/purchase-requests', { replace: true });
       } else {

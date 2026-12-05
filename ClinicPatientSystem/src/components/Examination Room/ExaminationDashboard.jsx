@@ -11,9 +11,11 @@ import {
   Check,
   ChevronRight,
   Clock3,
+  FolderOpen,
   FlaskConical,
   HeartPulse,
   Info,
+  RefreshCw,
   Search,
   Share2,
   Siren,
@@ -24,15 +26,15 @@ import {
 import { useAuth } from '../context/AuthContext.jsx';
 import MyAttendance from '../Dispensary Room/MyAttendance.jsx';
 import StaffAnnouncements from '../ClinicStudentHead/StaffAnnouncements.jsx';
-import PatientExamination from './PatientExamination.jsx';
-import ExaminationPatientQueue from './ExaminationPatientQueue.jsx';
+import PatientExaminationDiagnosis from './PatientExaminationDiagnosis.jsx';
+import PatientQueue from './PatientQueue.jsx';
 import LabRequestForm from './LabRequestForm.jsx';
 import PrescriptionPaper from './PrescriptionPaper.jsx';
 import OpdRegister from './OpdRegister.jsx';
 import PatientReferrals from './PatientReferrals.jsx';
 import ReferralLogBook from './ReferralLogBook.jsx';
 import ExaminationReports from './ExaminationReports.jsx';
-import SendToCardRoom from './SendToCardRoom.jsx';
+import FolderCardReturn from './FolderCardReturn.jsx';
 
 const parseFormList = (formData, fieldName) => {
   const value = formData.get(fieldName);
@@ -71,17 +73,24 @@ const getConsultationPayload = (form) => {
   const physicalExamination = [
     ['General Appearance', formData.get('generalAppearance')],
     ['System Examination', formData.get('systemExamination')],
-    ['Physical Findings', formData.get('physicalFindings')],
+    ['Physical Findings', formData.get('physicalExamination')],
   ]
     .filter(([, value]) => String(value || '').trim())
     .map(([label, value]) => `${label}: ${String(value).trim()}`)
     .join('\n');
   return {
     chiefComplaint: formData.get('chiefComplaint'),
+    duration,
     historyOfPresentIllness: [
       String(formData.get('historyOfPresentIllness') || '').trim(),
-      duration ? `Duration: ${duration}` : '',
     ].filter(Boolean).join('\n'),
+    pastMedicalHistory: formData.get('pastMedicalHistory') || '',
+    medicationHistory: formData.get('medicationHistory') || '',
+    allergyHistory: formData.get('allergyHistory') || '',
+    familyHistory: formData.get('familyHistory') || '',
+    workingDiagnosis: formData.get('workingDiagnosis'),
+    clinicalImpression: formData.get('clinicalImpression'),
+    treatmentPlan: formData.get('treatmentPlan'),
     physicalExamination,
     reviewOfSystem: formData.get('reviewOfSystem'),
     diagnosis: formData.get('diagnosis'),
@@ -91,20 +100,24 @@ const getConsultationPayload = (form) => {
     patientCondition: formData.get('patientCondition') || '',
     disposition: formData.get('disposition') || '',
     followUpDate: formData.get('followUpDate') || '',
+    followUpInstructions: formData.get('followUpInstructions') || '',
     prescriptionPatientType: formData.get('prescriptionPatientType') || 'outpatient',
     vitals: {
       bloodPressure: formData.get('bloodPressure'),
       temperature: formData.get('temperature'),
       pulse: formData.get('pulse'),
-      respiratoryRate: formData.get('rr'),
+      respiratoryRate: formData.get('respiratoryRate') || formData.get('rr'),
       weight: formData.get('weight'),
+      height: formData.get('height'),
+      spo2: formData.get('spo2'),
     },
     labRequests: parseFormList(formData, 'labRequests').map((request) => ({
       ...request,
-      priority: formData.get('labPriority') || 'normal',
-      clinicalNote: formData.get('labClinicalNote') || '',
+      priority: formData.get('labPriority') || request.priority || 'normal',
+      clinicalNote: formData.get('labClinicalNote') || request.clinicalNote || '',
     })),
     prescriptions: parseFormList(formData, 'prescriptions'),
+    injectionDressingOrders: formData.getAll('injectionDressingOrder').filter(Boolean),
     opd: {
       rtaType: formData.get('rtaType') || 'None',
       roadTrafficAccident: Boolean(formData.get('rtaType') && formData.get('rtaType') !== 'None'),
@@ -121,6 +134,7 @@ const getConsultationPayload = (form) => {
       died: formData.get('died') === 'on',
     },
     referral: referred ? {
+      type: formData.get('referralType') || 'external',
       department: formData.get('referralDepartment'),
       reason: formData.get('referralReason'),
       referredBy: formData.get('referredBy'),
@@ -132,6 +146,9 @@ const getConsultationPayload = (form) => {
       remark: formData.get('remark'),
     } : { department: '', reason: '' },
     sickLeaveDays: Number(formData.get('sickLeaveDays') || 0),
+    sickLeaveStartDate: formData.get('sickLeaveStartDate') || '',
+    sickLeaveEndDate: formData.get('sickLeaveEndDate') || '',
+    sickLeaveReason: formData.get('sickLeaveReason') || '',
   };
 };
 
@@ -284,6 +301,14 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     socket?.on('clinic:queue-updated', refresh);
     socket?.on('clinic:lab-request-updated', refresh);
     socket?.on('clinic:referral-updated', refresh);
+    socket?.on('queue:updated', refresh);
+    socket?.on('patient:routed', refresh);
+    socket?.on('lab:result-ready', refresh);
+      socket?.on('lab:order-created', refresh);
+      socket?.on('consultation:completed', refresh);
+      socket?.on('patient:referred', refresh);
+      socket?.on('folder:return-ready', refresh);
+      socket?.on('folder:returned-to-card-room', refresh);
     return () => {
       window.clearInterval(timer);
       socket?.off('connect', handleConnect);
@@ -291,6 +316,14 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       socket?.off('clinic:queue-updated', refresh);
       socket?.off('clinic:lab-request-updated', refresh);
       socket?.off('clinic:referral-updated', refresh);
+      socket?.off('queue:updated', refresh);
+      socket?.off('patient:routed', refresh);
+      socket?.off('lab:result-ready', refresh);
+      socket?.off('lab:order-created', refresh);
+      socket?.off('consultation:completed', refresh);
+      socket?.off('patient:referred', refresh);
+      socket?.off('folder:return-ready', refresh);
+      socket?.off('folder:returned-to-card-room', refresh);
       socket?.disconnect();
     };
   }, [token, activeItem]);
@@ -324,10 +357,14 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     { value: loading ? '…' : (metricsData.emergency ?? 0), label: 'Emergency', icon: Siren, tone: 'rose' },
   ];
   const dashboardMetrics = [
-    { value: loading ? '…' : (metricsData.totalVisits ?? visits.length), label: "Today's Patients", icon: Users, tone: 'teal' },
-    { value: loading ? '…' : (metricsData.waiting ?? 0), label: 'Waiting Patients', icon: Clock3, tone: 'orange' },
-    { value: loading ? '…' : (metricsData.completedToday ?? 0), label: 'Completed', icon: Check, tone: 'green' },
-    { value: loading ? '…' : (metricsData.labRequests?.resultsReady ?? 0), label: 'Pending Lab Results', icon: FlaskConical, tone: 'blue' },
+    { value: loading ? '…' : (metricsData.totalPatientsToday ?? metricsData.totalVisits ?? visits.length), label: 'Total Patients Today', icon: Users, tone: 'teal', action: 'Patient Queue' },
+    { value: loading ? '…' : (metricsData.waiting ?? 0), label: 'Waiting Patients', icon: Clock3, tone: 'orange', action: 'Patient Queue' },
+    { value: loading ? '…' : (metricsData.urgent ?? 0), label: 'Urgent Patients', icon: Siren, tone: 'rose', action: 'Patient Queue' },
+    { value: loading ? '…' : (metricsData.inConsultation ?? 0), label: 'In Consultation', icon: HeartPulse, tone: 'blue', action: 'Patient Queue' },
+    { value: loading ? '…' : (metricsData.labPending ?? 0), label: 'Lab Pending', icon: FlaskConical, tone: 'orange', action: 'Laboratory Requests' },
+    { value: loading ? '…' : (metricsData.labResultsReady ?? metricsData.labRequests?.resultsReady ?? 0), label: 'Lab Results Ready', icon: Activity, tone: 'green', action: 'Laboratory Results' },
+    { value: loading ? '…' : (metricsData.completedToday ?? 0), label: 'Completed Today', icon: Check, tone: 'green', action: 'Patient Queue' },
+    { value: loading ? '…' : (metricsData.referralsToday ?? 0), label: 'Referred Patients', icon: Share2, tone: 'blue', action: 'Department Routing & Referrals' },
   ];
   const labRequests = labVisits.flatMap((visit) => (visit.examination?.labRequests || []).map((item) => ({
     ...item,
@@ -428,8 +465,12 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     const matchesSearch = !search || [patient.name, patient.patientId, patient.cardNumber, patient.studentId, patient.queueNumber]
       .some((value) => String(value || '').toLowerCase().includes(search));
     const matchesStatus = queueStatus === 'all'
-      || (queueStatus === 'waiting' && patient.status === 'sent_to_examination')
+      || (queueStatus === 'waiting' && patient.status === 'sent_to_examination' && !patient.labResultReady)
+      || (queueStatus === 'called' && patient.status === 'called')
+      || (queueStatus === 'lab_pending' && patient.labPending)
+      || (queueStatus === 'lab_result_ready' && patient.labResultReady)
       || (queueStatus === 'in_progress' && patient.status === 'in_progress')
+      || (queueStatus === 'no_show' && patient.status === 'no_show')
       || (queueStatus === 'completed' && patient.status === 'completed');
     const matchesPriority = queuePriority === 'all'
       || (queuePriority === 'emergency' && patient.emergency)
@@ -495,7 +536,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       await request(`/queue/${patient.id}`, { method: 'PATCH', body: JSON.stringify({ action }) });
       setNotice(action === 'call' ? `${patient.name} called for consultation.` : action === 'skip' ? `${patient.name} moved to the end of the queue.` : `${patient.name} returned to the queue.`);
       await loadDashboard();
-      if (action === 'call') onNavigate?.('Patient Examination');
+      if (action === 'start') onNavigate?.('Patient Examination');
     } catch (actionError) {
       setError(actionError.message || 'Unable to update the queue.');
     } finally {
@@ -596,8 +637,10 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       }
       await loadDashboard();
       onNavigate?.('Patient Queue');
+      return true;
     } catch (saveError) {
       setError(saveError.message || 'Unable to save the examination.');
+      return false;
     } finally {
       setSavingVisit(false);
     }
@@ -664,13 +707,14 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     const visitRecord = visits.find((record) => String(record._id) === visit.visitId);
     const examination = visitRecord?.examination || visit.examination || {};
     const existingRequests = examination.labRequests || [];
-    const newRequests = tests.map(({ testCode, testName, category }) => {
+    const newRequests = tests.map(({ testCode, testName, category, specimenType }) => {
       const previous = existingRequests.find((item) => item.testCode === testCode);
       return {
         ...(previous || {}),
         testCode,
         testName,
         category,
+        specimenType,
         priority,
         clinicalNote,
       };
@@ -783,8 +827,8 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     return <MyAttendance />;
   }
 
-  if (activeItem === 'Send to Card Room') {
-    return <SendToCardRoom />;
+  if (['Send to Card Room', 'Folder & Card Return'].includes(activeItem)) {
+    return <FolderCardReturn />;
   }
 
   if (activeItem === 'My Profile') {
@@ -849,7 +893,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     );
   }
 
-  if (activeItem === 'Patient Referrals') {
+  if (['Patient Referrals', 'Department Routing & Referrals', 'Referrals'].includes(activeItem)) {
     return (
       <PatientReferrals
         referrals={referralRecords}
@@ -874,10 +918,11 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
 
   if (activeItem === 'Patient Queue') {
     return (
-      <ExaminationPatientQueue
+      <PatientQueue
         error={error}
         notice={notice}
         queue={queue}
+        metrics={dashboard?.metrics}
         queuePageRows={queuePageRows}
         matchingQueue={matchingQueue}
         loading={loading}
@@ -907,11 +952,15 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
         busyQueueId={busyQueueId}
         onViewMedicalHistory={viewQueueMedicalHistory}
         onStartSelectedConsultation={startSelectedConsultation}
+        onCallPatient={(patient) => void runQueueAction(patient, 'call')}
+        onSkipPatient={(patient) => void runQueueAction(patient, 'skip')}
+        onRecallPatient={(patient) => void runQueueAction(patient, 'recall')}
+        onEscalatePatient={(patient) => void runQueueAction(patient, 'escalate')}
       />
     );
   }
 
-  if (['Current Consultation', 'Patient Examination', 'Treatment & Procedures'].includes(activeItem)) {
+  if (['Current Consultation', 'Patient Examination', 'Patient Examination & Diagnosis', 'Treatment & Procedures'].includes(activeItem)) {
     const currentVisit = activeQueueVisit;
     const consultationPatient = currentVisit ? {
       ...currentVisit,
@@ -923,10 +972,11 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       patientId: activeSavedVisit?.patientRecordId?.cardNumber || currentVisit.cardNumber || currentVisit.patientId,
     } : null;
     return (
-      <PatientExamination
+      <PatientExaminationDiagnosis
         key={currentVisit?.visitId || currentVisit?.id || 'no-active-consultation'}
         patient={consultationPatient}
         history={activePatientHistory}
+        onRefresh={() => void loadDashboard()}
         alerts={alerts}
         onSave={handleSaveExamination}
         onDraft={handleSaveDraft}
@@ -936,29 +986,29 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
         prescriptionVisit={activePrescriptionVisit}
         onCheckMedicineStock={handleCheckMedicineStock}
         onSubmitPrescription={handleSubmitPrescription}
-        labRequestsForVisit={(activeSavedVisit?.examination?.labRequests || []).map((item) => ({
+        labRequestsForVisit={(activeSavedVisit?.examination?.labRequests || activeQueueVisit?.examination?.labRequests || []).map((item) => ({
           ...item,
-          patientName: activeSavedVisit.patientName || activeQueueVisit.name,
-          patientId: activeSavedVisit.patientId || activeQueueVisit.patientId,
-          mrn: activeSavedVisit.patientRecordId?.cardNumber || activeQueueVisit.cardNumber || activeSavedVisit.patientId,
-          age: activeSavedVisit.patientRecordId?.age ?? activeQueueVisit.age,
-          gender: activeSavedVisit.patientRecordId?.sex || activeQueueVisit.sex || activeQueueVisit.gender,
-          department: activeSavedVisit.department || activeQueueVisit.department,
+          patientName: activeSavedVisit?.patientName || activeQueueVisit.name,
+          patientId: activeSavedVisit?.patientId || activeQueueVisit.patientId,
+          mrn: activeSavedVisit?.patientRecordId?.cardNumber || activeQueueVisit.cardNumber || activeSavedVisit?.patientId,
+          age: activeSavedVisit?.patientRecordId?.age ?? activeQueueVisit.age,
+          gender: activeSavedVisit?.patientRecordId?.sex || activeQueueVisit.sex || activeQueueVisit.gender,
+          department: activeSavedVisit?.department || activeQueueVisit.department,
           visitId: activeQueueVisit.visitId,
-          visitDate: activeSavedVisit.visitDate || activeQueueVisit.visitDate,
-          labStatus: activeSavedVisit.examination?.labStatus || item.status || 'Pending',
-          labRequestNumber: activeSavedVisit.examination?.labRequestNumber || '',
-          labRequestedBy: activeSavedVisit.examination?.labRequestedBy || '',
-          labRequestedAt: activeSavedVisit.examination?.labRequestedAt || null,
-          labTestedBy: activeSavedVisit.examination?.labTestedBy || '',
-          labTechnicianSignature: activeSavedVisit.examination?.labTechnicianSignature || '',
-          labEnteredAt: activeSavedVisit.examination?.labEnteredAt || null,
-          labTechnicianNotes: activeSavedVisit.examination?.labTechnicianNotes || '',
-          labDateOfReport: activeSavedVisit.examination?.labDateOfReport || null,
-          labResultReadyAt: activeSavedVisit.examination?.labResultReadyAt || null,
-          labApprovedBy: activeSavedVisit.examination?.labApprovedBy || '',
-          labReviewedAt: activeSavedVisit.examination?.labReviewedAt || null,
-          labApprovedAt: activeSavedVisit.examination?.labApprovedAt || null,
+          visitDate: activeSavedVisit?.visitDate || activeQueueVisit.visitDate,
+          labStatus: activeSavedVisit?.examination?.labStatus || item.status || 'Pending',
+          labRequestNumber: activeSavedVisit?.examination?.labRequestNumber || '',
+          labRequestedBy: activeSavedVisit?.examination?.labRequestedBy || '',
+          labRequestedAt: activeSavedVisit?.examination?.labRequestedAt || null,
+          labTestedBy: activeSavedVisit?.examination?.labTestedBy || '',
+          labTechnicianSignature: activeSavedVisit?.examination?.labTechnicianSignature || '',
+          labEnteredAt: activeSavedVisit?.examination?.labEnteredAt || null,
+          labTechnicianNotes: activeSavedVisit?.examination?.labTechnicianNotes || '',
+          labDateOfReport: activeSavedVisit?.examination?.labDateOfReport || null,
+          labResultReadyAt: activeSavedVisit?.examination?.labResultReadyAt || null,
+          labApprovedBy: activeSavedVisit?.examination?.labApprovedBy || '',
+          labReviewedAt: activeSavedVisit?.examination?.labReviewedAt || null,
+          labApprovedAt: activeSavedVisit?.examination?.labApprovedAt || null,
         }))}
         onLabSubmit={handleLabFormSubmit}
         onLabUpdateProcessing={handleLabProcessingUpdate}
@@ -1020,9 +1070,9 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     );
   }
 
-  if (['Prescriptions', 'Referrals', 'Patient Referrals', 'Reports', 'Medical Reports'].includes(activeItem)) {
+  if (['Prescriptions', 'Prescription & Orders', 'Referrals', 'Patient Referrals', 'Reports', 'Medical Reports'].includes(activeItem)) {
     const reportItems = ['Reports', 'Medical Reports'].includes(activeItem);
-    if (activeItem === 'Prescriptions') {
+    if (['Prescriptions', 'Prescription & Orders'].includes(activeItem)) {
       return (
         <section className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3">
@@ -1111,9 +1161,22 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
             <h1 className="mt-1 text-2xl font-bold tracking-tight text-[#183442]">Examination Room Dashboard</h1>
             <p className="mt-1 text-xs text-slate-500">A clear view of today’s examination workflow.</p>
           </div>
-          <div className="flex items-center gap-2 rounded-full border border-blue-100 bg-blue-50 px-3 py-1.5 text-[10px] font-semibold text-blue-800">
-            <CalendarDays size={13} aria-hidden="true" />
-            {formatClinicDate(dashboard?.clinicDate)}
+          <div className="flex items-center gap-2">
+            <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[10px] font-bold ${liveConnected ? 'bg-teal-50 text-teal-700' : 'bg-amber-50 text-amber-700'}`}>
+              <span className={`h-2 w-2 rounded-full ${liveConnected ? 'bg-teal-500' : 'bg-amber-500'}`} />
+              {liveConnected ? 'Connected' : 'Reconnecting'}
+            </span>
+            <button type="button" onClick={() => void loadDashboard()} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[10px] font-bold text-slate-700 hover:bg-slate-50">
+              <RefreshCw size={13} /> Refresh
+            </button>
+            <button type="button" aria-label="Notifications" className="relative rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50">
+              <Bell size={14} />
+              {alerts.length > 0 && <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-rose-500 px-1 text-[8px] text-white">{alerts.length}</span>}
+            </button>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-100 bg-blue-50 px-3 py-1.5 text-[10px] font-semibold text-blue-800">
+              <CalendarDays size={13} aria-hidden="true" />
+              {formatClinicDate(dashboard?.clinicDate)}
+            </span>
           </div>
         </header>
 
@@ -1121,8 +1184,13 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
         {notice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
 
         <section aria-label="Today's examination summary" className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {dashboardMetrics.map(({ value, label, icon: Icon, tone }) => (
-            <article key={label} className="relative overflow-hidden rounded-xl border border-slate-100 bg-white p-3.5 shadow-sm">
+          {dashboardMetrics.map(({ value, label, icon: Icon, tone, action }) => (
+            <button
+              type="button"
+              key={label}
+              onClick={() => action && onNavigate?.(action)}
+              className="relative overflow-hidden rounded-xl border border-slate-100 bg-white p-3.5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-teal-200 hover:shadow-md"
+            >
               <span className={`absolute -right-4 -top-5 h-16 w-16 rounded-full ${
                 tone === 'teal' ? 'bg-teal-50' :
                 tone === 'orange' ? 'bg-orange-50' :
@@ -1140,7 +1208,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
               </div>
               <p className="mt-2.5 text-2xl font-bold leading-none text-[#183442]">{value}</p>
               <p className="mt-1.5 text-[11px] font-semibold text-slate-700">{label}</p>
-            </article>
+            </button>
           ))}
         </section>
 
@@ -1160,11 +1228,17 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
               </button>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[400px] text-left text-[10px]">
+              <table className="w-full min-w-[980px] text-left text-[10px]">
                 <thead className="bg-slate-50 text-[8px] uppercase tracking-wide text-slate-500">
                   <tr>
+                    <th className="px-3 py-2 font-semibold">Queue No.</th>
+                    <th className="px-3 py-2 font-semibold">MRN</th>
                     <th className="px-3 py-2 font-semibold">Student ID</th>
-                    <th className="px-3 py-2 font-semibold">Student Name</th>
+                    <th className="px-3 py-2 font-semibold">Patient Name</th>
+                    <th className="px-3 py-2 font-semibold">Gender / Age</th>
+                    <th className="px-3 py-2 font-semibold">Arrival</th>
+                    <th className="px-3 py-2 font-semibold">Waiting</th>
+                    <th className="px-3 py-2 font-semibold">Priority</th>
                     <th className="px-3 py-2 font-semibold">Status</th>
                     <th className="px-3 py-2 font-semibold">Action</th>
                   </tr>
@@ -1181,10 +1255,20 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
                           : String(patient.status || 'Waiting').replaceAll('_', ' ');
                     return (
                       <tr key={patient.id} className="hover:bg-slate-50">
+                        <td className="whitespace-nowrap px-3 py-2.5 font-bold text-slate-900">{patient.queueNumber || '—'}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-slate-700">{patient.cardNumber || patient.patientId || '—'}</td>
                         <td className="whitespace-nowrap px-3 py-2.5 font-semibold text-teal-800">
                           {patient.studentId || patient.patientId || patient.cardNumber || '—'}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2.5 font-medium text-slate-800">{patient.name}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">{patient.sex || '—'} / {patient.age ?? '—'}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">{formatActivityTime(patient.arrivedAt)}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-semibold text-slate-700">{patient.waitMinutes ?? 0} min</td>
+                        <td className="px-3 py-2.5">
+                          <span className={`rounded-full px-2 py-1 text-[8px] font-bold ${patient.emergency || patient.priority === 'Urgent' ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-700'}`}>
+                            {patient.emergency ? 'Urgent' : patient.priority || 'Normal'}
+                          </span>
+                        </td>
                         <td className="px-3 py-2.5">
                           <span className={`whitespace-nowrap rounded-full px-2 py-1 text-[8px] font-bold ${
                             isWaiting ? 'bg-amber-100 text-amber-800' :
@@ -1209,10 +1293,10 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
                     );
                   })}
                   {!loading && !activeQueue.length && (
-                    <tr><td colSpan="4" className="px-3 py-8 text-center text-slate-500">No patients are currently in the examination queue.</td></tr>
+                    <tr><td colSpan="10" className="px-3 py-8 text-center text-slate-500">No patients are currently in the examination queue.</td></tr>
                   )}
                   {loading && !activeQueue.length && (
-                    <tr><td colSpan="4" className="px-3 py-8 text-center text-slate-500">Loading patient queue…</td></tr>
+                    <tr><td colSpan="10" className="px-3 py-8 text-center text-slate-500">Loading patient queue…</td></tr>
                   )}
                 </tbody>
               </table>
@@ -1248,6 +1332,114 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
                   {loading ? 'Loading recent activities…' : 'No recent activities.'}
                 </p>
               )}
+            </div>
+          </article>
+        </section>
+
+        <section className="grid gap-3 xl:grid-cols-[minmax(0,1.35fr)_minmax(300px,0.65fr)]">
+          <article className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm">
+            <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-3">
+              <div>
+                <h2 className="text-sm font-bold text-[#183442]">Urgent Patient Alerts</h2>
+                <p className="mt-0.5 text-[10px] text-slate-500">Patients requiring immediate clinical attention</p>
+              </div>
+              <span className="rounded-full bg-rose-100 px-2.5 py-1 text-[9px] font-bold text-rose-700">
+                {activeQueue.filter((patient) => patient.emergency || patient.priority === 'Urgent').length} urgent
+              </span>
+            </div>
+            <div className="divide-y divide-slate-100">
+              {activeQueue.filter((patient) => patient.emergency || patient.priority === 'Urgent').slice(0, 5).map((patient) => (
+                <div key={patient.id} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-black text-slate-900">{patient.name}</p>
+                    <p className="mt-1 text-[10px] text-slate-500">
+                      {patient.queueNumber || '—'} · MRN {patient.cardNumber || patient.patientId || '—'} · Arrived {formatActivityTime(patient.arrivedAt)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full bg-rose-100 px-2 py-1 text-[9px] font-bold text-rose-700">Urgent</span>
+                    <button type="button" onClick={() => startSelectedConsultation(patient)} className="rounded-md bg-teal-700 px-3 py-1.5 text-[10px] font-bold text-white hover:bg-teal-800">Open Examination</button>
+                    <button type="button" onClick={() => runQueueAction(patient, 'escalate')} className="rounded-md border border-rose-200 px-3 py-1.5 text-[10px] font-bold text-rose-700 hover:bg-rose-50">Emergency</button>
+                  </div>
+                </div>
+              ))}
+              {!activeQueue.some((patient) => patient.emergency || patient.priority === 'Urgent') && (
+                <p className="px-4 py-8 text-center text-xs text-slate-500">No urgent patients currently need attention.</p>
+              )}
+            </div>
+          </article>
+
+          <article className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm">
+            <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-3">
+              <div>
+                <h2 className="text-sm font-bold text-[#183442]">Laboratory Updates</h2>
+                <p className="mt-0.5 text-[10px] text-slate-500">Pending and recently ready results</p>
+              </div>
+              <button type="button" onClick={() => onNavigate?.('Laboratory Results')} className="text-[10px] font-bold text-teal-700">View all</button>
+            </div>
+            <div className="grid grid-cols-2 gap-2 p-3">
+              <div className="rounded-lg bg-amber-50 p-3 text-center"><p className="text-[9px] font-bold text-amber-700">Pending</p><strong className="mt-1 block text-xl text-slate-900">{metricsData.labPending ?? metricsData.labRequests?.pending ?? 0}</strong></div>
+              <div className="rounded-lg bg-teal-50 p-3 text-center"><p className="text-[9px] font-bold text-teal-700">Results Ready</p><strong className="mt-1 block text-xl text-slate-900">{metricsData.labResultsReady ?? metricsData.labRequests?.resultsReady ?? 0}</strong></div>
+            </div>
+            <div className="divide-y divide-slate-100 px-3">
+              {labRequests.filter((item) => item.status === 'Results Ready' || item.status === 'Pending').slice(0, 4).map((item, index) => (
+                <div key={`${item.visitId}-${item.testCode || item.testName}-${index}`} className="flex items-center justify-between gap-3 py-2.5">
+                  <div className="min-w-0">
+                    <p className="truncate text-[10px] font-bold text-slate-800">{item.patientName || 'Patient'}</p>
+                    <p className="mt-0.5 truncate text-[9px] text-slate-500">{item.testName || item.testCode || 'Laboratory test'} · MRN {item.mrn || '—'}</p>
+                  </div>
+                  <button type="button" onClick={() => onNavigate?.(item.status === 'Results Ready' ? 'Laboratory Results' : 'Laboratory Requests')} className="shrink-0 rounded-md border border-teal-200 px-2 py-1.5 text-[9px] font-bold text-teal-700">
+                    {item.status === 'Results Ready' ? 'Review Result' : 'View Request'}
+                  </button>
+                </div>
+              ))}
+              {!labRequests.length && <p className="py-6 text-center text-[10px] text-slate-500">No laboratory updates today.</p>}
+            </div>
+          </article>
+        </section>
+
+        <section className="grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(280px,0.6fr)]">
+          <article className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm">
+            <div className="border-b border-slate-100 px-3.5 py-3">
+              <h2 className="text-sm font-bold text-[#183442]">Patient Flow Overview</h2>
+              <p className="mt-0.5 text-[10px] text-slate-500">Today’s real-time clinical workflow</p>
+            </div>
+            <div className="grid grid-cols-2 gap-2 p-3 sm:grid-cols-4 xl:grid-cols-7">
+              {[
+                ['Card Room', metricsData.totalPatientsToday ?? metricsData.totalVisits ?? 0],
+                ['Waiting', metricsData.waiting ?? 0],
+                ['In Consultation', metricsData.inConsultation ?? 0],
+                ['Lab Pending', metricsData.labPending ?? 0],
+                ['Completed', metricsData.completedToday ?? 0],
+                ['Referred', metricsData.referralsToday ?? 0],
+                ['Folder Return', metricsData.folderReady ?? 0],
+              ].map(([label, value], index) => (
+                <div key={label} className="relative rounded-lg border border-slate-200 bg-slate-50 p-3 text-center">
+                  {index > 0 && <span className="absolute -left-2 top-1/2 hidden -translate-y-1/2 text-slate-300 sm:block">→</span>}
+                  <p className="text-[9px] font-bold text-slate-500">{label}</p>
+                  <strong className="mt-1 block text-lg text-[#183442]">{loading ? '…' : value}</strong>
+                </div>
+              ))}
+            </div>
+          </article>
+
+          <article className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm">
+            <div className="border-b border-slate-100 px-3.5 py-3">
+              <h2 className="text-sm font-bold text-[#183442]">Quick Actions</h2>
+            </div>
+            <div className="grid grid-cols-2 gap-2 p-3">
+              {[
+                ['View Patient Queue', 'Patient Queue'],
+                ['Continue Consultation', 'Patient Examination & Diagnosis'],
+                ['View Lab Results', 'Laboratory Results'],
+                ['Patient Medical Records', 'Patient Medical Records'],
+                ['Examination Reports', 'Examination Reports'],
+                ['Folder & Card Return', 'Folder & Card Return'],
+              ].map(([label, target]) => (
+                <button key={label} type="button" onClick={() => onNavigate?.(target)} className="rounded-lg border border-slate-200 px-3 py-3 text-[10px] font-bold text-slate-700 hover:border-teal-300 hover:bg-teal-50 hover:text-teal-800">
+                  {label}
+                </button>
+              ))}
             </div>
           </article>
         </section>

@@ -7,16 +7,28 @@ import { useAuth } from '../components/context/AuthContext.jsx';
 
 const ExaminationRoom = () => {
 	const [sidebarOpen, setSidebarOpen] = useState(false);
-	const [activeItem, setActiveItem] = useState('Dashboard');
+	const [activeItem, setActiveItem] = useState(
+		() => sessionStorage.getItem('examination-active-item') || 'Dashboard',
+	);
 	const [queueSummary, setQueueSummary] = useState({ queueCount: 0, labRequestsCount: 0 });
-	const { user, token } = useAuth();
+	const { user, token, loading } = useAuth();
 	const location = useLocation();
 	const userRoles = [user?.activeRole, user?.role, ...(user?.roles || []), user?.position, user?.department]
 		.filter(Boolean)
 		.map((role) => String(role).trim().toLowerCase().replace(/[_-]+/g, ' '));
 
+	if (loading) {
+		return (
+			<div className="grid min-h-screen place-items-center bg-slate-50">
+				<div className="text-center">
+					<div className="mx-auto h-8 w-8 animate-spin rounded-full border-4 border-slate-200 border-t-teal-600" />
+					<p className="mt-3 text-sm font-semibold text-slate-600">Loading Examination Room…</p>
+				</div>
+			</div>
+		);
+	}
 	if (!user || !token) {
-		return <Navigate to="/login" replace state={{ from: location }} />;
+		return <Navigate to="/login" replace state={{ from: location, message: 'Your session has expired or you are not signed in. Please sign in again.' }} />;
 	}
 	if (user.mustChangePassword) {
 		return <Navigate to="/change-password" replace />;
@@ -24,6 +36,12 @@ const ExaminationRoom = () => {
 	if (!userRoles.some((role) => role.includes('examination') || role.includes('exam room') || role.includes('doctor'))) {
 		return <Navigate to="/" replace />;
 	}
+
+	const selectActiveItem = (item) => {
+		setActiveItem(item);
+		sessionStorage.setItem('examination-active-item', item);
+		setSidebarOpen(false);
+	};
 
 	return (
 		<div className="min-h-screen bg-slate-50">
@@ -39,21 +57,20 @@ const ExaminationRoom = () => {
 				activeItem={activeItem}
 				queueCount={queueSummary.queueCount}
 				labRequestsCount={queueSummary.labRequestsCount}
-				setActiveItem={(item) => {
-					setActiveItem(item);
-					setSidebarOpen(false);
-				}}
+				setActiveItem={selectActiveItem}
 				isOpen={sidebarOpen}
 			/>
 			<div className="min-h-screen lg:pl-64">
 				<ExaminationRoomNavbar
 					onToggleSidebar={() => setSidebarOpen((open) => !open)}
-					onNavigate={setActiveItem}
+					onNavigate={selectActiveItem}
 				/>
-				<main className={activeItem === 'Patient Queue' ? 'p-2 sm:p-3 lg:p-4' : 'p-4 sm:p-6 lg:p-8'}>
+				<main className={['Patient Queue', 'Patient Examination', 'Patient Examination & Diagnosis', 'Current Consultation', 'Treatment & Procedures'].includes(activeItem)
+					? 'p-2 sm:p-3 lg:p-4'
+					: 'p-4 sm:p-6 lg:p-8'}>
 					<ExaminationDashboard
 						activeItem={activeItem}
-						onNavigate={setActiveItem}
+						onNavigate={selectActiveItem}
 						onQueueSummaryChange={setQueueSummary}
 					/>
 				</main>

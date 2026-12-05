@@ -25,14 +25,14 @@ export default function Sidebar({ activeItem, setActiveItem, isOpen = false, que
   const navMenuItems = [
     { name: 'Dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { name: 'Patient Queue', label: 'Patient Queue', icon: Users, badge: queueCount },
-    { name: 'Patient Examination', label: 'Patient Examination', icon: UserCheck },
+    { name: 'Patient Examination & Diagnosis', label: 'Patient Examination & Diagnosis', icon: UserCheck },
     { name: 'Laboratory Requests', label: 'Laboratory Requests', icon: FlaskConical, badge: labRequestsCount },
     { name: 'Laboratory Results', label: 'Laboratory Results', icon: FlaskConical },
-    { name: 'Prescriptions', label: 'Prescriptions', icon: Pill },
-    { name: 'Patient Referrals', label: 'Patient Referrals', icon: Share2 },
+    { name: 'Prescription & Orders', label: 'Prescription & Orders', icon: Pill },
+    { name: 'Department Routing & Referrals', label: 'Department Routing & Referrals', icon: Share2 },
     { name: 'Referral Registration Log Book', label: 'Referral Registration Log Book', icon: Share2 },
     { name: 'OPD Register', label: 'OPD Register', icon: ClipboardList },
-    { name: 'Send to Card Room', label: 'Send to Card Room', icon: ClipboardList },
+    { name: 'Folder & Card Return', label: 'Folder & Card Return', icon: ClipboardList },
     { name: 'Examination Reports', label: 'Examination Reports', icon: BarChart3 },
     { name: 'My Attendance', label: 'My Attendance', icon: Clock3 },
   ];

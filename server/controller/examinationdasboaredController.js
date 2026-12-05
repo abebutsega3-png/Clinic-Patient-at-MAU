@@ -3,7 +3,7 @@ import prisma from '../db/db.js';
 import { writeAuditEvent } from '../utils/auditLogger.js';
 
 const clinicTimeZone = 'Africa/Addis_Ababa';
-const activeQueueStatuses = ['sent_to_examination', 'in_progress'];
+const activeQueueStatuses = ['sent_to_examination', 'called', 'in_progress'];
 const activeQueueStatusSet = new Set(activeQueueStatuses);
 const priorityOrder = { Emergency: 0, Urgent: 1, Normal: 2 };
 
@@ -96,9 +96,20 @@ const getExaminationData = (body = {}, user = {}, enforceUppercaseHmisDx = true)
 
   return {
     chiefComplaint: trimString(body.chiefComplaint, 1000),
+    duration: trimString(body.duration, 200),
     historyOfPresentIllness: trimString(body.historyOfPresentIllness, 3000),
+    pastMedicalHistory: trimString(body.pastMedicalHistory, 3000),
+    medicationHistory: trimString(body.medicationHistory, 3000),
+    allergyHistory: trimString(body.allergyHistory, 3000),
+    familyHistory: trimString(body.familyHistory, 3000),
     physicalExamination: trimString(body.physicalExamination, 3000),
     reviewOfSystem: trimString(body.reviewOfSystem, 3000),
+    workingDiagnosis: trimString(body.workingDiagnosis, 2000),
+    clinicalImpression: trimString(body.clinicalImpression, 3000),
+    treatmentPlan: trimString(body.treatmentPlan, 3000),
+    injectionDressingOrders: Array.isArray(body.injectionDressingOrders)
+      ? body.injectionDressingOrders.map((value) => trimString(value, 120)).filter(Boolean).slice(0, 20)
+      : [],
     diagnosis: trimString(body.diagnosis, 2000),
     otherDiagnosis: trimString(body.otherDiagnosis, 500),
     hmisDiagnosis: enforceUppercaseHmisDx
@@ -117,10 +128,12 @@ const getExaminationData = (body = {}, user = {}, enforceUppercaseHmisDx = true)
       pulse: trimString(body.vitals?.pulse, 30),
       respiratoryRate: trimString(body.vitals?.respiratoryRate, 30),
       weight: trimString(body.vitals?.weight, 30),
+      height: trimString(body.vitals?.height, 30),
+      spo2: trimString(body.vitals?.spo2, 30),
     },
     labRequests: cleanList(
       body.labRequests,
-      ['testName', 'testCode', 'category', 'priority', 'clinicalNote'],
+      ['testName', 'testCode', 'category', 'specimenType', 'priority', 'clinicalNote'],
       1000,
       60
     ).map((item) => {
@@ -140,6 +153,7 @@ const getExaminationData = (body = {}, user = {}, enforceUppercaseHmisDx = true)
         'medicine',
         'strength',
         'form',
+        'route',
         'dose',
         'dosage',
         'frequency',
@@ -181,6 +195,7 @@ const getExaminationData = (body = {}, user = {}, enforceUppercaseHmisDx = true)
       died: Boolean(opd.died),
     },
     referral: {
+      type: choice(referral.type, ['internal', 'external']),
       department: trimString(referral.department, 120),
       reason: trimString(referral.reason, 1000),
       referredBy: trimString(referral.referredBy || user?.name, 120),
@@ -193,6 +208,10 @@ const getExaminationData = (body = {}, user = {}, enforceUppercaseHmisDx = true)
       referredAt: referral.department ? new Date().toISOString() : null,
     },
     sickLeaveDays: Number(body.sickLeaveDays || 0),
+    sickLeaveStartDate: trimString(body.sickLeaveStartDate, 20),
+    sickLeaveEndDate: trimString(body.sickLeaveEndDate, 20),
+    sickLeaveReason: trimString(body.sickLeaveReason, 300),
+    followUpInstructions: trimString(body.followUpInstructions, 3000),
   };
 };
 
@@ -486,6 +505,13 @@ const toQueueItem = (queue, now = Date.now()) => {
     visit?.patientRecordId && typeof visit.patientRecordId === 'object'
       ? visit.patientRecordId
       : null;
+  const labRequests = Array.isArray(visit?.examination?.labRequests)
+    ? visit.examination.labRequests
+    : [];
+  const labResultReady = labRequests.some((request) =>
+    ['Results Ready', 'Approved', 'Completed'].includes(String(request?.status || '').trim())
+  );
+  const labPending = labRequests.length > 0 && !labResultReady;
 
   return {
     id: String(queue.id ?? queue._id),
@@ -510,6 +536,10 @@ const toQueueItem = (queue, now = Date.now()) => {
     woredaKebele: [pRec?.woreda, pRec?.kebele].filter(Boolean).join(' / '),
     visitType: visit?.visitType || queue.visitType || '',
     labReturn: Boolean(queue.labReturn),
+    labPending,
+    labResultReady,
+    labStatus: labResultReady ? 'Lab Result Ready' : labPending ? 'Lab Pending' : 'None',
+    referred: Boolean(visit?.referred || visit?.examination?.referral?.department),
     department: queue.department || visit?.department || '',
     source: visit ? 'Card Room' : 'Clinic Queue',
     status: queue.status,
@@ -543,8 +573,10 @@ export const getExaminationDashboard = async (req, res) => {
     const deptVisits = allDayVisits.filter((v) => !department || v.department === department);
 
     const waiting = deptQueues.filter((q) => q.status === 'sent_to_examination').length;
+    const called = deptQueues.filter((q) => q.status === 'called').length;
     const inConsultation = deptQueues.filter((q) => q.status === 'in_progress').length;
     const completedToday = deptQueues.filter((q) => q.status === 'completed').length;
+    const totalInQueue = deptQueues.filter((q) => activeQueueStatusSet.has(q.status)).length;
     const emergency = deptQueues.filter(
       (q) =>
         activeQueueStatusSet.has(q.status) &&
@@ -558,14 +590,24 @@ export const getExaminationDashboard = async (req, res) => {
       .filter((q) => q.status === 'completed')
       .sort((a, b) => new Date(b.completedAt || 0) - new Date(a.completedAt || 0))
       .slice(0, 250);
+    const noShowQueueRaw = deptQueues
+      .filter((q) => q.status === 'no_show')
+      .sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0))
+      .slice(0, 250);
 
     const { hydratedQueue, hydratedVisits } = await hydrateQueueAndVisits(
-      [...activeQueueRaw, ...completedQueueRaw],
+      [...activeQueueRaw, ...completedQueueRaw, ...noShowQueueRaw],
       deptVisits.slice(0, 100)
     );
 
     const activeHydrated = hydratedQueue.filter((q) => activeQueueStatusSet.has(q.status));
     const completedHydrated = hydratedQueue.filter((q) => q.status === 'completed');
+    const noShowHydrated = hydratedQueue.filter((q) => q.status === 'no_show');
+    const urgent = deptQueues.filter((q) =>
+      activeQueueStatusSet.has(q.status)
+      && (q.priority === 'Urgent' || q.priority === 'Emergency' || Boolean(q.isEmergency))
+    ).length;
+    const totalPatientsToday = deptQueues.length;
 
     const pendingWaitMinutes = activeHydrated
       .filter(({ status }) => status === 'sent_to_examination')
@@ -580,6 +622,13 @@ export const getExaminationDashboard = async (req, res) => {
     let followUpVisits = 0;
     let sickLeaveGiven = 0;
     let referralsToday = 0;
+    let labPending = 0;
+    let labResultsReady = 0;
+    let folderReady = 0;
+    folderReady = deptQueues.filter((q) =>
+      q.status === 'completed'
+      && ['Pending Card Room Receipt', 'Pending Card Room'].includes(q.handoverStatus)
+    ).length;
 
     for (const visit of deptVisits) {
       totalVisits += 1;
@@ -597,6 +646,13 @@ export const getExaminationDashboard = async (req, res) => {
       if (Boolean(visit.referred) || Boolean(exam.referral?.department)) referralsToday += 1;
 
       const labRequests = Array.isArray(exam.labRequests) ? exam.labRequests : [];
+      if (labRequests.length) {
+        const hasReadyResult = labRequests.some((item) =>
+          ['Results Ready', 'Reviewed', 'Approved'].includes(String(item?.status || '').trim())
+        );
+        if (hasReadyResult) labResultsReady += 1;
+        else labPending += 1;
+      }
       for (const reqItem of labRequests) {
         const st = reqItem?.status || '';
         if (st) {
@@ -609,6 +665,22 @@ export const getExaminationDashboard = async (req, res) => {
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
       .slice(0, 5);
+    const activityLogs = await prisma.auditLog.findMany({
+      where: {
+        createdAt: { gte: start, lt: end },
+        module: { in: ['examination', 'laboratory', 'referral', 'patient_management', 'queue_management'] },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 12,
+      select: {
+        id: true,
+        action: true,
+        details: true,
+        userName: true,
+        result: true,
+        createdAt: true,
+      },
+    });
 
     return res.status(200).json({
       success: true,
@@ -616,10 +688,17 @@ export const getExaminationDashboard = async (req, res) => {
         department,
         clinicDate,
         metrics: {
+          totalInQueue,
           waiting,
+          called,
           inConsultation,
           completedToday,
           emergency,
+          totalPatientsToday,
+          urgent,
+          labPending,
+          labResultsReady,
+          folderReady,
           avgWaitingTime: pendingWaitMinutes.length
             ? Math.round(
                 pendingWaitMinutes.reduce((sum, minutes) => sum + minutes, 0) /
@@ -637,8 +716,16 @@ export const getExaminationDashboard = async (req, res) => {
             resultsReady: labCountMap.get('Results Ready') || 0,
           },
           topDiagnoses,
+          recentActivities: activityLogs.map((log) => ({
+            id: log.id,
+            action: log.action,
+            detail: log.details || log.action,
+            staff: log.userName || 'Unknown staff',
+            status: log.result || 'success',
+            createdAt: log.createdAt,
+          })),
         },
-        queue: [...sortQueueByPriority(activeHydrated), ...completedHydrated].map((entry) =>
+        queue: [...sortQueueByPriority(activeHydrated), ...completedHydrated, ...noShowHydrated].map((entry) =>
           toQueueItem(entry)
         ),
         visits: hydratedVisits,
@@ -783,14 +870,21 @@ export const listExaminationQueue = async (req, res) => {
     const clinicDate = getClinicDateKey();
     const search = trimString(req.query?.search, 100).toLowerCase();
     const status = trimString(req.query?.status, 20);
+    const priority = trimString(req.query?.priority, 20).toLowerCase();
 
     const allowedStatuses =
-      status === 'in_progress'
+      status === 'called'
+        ? new Set(['called'])
+        : status === 'lab_pending' || status === 'lab_result_ready'
+          ? new Set([...activeQueueStatuses, 'completed', 'no_show'])
+        : status === 'in_progress'
         ? new Set(['in_progress'])
         : status === 'completed'
           ? new Set(['completed'])
+          : status === 'no_show'
+            ? new Set(['no_show'])
           : status === 'all'
-            ? new Set([...activeQueueStatuses, 'completed'])
+            ? new Set([...activeQueueStatuses, 'completed', 'no_show'])
             : new Set(['sent_to_examination']);
 
     const rawQueue = await prisma.queue.findMany({
@@ -801,19 +895,34 @@ export const listExaminationQueue = async (req, res) => {
     const filtered = rawQueue.filter((q) => {
       if (department && q.department !== department) return false;
       if (!allowedStatuses.has(q.status)) return false;
-      if (search) {
-        const matchesSearch = [q.patientId, q.patientName, q.queueNumber].some((val) =>
-          String(val || '').toLowerCase().includes(search)
-        );
-        if (!matchesSearch) return false;
-      }
       return true;
     });
 
     const { hydratedQueue } = await hydrateQueueAndVisits(filtered.slice(0, 250), []);
+    const searched = hydratedQueue
+      .map((entry) => toQueueItem(entry))
+      .filter((item) => {
+        if (search) {
+          const matchesSearch = [
+            item.name,
+            item.patientId,
+            item.cardNumber,
+            item.studentId,
+            item.queueNumber,
+          ].some((value) => String(value || '').toLowerCase().includes(search));
+          if (!matchesSearch) return false;
+        }
+        if (priority === 'urgent') {
+          if (!item.emergency && item.priority !== 'Urgent') return false;
+        }
+        if (priority === 'normal' && (item.emergency || item.priority !== 'Normal')) return false;
+        if (status === 'lab_pending' && !item.labPending) return false;
+        if (status === 'lab_result_ready' && !item.labResultReady) return false;
+        return true;
+      });
     return res
       .status(200)
-      .json({ success: true, data: sortQueueByPriority(hydratedQueue).map((entry) => toQueueItem(entry)) });
+      .json({ success: true, data: sortQueueByPriority(searched.map((item) => ({ ...item, arrivedAt: item.arrivedAt }))) });
   } catch (error) {
     console.error('Failed to load Examination Room queue:', error);
     return res
@@ -826,21 +935,29 @@ export const updateExaminationQueue = async (req, res) => {
   const id = typeof req.params?.id === 'string' ? req.params.id.trim() : '';
   const action = trimString(req.body?.action, 20);
 
-  if (!isValidRecordId(id) || !['call', 'skip', 'recall'].includes(action)) {
+  if (!isValidRecordId(id) || !['call', 'start', 'skip', 'recall', 'escalate'].includes(action)) {
     return res.status(400).json({ success: false, message: 'Choose a valid queue action.' });
   }
 
   try {
     const department = await getExaminationDepartment(req);
     const clinicDate = getClinicDateKey();
-    const currentStatus = action === 'recall' ? 'in_progress' : 'sent_to_examination';
 
     const existing = await prisma.queue.findUnique({ where: { id } });
+    const allowedStatuses = action === 'call'
+      ? new Set(['sent_to_examination'])
+      : action === 'start'
+        ? new Set(['called', 'sent_to_examination'])
+        : action === 'skip'
+          ? new Set(['called', 'in_progress'])
+          : action === 'recall'
+            ? new Set(['no_show'])
+            : new Set(['sent_to_examination', 'called', 'in_progress']);
     if (
       !existing ||
       existing.clinicDate !== clinicDate ||
       (department && existing.department !== department) ||
-      existing.status !== currentStatus
+      !allowedStatuses.has(existing.status)
     ) {
       return res.status(409).json({
         success: false,
@@ -849,22 +966,46 @@ export const updateExaminationQueue = async (req, res) => {
     }
 
     const now = new Date();
-    const updateData =
-      action === 'call'
-        ? { status: 'in_progress', inProgressAt: now }
+    const updateData = action === 'call'
+      ? { status: 'called', calledAt: now, inProgressAt: null }
+      : action === 'start'
+        ? { status: 'in_progress', calledAt: existing.calledAt || now, inProgressAt: now }
+      : action === 'skip'
+        ? { status: 'no_show', inProgressAt: null, completedAt: null }
         : action === 'recall'
-          ? { status: 'sent_to_examination', inProgressAt: null, arrivedAt: now }
-          : { arrivedAt: now };
+          ? { status: 'sent_to_examination', inProgressAt: null, completedAt: null, arrivedAt: now }
+          : {
+            department: 'Emergency Room',
+            status: 'sent_to_examination',
+            priority: 'Emergency',
+            isEmergency: true,
+            inProgressAt: null,
+            arrivedAt: now,
+            returnedFromRoom: 'Examination Room',
+          };
 
     const updatedQueue = await prisma.queue.update({
       where: { id: existing.id },
       data: updateData,
     });
 
-    if (existing.visitId && action !== 'skip') {
+    if (existing.visitId) {
       await prisma.clinicVisit.updateMany({
         where: { id: String(existing.visitId) },
-        data: { status: action === 'call' ? 'In Service' : 'Sent to Examination' },
+        data: {
+          status: action === 'call'
+            ? 'Called'
+            : action === 'start'
+              ? 'In Service'
+            : action === 'skip'
+              ? 'No-show'
+              : action === 'escalate'
+                ? 'Routed'
+                : 'Sent to Examination',
+          ...(action === 'escalate'
+            ? { department: 'Emergency Room', emergency: true, priority: 'Emergency' }
+            : {}),
+        },
       });
     }
 
@@ -877,15 +1018,23 @@ export const updateExaminationQueue = async (req, res) => {
         updatedQueue.queueNumber || updatedQueue.patientId
       } was ${
         action === 'skip'
-          ? 'moved to the end of the queue'
+          ? 'marked No-Show'
           : action === 'call'
             ? 'called for consultation'
-            : 'recalled to the queue'
+            : action === 'start'
+              ? 'started examination'
+            : action === 'escalate'
+              ? 'escalated to the Emergency Room'
+              : 'recalled to the queue'
       }.`,
     });
 
     const { hydratedQueue } = await hydrateQueueAndVisits([updatedQueue], []);
-    req.app.get('io')?.emit('clinic:queue-updated');
+    const queuePayload = toQueueItem(hydratedQueue[0] || updatedQueue);
+    const io = req.app.get('io');
+    io?.emit('clinic:queue-updated', queuePayload);
+    io?.emit('queue:updated', queuePayload);
+    if (action === 'escalate') io?.emit('patient:routed', queuePayload);
 
     return res.status(200).json({
       success: true,
@@ -1226,6 +1375,21 @@ const validateExaminationPayload = (body = {}) => {
   ) {
     return 'Referral fields must be provided as an object.';
   }
+  if (body.vitals && typeof body.vitals === 'object') {
+    for (const [field, label] of [
+      ['temperature', 'Temperature'],
+      ['pulse', 'Pulse'],
+      ['respiratoryRate', 'Respiratory rate'],
+      ['weight', 'Weight'],
+      ['height', 'Height'],
+      ['spo2', 'Oxygen saturation'],
+    ]) {
+      const raw = String(body.vitals[field] ?? '').trim();
+      if (raw && (!Number.isFinite(Number(raw)) || Number(raw) < 0)) {
+        return `${label} must be a valid non-negative number.`;
+      }
+    }
+  }
   if (
     body.sickLeaveDays !== undefined &&
     (!Number.isFinite(Number(body.sickLeaveDays)) ||
@@ -1233,6 +1397,32 @@ const validateExaminationPayload = (body = {}) => {
       Number(body.sickLeaveDays) > 365)
   ) {
     return 'Sick leave days must be a number between 0 and 365.';
+  }
+  if (
+    (String(body.patientCondition || '').toLowerCase() === 'sick leave' ||
+      Number(body.sickLeaveDays || 0) > 0)
+  ) {
+    if (!Number.isInteger(Number(body.sickLeaveDays)) || Number(body.sickLeaveDays) < 1) {
+      return 'Enter at least 1 sick leave day.';
+    }
+    if (!trimString(body.sickLeaveStartDate, 20)) {
+      return 'Enter the sick leave start date.';
+    }
+    if (!trimString(body.sickLeaveEndDate, 20)) {
+      return 'Enter the sick leave end date.';
+    }
+    const sickLeaveStart = new Date(`${trimString(body.sickLeaveStartDate, 20)}T00:00:00`);
+    const sickLeaveEnd = new Date(`${trimString(body.sickLeaveEndDate, 20)}T00:00:00`);
+    if (
+      Number.isNaN(sickLeaveStart.getTime()) ||
+      Number.isNaN(sickLeaveEnd.getTime()) ||
+      sickLeaveEnd < sickLeaveStart
+    ) {
+      return 'Sick leave end date must be on or after the start date.';
+    }
+    if (!trimString(body.sickLeaveReason, 300)) {
+      return 'Enter the medical rest or excuse reason.';
+    }
   }
   if (body.followUpDate) {
     const date = new Date(body.followUpDate);
@@ -1379,8 +1569,28 @@ export const saveExaminationDraft = async (req, res) => {
       entityId: String(savedVisit.id),
       details: `Saved an examination draft for visit ${savedVisit.visitId || savedVisit.patientId}.`,
     });
+    req.app?.get?.('io')?.emit('consultation:draft-saved', {
+      visitId: String(savedVisit.id),
+      patientId: String(savedVisit.patientId || ''),
+    });
     req.app?.get?.('io')?.emit('clinic:queue-updated');
     req.app?.get?.('io')?.emit('incoming:updated', { visitId: String(savedVisit.id) });
+    if (Array.isArray(savedVisit.examination?.labRequests) && savedVisit.examination.labRequests.length) {
+      req.app?.get?.('io')?.emit('lab:order-created', {
+        visitId: String(savedVisit.id),
+        queueId: String(savedVisit.queueEntry || ''),
+        patientId: String(savedVisit.patientId || ''),
+        labRequests: savedVisit.examination.labRequests,
+      });
+    }
+    if (Array.isArray(savedVisit.examination?.injectionDressingOrders) &&
+      savedVisit.examination.injectionDressingOrders.length) {
+      req.app?.get?.('io')?.emit('treatment:order-created', {
+        visitId: String(savedVisit.id),
+        patientId: String(savedVisit.patientId || ''),
+        orders: savedVisit.examination.injectionDressingOrders,
+      });
+    }
     return res.status(200).json({
       success: true,
       message: 'Examination draft saved.',
@@ -1456,17 +1666,20 @@ export const submitExamination = async (req, res) => {
           diagnosis,
           examination,
           referred: Boolean(trimString(examination.referral?.department, 120)),
-          status: 'Completed',
+          status: body.disposition === 'Escalate to Emergency' ? 'Routed' : 'Completed',
         },
       });
       const updatedQueue = await tx.queue.update({
         where: { id: queue.id },
         data: {
-          status: 'completed',
+          status: body.disposition === 'Escalate to Emergency' ? 'sent_to_examination' : 'completed',
           completedAt: now,
           clinicalCompletedAt: now,
           returnedFromRoom: 'Examination Room',
-          handoverStatus: 'Pending Card Room Receipt',
+          handoverStatus: body.disposition === 'Escalate to Emergency' ? 'Sent to Room' : 'Pending Card Room Receipt',
+          ...(body.disposition === 'Escalate to Emergency'
+            ? { department: 'Emergency Room', priority: 'Emergency', isEmergency: true }
+            : {}),
         },
       });
       await createReferralLogEntry({
@@ -1485,7 +1698,35 @@ export const submitExamination = async (req, res) => {
       entityId: String(savedVisit.id),
       details: `Completed examination for visit ${savedVisit.visitId || savedVisit.patientId}.`,
     });
-    req.app?.get?.('io')?.emit('clinic:queue-updated');
+    const io = req.app?.get?.('io');
+    io?.emit('clinic:queue-updated');
+    io?.emit('consultation:updated', {
+      visitId: String(savedVisit.id),
+      queueId: String(completedQueue.id),
+      patientId: String(savedVisit.patientId || ''),
+    });
+    io?.emit('consultation:completed', {
+      visitId: String(savedVisit.id),
+      queueId: String(completedQueue.id),
+      patientId: String(savedVisit.patientId || ''),
+      folderReady: true,
+      patientCardReady: true,
+    });
+    io?.emit('folder:return-ready', {
+      visitId: String(savedVisit.id),
+      queueId: String(completedQueue.id),
+      patientId: String(savedVisit.patientId || ''),
+    });
+    if (body.disposition === 'Refer' || body.disposition === 'Escalate to Emergency') {
+      io?.emit('patient:referred', {
+        visitId: String(savedVisit.id),
+        queueId: String(completedQueue.id),
+        patientId: String(savedVisit.patientId || ''),
+        destination: body.disposition === 'Escalate to Emergency'
+          ? 'Emergency Room'
+          : trimString(referral.department, 120),
+      });
+    }
     return res.status(200).json({
       success: true,
       message: 'Examination completed.',
@@ -1602,6 +1843,11 @@ export const submitPrescription = async (req, res) => {
     });
     req.app?.get?.('io')?.emit('clinic:prescription-updated', {
       visitId: String(savedVisit.id),
+    });
+    req.app?.get?.('io')?.emit('prescription:sent', {
+      visitId: String(savedVisit.id),
+      patientId: String(savedVisit.patientId || ''),
+      prescriptions: savedVisit.examination?.prescriptions || [],
     });
     return res.status(201).json({
       success: true,
@@ -1784,6 +2030,10 @@ export const saveLabResults = async (req, res) => {
       details: `Saved laboratory results for visit ${savedVisit.visitId || savedVisit.patientId}.`,
     });
     req.app?.get?.('io')?.emit('clinic:lab-updated', { visitId: String(savedVisit.id) });
+    req.app?.get?.('io')?.emit('lab:result-ready', {
+      visitId: String(savedVisit.id),
+      patientId: String(savedVisit.patientId || ''),
+    });
     return res.status(200).json({
       success: true,
       message: 'Laboratory results saved.',
@@ -1867,6 +2117,10 @@ export const approveLabResults = async (req, res) => {
     });
     req.app?.get?.('io')?.emit('clinic:lab-updated', { visitId: String(savedVisit.id) });
     req.app?.get?.('io')?.emit('clinic:queue-updated');
+    req.app?.get?.('io')?.emit('lab:result-ready', {
+      visitId: String(savedVisit.id),
+      queueId: String(returnedQueue?.id || ''),
+    });
     return res.status(200).json({
       success: true,
       message: 'Laboratory results approved and returned to the Examination queue.',

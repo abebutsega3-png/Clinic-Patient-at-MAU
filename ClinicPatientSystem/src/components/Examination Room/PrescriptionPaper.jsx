@@ -11,6 +11,7 @@ const newMedicine = () => ({
   medicine: '',
   strength: '',
   form: '',
+  route: '',
   dose: '',
   frequency: '',
   duration: '',
@@ -109,6 +110,7 @@ export default function PrescriptionPaper({
       medicine: item.medicine.trim(),
       strength: item.strength.trim(),
       form: item.form.trim(),
+      route: item.route.trim(),
       dose: item.dose.trim(),
       frequency: item.frequency.trim(),
       duration: item.duration.trim(),
@@ -227,6 +229,10 @@ export default function PrescriptionPaper({
                           <AutoGrowTextarea aria-label="Dosage form" placeholder="e.g. tablet" value={item.form || ''} onChange={(event) => updateMedicine(index, 'form', event.target.value)} onBlur={() => void checkMedicineStock(index)} maxLength="100" />
                         </label>
                         <label className="block space-y-0.5">
+                          <span className="block text-[10px] font-semibold text-slate-600">Route</span>
+                          <AutoGrowTextarea aria-label="Route" placeholder="e.g. oral" value={item.route || ''} onChange={(event) => updateMedicine(index, 'route', event.target.value)} maxLength="100" />
+                        </label>
+                        <label className="block space-y-0.5">
                           <span className="block text-[10px] font-semibold text-slate-600">Dose</span>
                           <AutoGrowTextarea aria-label="Dose" placeholder="e.g. 1 tablet" value={item.dose || ''} onChange={(event) => updateMedicine(index, 'dose', event.target.value)} maxLength="100" />
                         </label>
@@ -293,7 +299,7 @@ export default function PrescriptionPaper({
                       </div>
                     ) : (
                       <span className="whitespace-pre-wrap">
-                        {[item.medicine, item.strength, item.form, item.dose || item.dosage, item.frequency, item.duration, [item.quantity, item.quantityUnit].filter(Boolean).join(' '), item.instructions].filter(Boolean).join(' · ') || emptyValue}
+                        {[item.medicine, item.strength, item.form, item.route, item.dose || item.dosage, item.frequency, item.duration, [item.quantity, item.quantityUnit].filter(Boolean).join(' '), item.instructions].filter(Boolean).join(' · ') || emptyValue}
                       </span>
                     )}
                   </td>
@@ -319,7 +325,7 @@ export default function PrescriptionPaper({
 
         {onSubmit && <div className="mt-3 flex flex-wrap items-center justify-between gap-3 screen-only">
           <p className="text-[11px] text-slate-500">Price, evaluation and dispensing information are managed by the pharmacy.</p>
-          <button type="submit" disabled={saving || !hasPrescription} className="rounded bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">{saving ? 'Sending…' : 'Send to Dispensary'}</button>
+          <button type="submit" disabled={saving || !hasPrescription} className="rounded bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">{saving ? 'Adding…' : 'Add Prescription'}</button>
         </div>}
 
         <footer className="mt-5 grid gap-x-3 gap-y-4 text-[11px] leading-relaxed print:text-[8px] sm:grid-cols-3">
