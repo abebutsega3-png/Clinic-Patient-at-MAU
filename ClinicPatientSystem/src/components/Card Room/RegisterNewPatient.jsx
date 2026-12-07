@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
+  Activity,
   AlertCircle,
   ArrowLeft,
+  ArrowRight,
   CheckCircle2,
   FileText,
+  FolderOpen,
   Printer,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { fetchCardRoomSettings } from '../../services/cardRoomSettingsApi.js';
+import mauLogo from '../../assets/image8.png';
 
 const FACILITY_NAME = 'MAU  Campus Student Clinic';
 const emptyForm = {
@@ -71,6 +75,18 @@ const formatDate = (date) => {
   }).format(parsed);
 };
 
+const formatPatientCardDate = (date) => {
+  if (!date) return '—';
+  const parsed = new Date(date);
+  if (Number.isNaN(parsed.getTime())) return '—';
+  return new Intl.DateTimeFormat('en-GB', {
+    day: '2-digit',
+    month: '2-digit',
+    year: '2-digit',
+    timeZone: 'Africa/Addis_Ababa',
+  }).format(parsed);
+};
+
 function SelectField({ label, name, value, onChange, required = false, disabled = false, children }) {
   return (
     <div>
@@ -112,6 +128,31 @@ function FolderInput({ label, name, value, onChange, required = false, ...props 
   );
 }
 
+function UniversityLogo() {
+  const [logoError, setLogoError] = useState(false);
+
+  if (logoError) {
+    return (
+      <div
+        role="img"
+        aria-label="Mekdela Amba University logo unavailable"
+        className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border-2 border-slate-700 font-serif text-xs font-black tracking-tight text-slate-800"
+      >
+        MAU
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={mauLogo}
+      alt="Mekdela Amba University Logo"
+      onError={() => setLogoError(true)}
+      className="mx-auto h-16 w-16 object-contain"
+    />
+  );
+}
+
 function PatientCard({ patient, onPrint }) {
   const fullName = patient.fullName
     || [patient.firstName, patient.fatherName, patient.grandfatherName].filter(Boolean).join(' ');
@@ -138,39 +179,130 @@ function PatientCard({ patient, onPrint }) {
     ['INITIAL ROUTING', patient.queue?.department || patient.destinationRoom],
     ['ROUTING NOTE', patient.queue?.routingNote],
   ];
+  const encounters = [...(Array.isArray(patient.visits) ? patient.visits : [])].sort(
+    (first, second) => new Date(first.visitDate || 0) - new Date(second.visitDate || 0)
+  );
 
   return (
-    <div className="patient-print-card border-2 border-slate-800 bg-white p-5 text-slate-900 sm:p-8">
-      <header className="border-b-2 border-slate-800 pb-4 text-center">
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border-2 border-slate-700 font-serif text-lg font-black">
-          M
-        </div>
-        <p className="mt-2 text-sm font-bold uppercase tracking-wider">MEKDELA AMBA UNIVERSITY</p>
-        <h2 className="mt-1 text-lg font-black uppercase tracking-wide">INDIVIDUAL FOLDER</h2>
-        <p className="mt-1 text-xs font-semibold">{patient.facilityName || FACILITY_NAME}</p>
-        <p className="mt-2 text-sm font-semibold">{fullName || 'Student name'}</p>
-        <div className="mt-4 grid gap-3 text-left sm:grid-cols-2">
-          <p className="border-b border-slate-500 pb-1 text-xs"><b>MEDICAL RECORD NUMBER</b> · {patient.patientId || '—'}</p>
-          <p className="border-b border-slate-500 pb-1 text-xs"><b>DATE OF REGISTRATION</b> · {formatDate(patient.dateOfRegistration || patient.createdAt)}</p>
-        </div>
-      </header>
-      <dl className="mt-5 grid gap-x-6 gap-y-4 sm:grid-cols-2">
-        {fields.map(([label, value]) => (
-          <div key={label} className={label === 'Home address / Kebele' ? 'sm:col-span-2' : ''}>
-            <dt className="text-[11px] font-semibold tracking-wide text-slate-600">{label}</dt>
-            <dd className="mt-1 min-h-7 border-b border-slate-400 pb-1 text-sm font-semibold text-slate-900">{value || '—'}</dd>
+    <div className="patient-print-document space-y-4 text-slate-900">
+      <section className="patient-print-page border-2 border-slate-800 bg-[#fffdf7] p-5 sm:p-8">
+        <header className="border-b-2 border-slate-800 pb-4 text-center">
+          <UniversityLogo />
+          <p className="mt-2 text-sm font-bold uppercase tracking-wider">MEKDELA AMBA UNIVERSITY</p>
+          <h2 className="mt-1 text-lg font-black uppercase tracking-wide">INDIVIDUAL FOLDER</h2>
+          <p className="mt-1 text-xs font-semibold">{patient.facilityName || FACILITY_NAME}</p>
+          <p className="mt-2 text-sm font-semibold">{fullName || 'Student name'}</p>
+          <div className="mt-4 grid gap-3 text-left sm:grid-cols-2">
+            <p className="border-b border-slate-500 pb-1 text-xs"><b>MEDICAL RECORD NUMBER</b> · {patient.patientId || '—'}</p>
+            <p className="border-b border-slate-500 pb-1 text-xs"><b>DATE OF REGISTRATION</b> · {formatDate(patient.dateOfRegistration || patient.createdAt)}</p>
           </div>
-        ))}
-      </dl>
-      <p className="mt-8 border-t border-slate-700 pt-2 text-right text-xs font-bold">FMOH ver 02/02</p>
-      <button
-        type="button"
-        onClick={onPrint}
-        className="no-print mt-5 inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800"
-      >
-        <Printer size={16} aria-hidden="true" />
-        Print / Preview Folder
-      </button>
+        </header>
+        <dl className="mt-5 grid gap-x-6 gap-y-4 sm:grid-cols-2">
+          {fields.map(([label, value]) => (
+            <div key={label} className={label === 'Home address / Kebele' ? 'sm:col-span-2' : ''}>
+              <dt className="text-[11px] font-semibold tracking-wide text-slate-600">{label}</dt>
+              <dd className="mt-1 min-h-7 border-b border-slate-400 pb-1 text-sm font-semibold text-slate-900">{value || '—'}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="mt-8 border-t border-slate-700 pt-2 text-right text-xs font-bold">FMOH ver 02/02</p>
+        <button
+          type="button"
+          onClick={onPrint}
+          className="no-print mt-5 inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800"
+        >
+          <Printer size={16} aria-hidden="true" />
+          Print Folder &amp; Card
+        </button>
+      </section>
+
+      <section className="patient-print-page border-2 border-slate-800 bg-[#fffdf7] p-4 text-slate-950 sm:p-6">
+        <header className="border-b-2 border-slate-800 pb-3 text-center">
+          <UniversityLogo />
+          <p className="mt-2 text-sm font-extrabold tracking-wide">MEKDELA AMBA UNIVERSITY</p>
+          <h2 className="mt-1 text-base font-bold tracking-widest">PATIENT CARD</h2>
+          <p className="mt-1 text-[10px] font-semibold text-slate-700">FMOH Ver 02/02 Federal · Inside Individual Folder</p>
+        </header>
+        <dl className="mt-3 grid grid-cols-2 border border-slate-700 sm:grid-cols-4">
+          {[
+            ['MEDICAL RECORD NUMBER', patient.patientId],
+            ['NAME', fullName],
+            ['AGE', patient.age == null ? '' : `${patient.age} years`],
+            ['SEX', patient.sex],
+          ].map(([label, value]) => (
+            <div key={label} className="min-w-0 border-b border-r border-slate-400 px-2 py-2 last:border-r-0 sm:border-b-0">
+              <dt className="text-[9px] font-bold tracking-wide text-slate-600">{label}</dt>
+              <dd className="mt-1 min-h-4 break-words text-xs font-semibold text-slate-900">{value || ''}</dd>
+            </div>
+          ))}
+        </dl>
+        <div className="mt-4">
+          <table className="w-full border-collapse text-left">
+            <thead>
+              <tr>
+                <th className="w-[22%] border border-slate-700 px-2 py-2 text-[10px] font-bold text-slate-800">Date (DD/MM/YY)</th>
+                <th className="border border-slate-700 px-2 py-2 text-[10px] font-bold text-slate-800">Clinical / Encounter Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              {encounters.length ? encounters.map((visit) => {
+                const examination = visit.examination && typeof visit.examination === 'object'
+                  ? visit.examination
+                  : {};
+                const notes = [
+                  ['Main Dx', visit.diagnosis || examination.mainDx || examination.mainDiagnosis],
+                  ['Other Dx', visit.otherDiagnosis || examination.otherDiagnosis],
+                  ['Treatment', visit.treatment || examination.treatmentPlan || examination.treatmentNotes || examination.managementNotes],
+                  ['HMIS Dx', visit.hmisDx || visit.hmisDiagnosis || examination.hmisDx || examination.hmisDiagnosis],
+                  ['Clinical Notes', visit.encounterNotes || examination.encounterNotes || examination.chiefComplaint || visit.chiefComplaint],
+                ].filter(([, value]) => value != null && String(value).trim());
+                return (
+                  <tr key={visit.id || visit._id || visit.visitId} className="break-inside-avoid align-top">
+                    <td className="whitespace-nowrap border border-slate-600 px-2 py-2 text-[10px] font-semibold">
+                      {formatPatientCardDate(visit.visitDate || visit.encounterDate)}
+                    </td>
+                    <td className="border border-slate-600 px-2 py-2">
+                      {notes.length ? (
+                        <dl className="space-y-1">
+                          {notes.map(([label, value]) => (
+                            <div key={label}>
+                              <dt className="inline text-[9px] font-bold text-slate-700">{label}: </dt>
+                              <dd className="inline whitespace-pre-wrap break-words text-[10px] font-medium uppercase text-slate-950">{String(value)}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      ) : (
+                        <span className="text-[10px] text-slate-500">Clinical encounter notes have not been recorded yet.</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              }) : (
+                <tr>
+                  <td className="h-10 border border-slate-600 px-2" />
+                  <td className="border border-slate-600 px-2 text-[10px] text-slate-500">No Patient Card encounters have been recorded in this folder.</td>
+                </tr>
+              )}
+              {Array.from({ length: Math.max(0, 7 - encounters.length) }, (_, index) => (
+                <tr key={`blank-card-line-${index}`}>
+                  <td className="h-8 border border-slate-600 px-2" aria-label="Blank encounter date line" />
+                  <td className="h-8 border border-slate-600 px-2" aria-label="Blank encounter note line" />
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <footer className="mt-4 border-t border-slate-500 pt-2 text-[9px] leading-4 text-slate-800">
+          <p className="font-bold">Notes: Encounter notes must include:</p>
+          <ol className="list-decimal space-y-0.5 pl-5">
+            <li>Main diagnosis, written as Main Dx, followed by diagnosis according to the provider&apos;s clinical judgment.</li>
+            <li>Other diagnosis, if any.</li>
+            <li>HMIS disease classification, written as HMIS Dx, corresponding to the Main Dx. It must be assigned by the health professional and written clearly in capital letters.</li>
+          </ol>
+          <p className="mt-1">Time may be written with date when required.</p>
+          <p className="mt-1 text-right font-bold">FMOH Ver 02/02 Federal</p>
+        </footer>
+      </section>
     </div>
   );
 }
@@ -204,6 +336,7 @@ export default function RegisterNewPatient() {
   const [errors, setErrors] = useState({});
   const [notice, setNotice] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [loadingNextMrn, setLoadingNextMrn] = useState(false);
   const [registeredPatient, setRegisteredPatient] = useState(null);
   const [previewPatient, setPreviewPatient] = useState(null);
   const [savedPatientPrompt, setSavedPatientPrompt] = useState(null);
@@ -417,6 +550,7 @@ export default function RegisterNewPatient() {
       setSavedPatientPrompt({
         patient: result.data,
         message: result.message || 'Patient folder registered and added to the room queue.',
+        destinationRoom: result.data.queue?.department || destinationRoom,
       });
     } catch (saveError) {
       const existing = saveError.details?.existingPatient;
@@ -443,6 +577,8 @@ export default function RegisterNewPatient() {
   };
 
   const startAnotherStudent = async () => {
+    if (loadingNextMrn) return;
+    setLoadingNextMrn(true);
     setForm({ ...emptyForm, dateOfRegistration: getToday() });
     setErrors({});
     setNotice(null);
@@ -462,6 +598,8 @@ export default function RegisterNewPatient() {
       setForm((current) => ({ ...current, medicalRecordNumber: result.data.medicalRecordNumber }));
     } catch (loadError) {
       setNotice({ type: 'error', text: loadError.message || 'Unable to generate a medical record number.' });
+    } finally {
+      setLoadingNextMrn(false);
     }
   };
 
@@ -483,12 +621,15 @@ export default function RegisterNewPatient() {
   };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="mx-auto max-w-4xl space-y-6">
       <style>{`
         @media print {
           body * { visibility: hidden !important; }
-          .patient-print-card, .patient-print-card * { visibility: visible !important; }
-          .patient-print-card { position: absolute; inset: 0 auto auto 0; width: 100%; border: 2px solid #0f766e !important; }
+          .patient-print-document, .patient-print-document * { visibility: visible !important; }
+          .patient-print-document { position: absolute; inset: 0 auto auto 0; display: block !important; width: 100%; padding: 16px; }
+          .patient-print-page { margin: 0 auto !important; max-width: 100% !important; border: 2px solid #0f766e !important; break-after: page; page-break-after: always; }
+          .patient-print-page:last-child { break-after: auto; page-break-after: auto; }
+          .patient-print-document img { visibility: visible !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
           .no-print { display: none !important; }
         }
       `}</style>
@@ -511,13 +652,13 @@ export default function RegisterNewPatient() {
         </div>
       )}
 
-      {registeredPatient && (
+      {registeredPatient && !previewPatient && (
         <PatientCard patient={registeredPatient} onPrint={() => window.print()} />
       )}
 
-      <section className="folder-paper rounded-sm border-2 border-slate-800 bg-white px-4 py-5 shadow-sm sm:px-8">
+      <section className="folder-paper rounded-sm border-2 border-slate-700 bg-[#fffdf7] px-4 py-5 shadow-lg ring-4 ring-slate-200/60 sm:px-8">
         <header className="border-b-2 border-slate-800 pb-4 text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border-2 border-slate-700 font-serif text-lg font-black">M</div>
+          <UniversityLogo />
           <p className="mt-2 text-sm font-black uppercase tracking-[0.16em] text-slate-900">MEKDELA AMBA UNIVERSITY</p>
           <h2 className="mt-1 text-xl font-black uppercase tracking-wide text-slate-900">INDIVIDUAL FOLDER</h2>
           <p className="mt-1 text-xs font-medium text-slate-700">Student Health Service · Card Room</p>
@@ -561,7 +702,7 @@ export default function RegisterNewPatient() {
           </div>
         </div>
 
-      <form id="new-student-folder" onSubmit={(event) => handleSubmit(event)} className="folder-paper space-y-3 bg-white px-4 pb-5 sm:px-8">
+      <form id="new-student-folder" onSubmit={(event) => handleSubmit(event)} className="space-y-3 px-4 pb-5 sm:px-8">
             <section className="border-b border-slate-700 py-4">
               <h2 className="mb-4 text-xs font-black uppercase tracking-wide text-slate-800">Student identity · የተማሪ መረጃ</h2>
               <div className="space-y-5">
@@ -602,10 +743,6 @@ export default function RegisterNewPatient() {
                     <FolderInput label="ዕድሜ / AGE (years)" name="age" type="number" min="0" max="125" value={age} onChange={setField} required aria-invalid={Boolean(errors.age)} />
                     {errors.age && <p className="mt-1 text-xs text-rose-700">{errors.age}</p>}
                   </div>
-                  <div>
-                    <FolderInput label="ስልክ ቁጥር / PHONE NUMBER" name="phoneNumber" type="tel" value={form.phoneNumber} onChange={setField} autoComplete="tel" maxLength={30} aria-invalid={Boolean(errors.phoneNumber)} placeholder="0900833622" />
-                    {errors.phoneNumber && <p className="mt-1 text-xs text-rose-700">{errors.phoneNumber}</p>}
-                  </div>
                 </div>
               </div>
             </section>
@@ -621,6 +758,10 @@ export default function RegisterNewPatient() {
                 <div>
                   <FolderInput label="የመታወቂያ ቁጥር / ID.no." name="universityIdNumber" value={form.universityIdNumber} onChange={setField} required maxLength={80} aria-invalid={Boolean(errors.universityIdNumber)} placeholder="e.g. 1404253" />
                   {errors.universityIdNumber && <p className="mt-1 text-xs text-rose-700">{errors.universityIdNumber}</p>}
+                </div>
+                <div>
+                  <FolderInput label="ስልክ ቁጥር / PHONE NUMBER" name="phoneNumber" type="tel" value={form.phoneNumber} onChange={setField} autoComplete="tel" maxLength={30} aria-invalid={Boolean(errors.phoneNumber)} placeholder="0900833622" />
+                  {errors.phoneNumber && <p className="mt-1 text-xs text-rose-700">{errors.phoneNumber}</p>}
                 </div>
               </div>
             </section>
@@ -662,10 +803,10 @@ export default function RegisterNewPatient() {
       </section>
 
         {previewPatient && (
-          <div className="folder-preview-overlay fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/60 p-4" role="presentation" onMouseDown={(event) => {
+          <div className="folder-preview-overlay fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-slate-950/60 p-4" role="presentation" onMouseDown={(event) => {
             if (event.target === event.currentTarget) setPreviewPatient(null);
           }}>
-            <section role="dialog" aria-modal="true" aria-label="Individual folder preview" className="my-auto w-full max-w-4xl rounded-xl bg-white p-4 shadow-2xl sm:p-6">
+            <section role="dialog" aria-modal="true" aria-label="Individual Folder and Patient Card preview" className="my-auto w-full max-w-4xl rounded-xl bg-white p-4 shadow-2xl sm:p-6">
               <div className="no-print mb-4 flex justify-end gap-2">
                 <button type="button" onClick={() => setPreviewPatient(null)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700">Close preview</button>
                 <button type="button" onClick={() => window.print()} className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white">Print Folder</button>
@@ -721,7 +862,7 @@ export default function RegisterNewPatient() {
 
       {savedPatientPrompt && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="presentation">
-          <section role="dialog" aria-modal="true" aria-labelledby="registration-success-title" className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl">
+          <section role="dialog" aria-modal="true" aria-labelledby="registration-success-title" className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
             <div className="flex items-start gap-3">
               <span className="rounded-xl bg-emerald-50 p-2.5 text-emerald-700"><CheckCircle2 size={21} aria-hidden="true" /></span>
               <div>
@@ -729,28 +870,59 @@ export default function RegisterNewPatient() {
                 <p className="mt-1 text-sm text-slate-600">{savedPatientPrompt.message}</p>
               </div>
             </div>
-            <div className="mt-4 rounded-lg bg-slate-50 p-4">
-              <p className="text-sm font-semibold text-slate-900">{savedPatientPrompt.patient.fullName}</p>
-              <p className="mt-1 text-sm text-slate-600">MRN: {savedPatientPrompt.patient.patientId}</p>
+            <p className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+              The Individual Folder (FMHO ver 02/02) and Patient Card (FMOH Ver 02/02 Federal) were created, and the student was routed to the <strong>{savedPatientPrompt.destinationRoom}</strong> queue.
+            </p>
+            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <p className="text-base font-bold text-slate-900">{savedPatientPrompt.patient.fullName}</p>
+              <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-2">
+                {[
+                  ['MRN', savedPatientPrompt.patient.patientId || savedPatientPrompt.patient.medicalRecordNumber],
+                  ['Student ID', savedPatientPrompt.patient.universityIdNumber],
+                  ['Department', savedPatientPrompt.patient.academicDepartment || savedPatientPrompt.patient.departmentFaculty],
+                  ['Destination room', savedPatientPrompt.destinationRoom],
+                ].map(([label, value]) => (
+                  <div key={label}>
+                    <dt className="text-xs font-medium text-slate-500">{label}</dt>
+                    <dd className="mt-1 break-words font-semibold text-slate-800">{value || '—'}</dd>
+                  </div>
+                ))}
+              </dl>
             </div>
-            <p className="mt-4 text-sm text-slate-600">The folder and initial room queue entry have been saved together.</p>
             <div className="mt-5 flex flex-wrap justify-end gap-2">
               <button
                 type="button"
                 onClick={startAnotherStudent}
-                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                disabled={loadingNextMrn}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60"
               >
-                Route Another Student
+                <ArrowRight size={16} aria-hidden="true" />
+                {loadingNextMrn ? 'Preparing next folder…' : 'Route Another Student'}
               </button>
               <button
                 type="button"
-                onClick={() => navigate('/card-room/records', { state: { patient: savedPatientPrompt.patient } })}
-                className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+                onClick={() => setPreviewPatient(savedPatientPrompt.patient)}
+                className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
               >
+                <FolderOpen size={16} aria-hidden="true" />
                 View Folder
               </button>
-              <button type="button" onClick={() => window.print()} className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-900">
+              <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-2 rounded-lg bg-slate-800 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-900">
+                <Printer size={16} aria-hidden="true" />
                 Print Folder
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/card-room/queue', {
+                  state: {
+                    registeredQueueNumber: savedPatientPrompt.patient.queue?.queueNumber || '',
+                    queueNotice: `${savedPatientPrompt.patient.fullName} routed to ${savedPatientPrompt.destinationRoom}.`,
+                  },
+                })}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#081b33] px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
+              >
+                <Activity size={16} aria-hidden="true" />
+                Go to Queue &amp; Room Routing
               </button>
             </div>
           </section>

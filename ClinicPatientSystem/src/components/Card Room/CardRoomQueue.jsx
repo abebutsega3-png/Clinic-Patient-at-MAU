@@ -9,6 +9,7 @@ import {
   ArrowLeftRight,
   PhoneCall,
   Plus,
+  Printer,
   RefreshCw,
   Search,
   Send,
@@ -18,6 +19,7 @@ import {
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
 import { io } from 'socket.io-client';
+import mauLogo from '../../assets/image8.png';
 
 const PAGE_SIZE = 20;
 const queueStatuses = [
@@ -134,6 +136,21 @@ const statusClasses = {
   cancelled: 'bg-rose-50 text-rose-800 ring-rose-200',
 };
 
+function QueueFolderLogo() {
+  const [logoError, setLogoError] = useState(false);
+
+  return logoError ? (
+    <span role="img" aria-label="Mekdela Amba University logo unavailable" className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border border-slate-400 text-xs font-black text-slate-700">MAU</span>
+  ) : (
+    <img
+      src={mauLogo}
+      alt="Mekdela Amba University Logo"
+      onError={() => setLogoError(true)}
+      className="mx-auto h-16 w-16 object-contain"
+    />
+  );
+}
+
 function QueueDetails({ queue, token, onClose }) {
   const patient = queue.patient || {};
   const [history, setHistory] = useState(null);
@@ -161,18 +178,29 @@ function QueueDetails({ queue, token, onClose }) {
     folder.woredaSubcity || folder.woreda,
     folder.kebele,
   ].filter(Boolean).join(', ') || folder.address;
+  const fullName = folder.fullName || titleCase(queue.patientName);
+  const birthDate = [folder.dobDay, folder.dobMonth, folder.dobYear].every(
+    (part) => part !== null && part !== undefined && part !== ''
+  )
+    ? `${folder.dobDay}/${folder.dobMonth}/${folder.dobYear} E.C.`
+    : formatDate(folder.dateOfBirth);
   const folderFields = [
+    ['Name of Facility', folder.facilityName || 'MAU Campus Student Clinic'],
     ['Medical Record Number', folder.medicalRecordNumber || folder.patientId || queue.patientId],
-    ['Student ID', folder.universityIdNumber],
-    ['Name', folder.fullName || titleCase(queue.patientName)],
+    ['Date of Registration', formatDate(folder.dateOfRegistration || folder.createdAt)],
+    ['Name', fullName],
     ["Father's Name", folder.fatherName],
     ["Grandfather's Name", folder.grandfatherName],
     ['Sex', folder.sex],
+    ['Date of Birth (E.C.)', birthDate],
     ['Age', folder.age == null ? '' : `${folder.age} years`],
-    ['Department', departmentLabel(folder.academicDepartment || patient.academicDepartment)],
+    ['Region', folder.region],
+    ['Woreda / Subcity', folder.woredaSubcity || folder.woreda],
+    ['Kebele', folder.kebele],
+    ['Department', folder.academicDepartment || folder.departmentFaculty || patient.academicDepartment],
+    ['Student ID / ID.no.', folder.universityIdNumber],
     ['Phone Number', folder.phoneNumber],
     ['Address', address],
-    ['Date of Registration', formatDate(folder.dateOfRegistration)],
   ];
   const visitFields = [
     ['Queue number', queue.queueNumber],
@@ -185,112 +213,220 @@ function QueueDetails({ queue, token, onClose }) {
     ['Check-in date / time', `${formatDate(queue.arrivedAt)} · ${formatTime(queue.arrivedAt)}`],
     ['Routing / handover note', queue.routingNote],
   ];
+  const cardHistory = Array.isArray(history?.history) ? history.history : [];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="presentation" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose();
-    }}>
-      <section role="dialog" aria-modal="true" aria-labelledby="queue-details-title" className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <p className="text-xs font-bold tracking-wide text-blue-800">MEKDELA AMBA UNIVERSITY</p>
-            <h2 id="queue-details-title" className="mt-1 text-xl font-bold text-slate-900">Individual Folder & Patient Cards</h2>
-            <p className="mt-1 text-xs text-slate-500">FMOH ver 02/02 · Queue {queue.queueNumber || '—'}</p>
-          </div>
-          <button type="button" onClick={onClose} aria-label="Close queue details" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button>
-        </div>
-        <section className="mt-5 rounded-xl border border-blue-200">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-100 bg-blue-50 px-4 py-2">
-            <h3 className="text-sm font-bold text-blue-950">Individual Folder</h3>
-            <span className="rounded-full bg-white px-2.5 py-1 text-[10px] font-bold text-blue-800 ring-1 ring-blue-200">FMOH ver 02/02</span>
-          </div>
-          <dl className="grid gap-x-5 gap-y-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
-            {folderFields.map(([label, value]) => (
-              <div key={label} className="min-w-0">
-                <dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}</dt>
-                <dd className="mt-0.5 break-words text-sm font-medium text-slate-800">{value || 'Not recorded'}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-        <section className="mt-4 rounded-xl border border-slate-200">
-          <div className="border-b border-slate-100 bg-slate-50 px-4 py-2">
-            <h3 className="text-sm font-bold text-slate-900">Current Visit & Handover</h3>
-          </div>
-          <dl className="grid gap-x-5 gap-y-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
-            {visitFields.map(([label, value]) => (
-              <div key={label} className="min-w-0">
-                <dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}</dt>
-                <dd className="mt-0.5 break-words text-sm font-medium text-slate-800">{value || 'Not recorded'}</dd>
-              </div>
-            ))}
-          {queue.cancellationReason && (
-            <div className="sm:col-span-2 lg:col-span-3">
-              <dt className="text-xs font-medium text-slate-500">Cancellation reason</dt>
-              <dd className="mt-1 text-sm font-medium text-slate-800">{queue.cancellationReason}</dd>
-            </div>
-          )}
-          </dl>
-        </section>
-        <section className="mt-5">
-          <div className="flex flex-wrap items-end justify-between gap-2">
+    <>
+      <style>{`
+        @media print {
+          body * { visibility: hidden !important; }
+          .queue-print-document, .queue-print-document * { visibility: visible !important; }
+          .queue-print-document { position: absolute; inset: 0 auto auto 0; display: block !important; width: 100%; padding: 16px; }
+          .queue-print-page { margin: 0 auto !important; max-width: 100% !important; break-after: page; page-break-after: always; }
+          .queue-print-page:last-child { break-after: auto; page-break-after: auto; }
+          .queue-details-no-print { display: none !important; }
+          .queue-print-document img { visibility: visible !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        }
+      `}</style>
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="presentation" onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}>
+        <section role="dialog" aria-modal="true" aria-labelledby="queue-details-title" className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6">
+          <div className="queue-details-no-print flex items-start justify-between gap-4">
             <div>
-              <p className="text-xs font-bold tracking-wide text-blue-800">FMOH Ver 02/02</p>
-              <h3 className="mt-0.5 font-semibold text-slate-900">Patient Card History</h3>
+              <p className="text-xs font-bold tracking-wide text-blue-800">MEKDELA AMBA UNIVERSITY</p>
+              <h2 id="queue-details-title" className="mt-1 text-xl font-bold text-slate-900">Individual Folder &amp; Patient Card</h2>
+              <p className="mt-1 text-xs text-slate-500">FMOH ver 02/02 · Queue {queue.queueNumber || '—'}</p>
             </div>
-            {history && <p className="text-xs text-slate-500">{history.totalVisits || 0} previous visits</p>}
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-3 py-2 text-sm font-semibold text-white hover:bg-teal-800">
+                <Printer size={16} aria-hidden="true" /> Print Folder &amp; Card
+              </button>
+              <button type="button" onClick={onClose} aria-label="Close queue details" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button>
+            </div>
           </div>
-          {historyLoading && <p className="mt-3 text-sm text-slate-500">Loading folder history…</p>}
-          {historyError && <p role="alert" className="mt-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{historyError}</p>}
-          {history?.clinicalRecordsRestricted && (
-            <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
-              Clinical notes and diagnoses require clinical-record access; visit dates and room status are still available.
-            </p>
-          )}
-          {history && !historyLoading && (
-            (history.history || []).length === 0
-              ? <p className="mt-3 rounded-lg border border-dashed border-slate-300 p-4 text-sm text-slate-500">No prior visits are recorded.</p>
-              : <div className="mt-3 overflow-x-auto rounded-lg border border-slate-200">
-                <table className="w-full min-w-[760px] text-left text-xs">
-                  <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-600">
+          <div className="queue-print-document space-y-4">
+            <section className="queue-print-page mt-5 border-2 border-slate-700 bg-[#fffdf7] p-4 text-slate-950 sm:p-7">
+              <header className="border-b border-slate-600 pb-4 text-center">
+                <QueueFolderLogo />
+                <h3 className="mt-2 text-sm font-extrabold tracking-wide sm:text-base">MEKDELA AMBA UNIVERSITY</h3>
+                <p className="mt-2 text-lg font-black tracking-wide">INDIVIDUAL FOLDER</p>
+                <p className="mt-1 text-[10px] font-semibold text-slate-600">FMHO ver 02/02 · Student Health Service · Card Room</p>
+              </header>
+              <dl className="mt-3 grid gap-x-7 sm:grid-cols-2">
+                {folderFields.map(([label, value]) => (
+                  <div key={label} className="flex min-h-10 min-w-0 items-end gap-2 border-b border-slate-500 py-2">
+                    <dt className="shrink-0 text-[9px] font-semibold uppercase text-slate-700 sm:text-[10px]">{label}</dt>
+                    <dd className="min-w-0 flex-1 break-words text-xs font-semibold text-slate-950 sm:text-sm">{value || ''}</dd>
+                  </div>
+                ))}
+              </dl>
+              <p className="mt-5 text-right text-[9px] font-bold tracking-wide">FMHO ver 02/02</p>
+            </section>
+            <section className="queue-details-no-print mt-4 rounded-xl border border-slate-200">
+              <div className="border-b border-slate-100 bg-slate-50 px-4 py-2">
+                <h3 className="text-sm font-bold text-slate-900">Current Visit &amp; Handover</h3>
+              </div>
+              <dl className="grid gap-x-5 gap-y-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
+                {visitFields.map(([label, value]) => (
+                  <div key={label} className="min-w-0">
+                    <dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}</dt>
+                    <dd className="mt-0.5 break-words text-sm font-medium text-slate-800">{value || 'Not recorded'}</dd>
+                  </div>
+                ))}
+                {queue.cancellationReason && (
+                  <div className="sm:col-span-2 lg:col-span-3">
+                    <dt className="text-xs font-medium text-slate-500">Cancellation reason</dt>
+                    <dd className="mt-1 text-sm font-medium text-slate-800">{queue.cancellationReason}</dd>
+                  </div>
+                )}
+              </dl>
+            </section>
+            <section className="queue-print-page mt-5 border-2 border-slate-700 bg-[#fffdf7] p-3 text-slate-950 sm:p-5">
+              <header className="border-b border-slate-600 pb-3 text-center">
+                <QueueFolderLogo />
+                <h3 className="mt-2 text-sm font-extrabold tracking-wide">MEKDELA AMBA UNIVERSITY</h3>
+                <p className="mt-1 text-xs font-bold tracking-widest">PATIENT CARD</p>
+                <p className="mt-1 text-[9px] font-semibold text-slate-700">FMOH Ver 02/02 Federal · Inside Individual Folder</p>
+                {history && (
+                  <p className="mt-1 text-[9px] text-slate-600">
+                    {history.totalVisits || 0} {history.totalVisits === 1 ? 'recorded visit' : 'recorded visits'}
+                  </p>
+                )}
+              </header>
+              <dl className="mt-3 grid grid-cols-2 border border-slate-700 sm:grid-cols-4">
+                {[
+                  ['MEDICAL RECORD NUMBER', folder.medicalRecordNumber || folder.patientId || queue.patientId],
+                  ['NAME', fullName],
+                  ['AGE', folder.age == null ? '' : `${folder.age} years`],
+                  ['SEX', folder.sex],
+                ].map(([label, value]) => (
+                  <div key={label} className="min-w-0 border-b border-r border-slate-400 px-2 py-2 last:border-r-0 sm:border-b-0">
+                    <dt className="text-[9px] font-bold tracking-wide text-slate-600">{label}</dt>
+                    <dd className="mt-1 min-h-4 break-words text-xs font-semibold text-slate-900">{value || ''}</dd>
+                  </div>
+                ))}
+              </dl>
+              {historyLoading && <p className="queue-details-no-print mt-3 text-sm text-slate-500">Loading Patient Card history…</p>}
+              {historyError && <p role="alert" className="queue-details-no-print mt-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{historyError}</p>}
+              {history?.clinicalRecordsRestricted && (
+                <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  Clinical notes and diagnoses require clinical-record access; visit dates remain available.
+                </p>
+              )}
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full min-w-[480px] border-collapse text-left">
+                  <thead>
                     <tr>
-                      {['Date (DD/MM/YY)', 'Room', 'Encounter Notes', 'Main Dx', 'Other Diagnosis', 'HMIS Dx', 'Provider / Status'].map((label) => (
-                        <th key={label} className="border-b border-slate-200 px-3 py-2 font-bold">{label}</th>
-                      ))}
+                      <th className="w-[20%] select-none border border-slate-600 px-2 py-1.5 text-[9px] font-bold text-slate-800">Date (DD/MM/YY)</th>
+                      <th className="select-none border border-slate-600 px-2 py-1.5 text-[9px] font-bold text-slate-800">Clinical / Encounter Notes</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {(history.history || []).map((visit) => (
-                      <tr key={visit.id} className="align-top">
-                        <td className="whitespace-nowrap px-3 py-2 font-semibold text-slate-700">{formatPatientCardDate(visit.encounterDate || visit.visitDate)}</td>
-                        <td className="px-3 py-2 text-slate-700">{departmentLabel(visit.roomName || visit.department) || 'Clinic visit'}</td>
-                        <td className="max-w-64 px-3 py-2 text-slate-700">
-                          {history.clinicalRecordsRestricted
-                            ? 'Restricted'
-                            : <div className="space-y-1">
-                              <p><span className="font-semibold">Chief Complaint:</span> {visit.chiefComplaint || '—'}</p>
-                              <p><span className="font-semibold">Notes:</span> {visit.encounterNotes || '—'}</p>
-                            </div>}
+                  <tbody>
+                    {historyLoading || historyError || !history || cardHistory.length === 0 ? (
+                      <tr>
+                        <td className="h-8 border border-slate-600 px-2 text-[10px] text-slate-600">
+                          {cardHistory.length ? '' : '—'}
                         </td>
-                        <td className="max-w-40 px-3 py-2 font-medium text-slate-700">{history.clinicalRecordsRestricted ? 'Restricted' : String(visit.mainDx || visit.diagnosis || '—').toUpperCase()}</td>
-                        <td className="max-w-40 px-3 py-2 font-medium text-slate-700">{history.clinicalRecordsRestricted ? 'Restricted' : String(visit.otherDiagnosis || '—').toUpperCase()}</td>
-                        <td className="max-w-40 px-3 py-2 font-medium text-slate-700">{history.clinicalRecordsRestricted ? 'Restricted' : String(visit.hmisDx || visit.hmisDiagnosis || '—').toUpperCase()}</td>
-                        <td className="px-3 py-2 text-slate-700">
-                          {!history.clinicalRecordsRestricted && <p>{visit.providerName || visit.provider || 'Provider not recorded'}</p>}
-                          <p className="mt-1 text-[10px] text-slate-500">{statusLabel(visit.queue?.status || visit.status, visit.roomName || visit.department)}</p>
+                        <td className="border border-slate-600 px-2 py-2 text-[10px] text-slate-600">
+                          {historyLoading ? 'Loading Patient Card history…'
+                            : historyError ? 'Patient Card history could not be loaded.'
+                              : history?.clinicalRecordsRestricted ? 'Clinical details restricted.'
+                                : 'No Patient Card encounters have been recorded in this folder.'}
                         </td>
+                      </tr>
+                    ) : cardHistory.map((visit) => {
+                      const examination = visit.examination && typeof visit.examination === 'object'
+                        ? visit.examination
+                        : {};
+                      const vitals = examination.vitals && typeof examination.vitals === 'object'
+                        ? Object.entries(examination.vitals)
+                            .filter(([, value]) => value !== null && value !== undefined && value !== '')
+                            .map(([label, value]) => `${label}: ${value}`)
+                            .join(' · ')
+                        : '';
+                      const noteFields = [
+                        ['Chief Complaint', visit.chiefComplaint || examination.chiefComplaint],
+                        ['HPI', examination.historyOfPresentIllness],
+                        ['Encounter Notes', visit.encounterNotes || examination.encounterNotes],
+                        ['Main Dx', visit.mainDx || visit.diagnosis],
+                        ['Other Dx', visit.otherDiagnosis],
+                        ['Treatment', visit.treatment],
+                        ['HMIS Dx', visit.hmisDx || visit.hmisDiagnosis],
+                        ['Physical Examination', examination.physicalExamination],
+                        ['Vital Signs', vitals],
+                        ['Provider', visit.providerName || visit.provider],
+                      ].filter(([, value]) => value !== null && value !== undefined && String(value).trim());
+                      const visitStatus = String(visit.queue?.status || visit.status || '')
+                        .toLowerCase()
+                        .replace(/[\s-]+/g, '_');
+                      const hasClinicalDetails = noteFields.some(([label]) => label !== 'Provider');
+                      const isPendingRouteWithoutNotes = [
+                        'waiting',
+                        'called',
+                        'routed',
+                        'sent_to_examination',
+                        'in_progress',
+                      ].includes(visitStatus) && !hasClinicalDetails;
+                      return (
+                        <tr key={visit.id} className="break-inside-avoid align-top">
+                          <td className="select-none whitespace-nowrap border border-slate-600 px-2 py-2 text-[10px] font-semibold">
+                            {formatPatientCardDate(visit.encounterDate || visit.visitDate)}
+                          </td>
+                          <td className="border border-slate-600 px-2 py-2">
+                            {!isPendingRouteWithoutNotes && (
+                              <>
+                                <dl className="mb-1 flex flex-wrap gap-x-3 gap-y-1 text-[9px] text-slate-600">
+                                  <div><dt className="inline font-bold">Room: </dt><dd className="inline">{departmentLabel(visit.roomName || visit.department) || 'Clinic visit'}</dd></div>
+                                  <div><dt className="inline font-bold">Status: </dt><dd className="inline">{statusLabel(visit.queue?.status || visit.status, visit.roomName || visit.department)}</dd></div>
+                                </dl>
+                                {history.clinicalRecordsRestricted ? (
+                                  <span className="text-[10px] text-slate-500">Clinical details restricted</span>
+                                ) : noteFields.length ? (
+                                  <dl className="space-y-1">
+                                    {noteFields.map(([label, value]) => (
+                                      <div key={label}>
+                                        <dt className="inline text-[8px] font-bold text-slate-700">{label}: </dt>
+                                        <dd className="inline whitespace-pre-wrap break-words text-[9px] font-medium uppercase text-slate-950">{String(value)}</dd>
+                                      </div>
+                                    ))}
+                                  </dl>
+                                ) : (
+                                  <span className="text-[10px] text-slate-500">Clinical encounter notes have not been recorded yet.</span>
+                                )}
+                              </>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {Array.from({ length: Math.max(0, 7 - cardHistory.length) }, (_, index) => (
+                      <tr key={`blank-card-line-${index}`}>
+                        <td className="h-8 border border-slate-600 px-2" aria-label="Blank encounter date line" />
+                        <td className="h-8 border border-slate-600 px-2" aria-label="Blank encounter note line" />
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-          )}
+              <footer className="mt-3 border-t border-slate-500 pt-2 text-[8px] leading-3.5 text-slate-800">
+                <p className="font-bold">Notes: Encounter notes must include:</p>
+                <ol className="list-decimal space-y-0.5 pl-4">
+                  <li>Main diagnosis, written as Main Dx, followed by diagnosis according to the provider&apos;s clinical judgment.</li>
+                  <li>Other diagnosis, if any.</li>
+                  <li>HMIS disease classification, written as HMIS Dx, corresponding to the Main Dx. It must be assigned by the health professional and written clearly in capital letters.</li>
+                </ol>
+                <p className="mt-1">Time may be written with date when required.</p>
+                <p className="mt-1 text-right font-bold">FMOH Ver 02/02 Federal</p>
+              </footer>
+            </section>
+          </div>
+          <div className="queue-details-no-print mt-6 flex justify-end">
+            <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Close</button>
+          </div>
         </section>
-        <div className="mt-6 flex justify-end">
-          <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Close</button>
-        </div>
-      </section>
-    </div>
+      </div>
+    </>
   );
 }
 

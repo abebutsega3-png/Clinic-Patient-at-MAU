@@ -11,7 +11,6 @@ import {
   Check,
   ChevronRight,
   Clock3,
-  FolderOpen,
   FlaskConical,
   HeartPulse,
   Info,
@@ -26,7 +25,7 @@ import {
 import { useAuth } from '../context/AuthContext.jsx';
 import MyAttendance from '../Dispensary Room/MyAttendance.jsx';
 import StaffAnnouncements from '../ClinicStudentHead/StaffAnnouncements.jsx';
-import PatientExaminationDiagnosis from './PatientExaminationDiagnosis.jsx';
+import Consultation from './Consultation.jsx';
 import PatientQueue from './PatientQueue.jsx';
 import LabRequestForm from './LabRequestForm.jsx';
 import PrescriptionPaper from './PrescriptionPaper.jsx';
@@ -66,24 +65,62 @@ const formatClinicDate = (value) => {
     ? value
     : new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long', year: 'numeric' }).format(date);
 };
+const validHivTargetPopulationCodes = new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']);
 const getConsultationPayload = (form) => {
   const formData = new FormData(form);
   const referred = formData.get('isReferred') === 'on';
-  const duration = String(formData.get('duration') || '').trim();
+  const durationValue = String(formData.get('durationValue') || '').trim();
+  const durationUnit = String(formData.get('durationUnit') || '').trim();
+  const duration = [durationValue, durationUnit].filter(Boolean).join(' ');
+  const historyOfPresentIllnessDetails = {
+    onset: String(formData.get('hpiOnset') || '').trim(),
+    progression: String(formData.get('hpiProgression') || '').trim(),
+    location: String(formData.get('hpiLocation') || '').trim(),
+    severity: String(formData.get('hpiSeverity') || '').trim(),
+    associatedSymptoms: String(formData.get('hpiAssociatedSymptoms') || '').trim(),
+    priorActions: String(formData.get('hpiPriorActions') || '').trim(),
+  };
+  const regionalExamination = {
+    heent: String(formData.get('examHeent') || '').trim(),
+    chestLungs: String(formData.get('examChestLungs') || '').trim(),
+    cvs: String(formData.get('examCvs') || '').trim(),
+    abdomen: String(formData.get('examAbdomen') || '').trim(),
+    skinExtremitiesCns: String(formData.get('examSkinExtremitiesCns') || '').trim(),
+  };
+  const systemExamination = Object.entries(regionalExamination)
+    .filter(([, value]) => value)
+    .map(([system, value]) => `${system}: ${value}`)
+    .join('\n');
   const physicalExamination = [
     ['General Appearance', formData.get('generalAppearance')],
-    ['System Examination', formData.get('systemExamination')],
-    ['Physical Findings', formData.get('physicalExamination')],
+    ['HEENT', regionalExamination.heent],
+    ['Chest/Lungs', regionalExamination.chestLungs],
+    ['CVS', regionalExamination.cvs],
+    ['Abdomen', regionalExamination.abdomen],
+    ['Skin/Extremities/CNS', regionalExamination.skinExtremitiesCns],
+    ['Other Physical Findings', formData.get('physicalExamination')],
   ]
     .filter(([, value]) => String(value || '').trim())
     .map(([label, value]) => `${label}: ${String(value).trim()}`)
     .join('\n');
+  const historyOfPresentIllness = [
+    ['Onset', historyOfPresentIllnessDetails.onset],
+    ['Progression', historyOfPresentIllnessDetails.progression],
+    ['Location', historyOfPresentIllnessDetails.location],
+    ['Severity', historyOfPresentIllnessDetails.severity],
+    ['Associated Symptoms', historyOfPresentIllnessDetails.associatedSymptoms],
+    ['Prior Actions', historyOfPresentIllnessDetails.priorActions],
+  ]
+    .filter(([, value]) => value)
+    .map(([label, value]) => `${label}: ${value}`)
+    .join('\n');
   return {
     chiefComplaint: formData.get('chiefComplaint'),
     duration,
-    historyOfPresentIllness: [
-      String(formData.get('historyOfPresentIllness') || '').trim(),
-    ].filter(Boolean).join('\n'),
+    durationValue,
+    durationUnit,
+    historyOfPresentIllness,
+    historyOfPresentIllnessDetails,
     pastMedicalHistory: formData.get('pastMedicalHistory') || '',
     medicationHistory: formData.get('medicationHistory') || '',
     allergyHistory: formData.get('allergyHistory') || '',
@@ -92,10 +129,18 @@ const getConsultationPayload = (form) => {
     clinicalImpression: formData.get('clinicalImpression'),
     treatmentPlan: formData.get('treatmentPlan'),
     physicalExamination,
+    systemExamination,
+    generalAppearance: formData.get('generalAppearance'),
+    physicalExaminationDetails: {
+      generalAppearance: String(formData.get('generalAppearance') || '').trim(),
+      ...regionalExamination,
+      additionalFindings: String(formData.get('physicalExamination') || '').trim(),
+    },
     reviewOfSystem: formData.get('reviewOfSystem'),
     diagnosis: formData.get('diagnosis'),
     otherDiagnosis: formData.get('otherDiagnosis'),
     hmisDiagnosis: formData.get('hmisDiagnosis'),
+    hmisCategory: formData.get('hmisCategory'),
     doctorNotes: formData.get('doctorNotes'),
     patientCondition: formData.get('patientCondition') || '',
     disposition: formData.get('disposition') || '',
@@ -103,7 +148,9 @@ const getConsultationPayload = (form) => {
     followUpInstructions: formData.get('followUpInstructions') || '',
     prescriptionPatientType: formData.get('prescriptionPatientType') || 'outpatient',
     vitals: {
-      bloodPressure: formData.get('bloodPressure'),
+      bloodPressure: [formData.get('systolic'), formData.get('diastolic')].filter(Boolean).join('/'),
+      systolic: formData.get('systolic'),
+      diastolic: formData.get('diastolic'),
       temperature: formData.get('temperature'),
       pulse: formData.get('pulse'),
       respiratoryRate: formData.get('respiratoryRate') || formData.get('rr'),
@@ -123,14 +170,14 @@ const getConsultationPayload = (form) => {
       roadTrafficAccident: Boolean(formData.get('rtaType') && formData.get('rtaType') !== 'None'),
       hivTestOffered: formData.get('hivTestOffered') === 'on',
       hivTestPerformed: formData.get('hivTestPerformed') === 'on',
-      hivTargetCode: formData.get('hivTargetCode'),
-      hivTestResult: formData.get('hivTestResult'),
+      hivTargetCode: formData.get('hivTargetCode') || '',
+      hivTestResult: formData.get('hivTestResult') || '',
       screenedForTb: formData.get('screenedForTb') === 'on',
       tbScreened: formData.get('screenedForTb') === 'on',
-      tbScreeningResult: formData.get('tbScreeningResult'),
-      tbDiagnosticCode: formData.get('tbDiagnosticCode'),
-      tbResultCode: formData.get('tbResultCode'),
-      referredCode: formData.get('referredCode'),
+      tbScreeningResult: formData.get('tbScreeningResult') || '',
+      tbDiagnosticCode: formData.get('tbDiagnosticCode') || '',
+      tbResultCode: formData.get('tbResultCode') || '',
+      referredCode: formData.get('referredCode') || '',
       died: formData.get('died') === 'on',
     },
     referral: referred ? {
@@ -177,18 +224,15 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
   const [notice, setNotice] = useState('');
   const [busyQueueId, setBusyQueueId] = useState('');
   const [selectedQueueId, setSelectedQueueId] = useState('');
+  const [completedConsultationId, setCompletedConsultationId] = useState('');
   const [queueSearch, setQueueSearch] = useState('');
   const [queueStatus, setQueueStatus] = useState('all');
-  const [queuePriority, setQueuePriority] = useState('all');
-  const [queueVisitType, setQueueVisitType] = useState('all');
-  const [queueSort, setQueueSort] = useState('queueNumber');
   const [queuePage, setQueuePage] = useState(1);
   const [patientSearch, setPatientSearch] = useState('');
   const [patientResults, setPatientResults] = useState([]);
   const [selectedPatient, setSelectedPatient] = useState(null);
   const [patientHistory, setPatientHistory] = useState(null);
   const [activePatientHistoryState, setActivePatientHistory] = useState({ patientId: '', data: null });
-  const [selectedQueueHistoryState, setSelectedQueueHistory] = useState({ patientId: '', data: null, loading: false });
   const [savingVisit, setSavingVisit] = useState(false);
   const [selectedPrescriptionHistoryId, setSelectedPrescriptionHistoryId] = useState('');
   const [navbarLanguage, setNavbarLanguage] = useState(
@@ -280,9 +324,16 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
 
   const refreshDashboard = useEffectEvent(loadDashboard);
 
-  const getCurrentQueueVisit = () => queue.find((patient) => (
-    patient.id === selectedQueueId && patient.status === 'in_progress'
-  )) || queue.find((patient) => patient.status === 'in_progress');
+  const getCurrentQueueVisit = () => {
+    const selected = queue.find((patient) => patient.id === selectedQueueId);
+    if (
+      selected?.status === 'in_progress'
+      || (selected?.id === completedConsultationId && selected.status === 'completed')
+    ) {
+      return selected;
+    }
+    return queue.find((patient) => patient.status === 'in_progress');
+  };
   const activeConsultation = getCurrentQueueVisit();
   const activePatientRecordId = activeConsultation?.patientRecordId || '';
   const activePatientHistory = activePatientHistoryState.patientId === activePatientRecordId
@@ -303,6 +354,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     socket?.on('clinic:referral-updated', refresh);
     socket?.on('queue:updated', refresh);
     socket?.on('patient:routed', refresh);
+    socket?.on('patient:routed-to-exam', refresh);
     socket?.on('lab:result-ready', refresh);
       socket?.on('lab:order-created', refresh);
       socket?.on('consultation:completed', refresh);
@@ -318,6 +370,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       socket?.off('clinic:referral-updated', refresh);
       socket?.off('queue:updated', refresh);
       socket?.off('patient:routed', refresh);
+      socket?.off('patient:routed-to-exam', refresh);
       socket?.off('lab:result-ready', refresh);
       socket?.off('lab:order-created', refresh);
       socket?.off('consultation:completed', refresh);
@@ -462,33 +515,23 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     .slice(0, 5);
   const filteredQueue = queue.filter((patient) => {
     const search = queueSearch.trim().toLowerCase();
-    const matchesSearch = !search || [patient.name, patient.patientId, patient.cardNumber, patient.studentId, patient.queueNumber]
+    const matchesSearch = !search || [patient.name, patient.patientId, patient.cardNumber, patient.studentId]
       .some((value) => String(value || '').toLowerCase().includes(search));
     const matchesStatus = queueStatus === 'all'
-      || (queueStatus === 'waiting' && patient.status === 'sent_to_examination' && !patient.labResultReady)
-      || (queueStatus === 'called' && patient.status === 'called')
-      || (queueStatus === 'lab_pending' && patient.labPending)
-      || (queueStatus === 'lab_result_ready' && patient.labResultReady)
+      || (queueStatus === 'waiting' && ['sent_to_examination', 'called', 'no_show'].includes(patient.status))
       || (queueStatus === 'in_progress' && patient.status === 'in_progress')
-      || (queueStatus === 'no_show' && patient.status === 'no_show')
       || (queueStatus === 'completed' && patient.status === 'completed');
-    const matchesPriority = queuePriority === 'all'
-      || (queuePriority === 'emergency' && patient.emergency)
-      || (queuePriority === 'urgent' && !patient.emergency && patient.priority?.toLowerCase() === 'urgent')
-      || (queuePriority === 'normal' && !patient.emergency && patient.priority?.toLowerCase() === 'normal');
-    const matchesVisitType = queueVisitType === 'all' || patient.visitType === queueVisitType;
-    return matchesSearch && matchesStatus && matchesPriority && matchesVisitType;
+    return matchesSearch && matchesStatus;
   });
-  const matchingQueue = [...filteredQueue].sort((first, second) => {
-    if (queueSort === 'priority') {
-      const priorityRank = (patient) => patient.emergency ? 0
-        : patient.priority === 'Urgent' ? 1
-          : 2;
-      return priorityRank(first) - priorityRank(second)
-        || String(first.queueNumber || '').localeCompare(String(second.queueNumber || ''), undefined, { numeric: true, sensitivity: 'base' });
-    }
-    return String(first.queueNumber || '').localeCompare(String(second.queueNumber || ''), undefined, { numeric: true, sensitivity: 'base' });
-  });
+  const arrivalTime = (patient) => {
+    const value = patient.arrivedAt || patient.arrivalTime || patient.createdAt;
+    const timestamp = value ? new Date(value).getTime() : Number.POSITIVE_INFINITY;
+    return Number.isNaN(timestamp) ? Number.POSITIVE_INFINITY : timestamp;
+  };
+  const matchingQueue = [...filteredQueue].sort((first, second) =>
+    arrivalTime(first) - arrivalTime(second)
+    || String(first.queueNumber || '').localeCompare(String(second.queueNumber || ''), undefined, { numeric: true, sensitivity: 'base' })
+  );
   const queuePageSize = 10;
   const queuePageCount = Math.max(1, Math.ceil(matchingQueue.length / queuePageSize));
   const queuePageRows = matchingQueue.slice((queuePage - 1) * queuePageSize, queuePage * queuePageSize);
@@ -496,47 +539,24 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     || activeQueue[0]
     || queue[0]
     || null;
-  const emergencyPatient = activeQueue.find((patient) => patient.emergency) || null;
-  const selectedPatientRecordId = String(selectedQueuePatient?.patientRecordId?._id || selectedQueuePatient?.patientRecordId || '');
-  const selectedQueueHistory = selectedQueueHistoryState.patientId === selectedPatientRecordId
-    ? selectedQueueHistoryState.data
-    : null;
-  const selectedPatientVisits = selectedQueueHistory?.visits || (selectedPatientRecordId
-    ? visits.filter((visit) => String(visit.patientRecordId?._id || visit.patientRecordId || '') === selectedPatientRecordId)
-    : []);
-  const selectedVisit = selectedPatientVisits.find((visit) => String(visit._id) === String(selectedQueuePatient?.visitId))
-    || selectedPatientVisits[0]
-    || null;
-  const previousPatientVisits = selectedPatientVisits
-    .filter((visit) => String(visit._id) !== String(selectedVisit?._id))
-    .slice(0, 3);
-  const loadSelectedQueueHistory = useEffectEvent(async (patientRecordId) => {
-    setSelectedQueueHistory({ patientId: patientRecordId, data: null, loading: true });
-    try {
-      const data = await request(`/patients/${patientRecordId}/history`);
-      setSelectedQueueHistory({ patientId: patientRecordId, data, loading: false });
-    } catch (historyError) {
-      setSelectedQueueHistory({ patientId: patientRecordId, data: null, loading: false });
-      setError(historyError.message || 'Unable to load the selected patient history.');
-    }
-  });
-
-  useEffect(() => {
-    if (!['Patient Queue', 'OPD Register'].includes(activeItem) || !token || !selectedPatientRecordId) return undefined;
-    const timer = window.setTimeout(() => void loadSelectedQueueHistory(selectedPatientRecordId), 0);
-    return () => window.clearTimeout(timer);
-  }, [activeItem, token, selectedPatientRecordId]);
-
   const runQueueAction = async (patient, action) => {
-    if (action === 'call') setSelectedQueueId(patient.id);
+    if (action === 'call' || action === 'start') setSelectedQueueId(patient.id);
+    if (action === 'start') setCompletedConsultationId('');
     setBusyQueueId(patient.id);
     setError('');
     setNotice('');
     try {
       await request(`/queue/${patient.id}`, { method: 'PATCH', body: JSON.stringify({ action }) });
-      setNotice(action === 'call' ? `${patient.name} called for consultation.` : action === 'skip' ? `${patient.name} moved to the end of the queue.` : `${patient.name} returned to the queue.`);
+      const actionNotices = {
+        call: `${patient.name} called for consultation.`,
+        start: `${patient.name} is now in consultation.`,
+        skip: `${patient.name} marked as no-show.`,
+        recall: `${patient.name} recalled to the queue.`,
+        escalate: `${patient.name} escalated to Emergency.`,
+      };
+      setNotice(actionNotices[action] || 'Queue updated.');
       await loadDashboard();
-      if (action === 'start') onNavigate?.('Patient Examination');
+      if (action === 'start') onNavigate?.('In Consultation');
     } catch (actionError) {
       setError(actionError.message || 'Unable to update the queue.');
     } finally {
@@ -556,15 +576,22 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       return;
     }
     setSelectedQueueId(patient.id);
-    if (patient.status === 'sent_to_examination') {
-      void runQueueAction(patient, 'call');
+    if (patient.status !== 'completed') setCompletedConsultationId('');
+    if (['sent_to_examination', 'called'].includes(patient.status)) {
+      void runQueueAction(patient, 'start');
       return;
     }
     if (patient.status === 'in_progress') {
-      onNavigate?.('Patient Examination');
+      onNavigate?.('In Consultation');
       return;
     }
     setNotice('This examination is already completed.');
+  };
+
+  const closeActiveConsultation = () => {
+    setCompletedConsultationId('');
+    setSelectedQueueId('');
+    onNavigate?.('Patient Queue');
   };
 
   const searchPatients = async (event) => {
@@ -583,22 +610,6 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       const result = await request(`/patients/${patient._id}/history`);
       setSelectedPatient(result.patient);
       setPatientHistory(result);
-    } catch (historyError) {
-      setError(historyError.message || 'Unable to load patient history.');
-    }
-  };
-
-  const viewQueueMedicalHistory = async (patient) => {
-    const patientRecordId = String(patient?.patientRecordId?._id || patient?.patientRecordId || '');
-    if (!patientRecordId) {
-      setError('This queue entry has no linked medical record.');
-      return;
-    }
-    try {
-      const result = await request(`/patients/${patientRecordId}/history`);
-      setSelectedPatient(result.patient);
-      setPatientHistory(result);
-      onNavigate?.('Patient Records / History');
     } catch (historyError) {
       setError(historyError.message || 'Unable to load patient history.');
     }
@@ -635,8 +646,9 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       } else {
         setNotice(`Examination saved and OPD register updated for ${visit.name}.`);
       }
+      setCompletedConsultationId(visit.id);
       await loadDashboard();
-      onNavigate?.('Patient Queue');
+      onNavigate?.('In Consultation');
       return true;
     } catch (saveError) {
       setError(saveError.message || 'Unable to save the examination.');
@@ -667,11 +679,50 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     }
   };
 
+  const handleRouteConsultation = async (routeAction, form) => {
+    const visit = getCurrentQueueVisit();
+    const routeTargets = {
+      lab: 'Laboratory Requests',
+      prescription: 'Prescription & Orders',
+      referral: 'Department Routing & Referrals',
+    };
+    if (!visit || !form || !routeTargets[routeAction]) {
+      setError('Unable to route this consultation. Refresh the patient queue and try again.');
+      return false;
+    }
+
+    setSavingVisit(true);
+    setError('');
+    setNotice('');
+    try {
+      await request(`/visits/${visit.visitId}/examination/draft`, {
+        method: 'PATCH',
+        body: JSON.stringify({ ...getConsultationPayload(form), routeAction }),
+      });
+      setNotice(`Examination progress saved. Opening ${routeTargets[routeAction]}.`);
+      await loadDashboard();
+      onNavigate?.(routeTargets[routeAction]);
+      return true;
+    } catch (routeError) {
+      setError(routeError.message || 'Unable to route the consultation.');
+      return false;
+    } finally {
+      setSavingVisit(false);
+    }
+  };
+
   const handleSubmitPrescription = async (prescription) => {
     const visit = getCurrentQueueVisit();
     if (!visit) {
       setError('Call a patient into consultation before submitting a prescription.');
       return;
+    }
+    const visitRecord = visits.find((record) => String(record._id) === visit.visitId);
+    const hivTargetCode = visitRecord?.examination?.opd?.hivTargetCode
+      || visit.examination?.opd?.hivTargetCode;
+    if (!validHivTargetPopulationCodes.has(hivTargetCode)) {
+      setError('Select a valid HIV target population category.');
+      return false;
     }
     setSavingVisit(true);
     setError('');
@@ -903,7 +954,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
         loading={loading}
         error={error}
         notice={notice}
-        onOpenConsultation={() => onNavigate?.('Patient Examination')}
+        onOpenConsultation={() => onNavigate?.('In Consultation')}
       />
     );
   }
@@ -932,12 +983,6 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
         setQueueSearch={setQueueSearch}
         queueStatus={queueStatus}
         setQueueStatus={setQueueStatus}
-        queuePriority={queuePriority}
-        setQueuePriority={setQueuePriority}
-        queueVisitType={queueVisitType}
-        setQueueVisitType={setQueueVisitType}
-        queueSort={queueSort}
-        setQueueSort={setQueueSort}
         queuePage={queuePage}
         queuePageCount={queuePageCount}
         queuePageSize={queuePageSize}
@@ -945,14 +990,8 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
         selectedQueueId={selectedQueueId}
         onSelectQueuePatient={setSelectedQueueId}
         selectedQueuePatient={selectedQueuePatient}
-        selectedQueueHistory={selectedQueueHistory}
-        selectedQueueHistoryLoading={selectedQueueHistoryState.patientId === selectedPatientRecordId && selectedQueueHistoryState.loading}
-        previousPatientVisits={previousPatientVisits}
-        emergencyPatient={emergencyPatient}
         busyQueueId={busyQueueId}
-        onViewMedicalHistory={viewQueueMedicalHistory}
         onStartSelectedConsultation={startSelectedConsultation}
-        onCallPatient={(patient) => void runQueueAction(patient, 'call')}
         onSkipPatient={(patient) => void runQueueAction(patient, 'skip')}
         onRecallPatient={(patient) => void runQueueAction(patient, 'recall')}
         onEscalatePatient={(patient) => void runQueueAction(patient, 'escalate')}
@@ -960,7 +999,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     );
   }
 
-  if (['Current Consultation', 'Patient Examination', 'Patient Examination & Diagnosis', 'Treatment & Procedures'].includes(activeItem)) {
+  if (['Current Consultation', 'Patient Examination', 'Patient Examination & Diagnosis', 'In Consultation', 'Treatment & Procedures'].includes(activeItem)) {
     const currentVisit = activeQueueVisit;
     const consultationPatient = currentVisit ? {
       ...currentVisit,
@@ -972,7 +1011,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       patientId: activeSavedVisit?.patientRecordId?.cardNumber || currentVisit.cardNumber || currentVisit.patientId,
     } : null;
     return (
-      <PatientExaminationDiagnosis
+      <Consultation
         key={currentVisit?.visitId || currentVisit?.id || 'no-active-consultation'}
         patient={consultationPatient}
         history={activePatientHistory}
@@ -980,7 +1019,12 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
         alerts={alerts}
         onSave={handleSaveExamination}
         onDraft={handleSaveDraft}
+        onRoute={handleRouteConsultation}
+        onClearHivTargetError={() => setError((currentError) => (
+          currentError === 'Select a valid HIV target population category.' ? '' : currentError
+        ))}
         onNavigate={onNavigate}
+        onCloseConsultation={closeActiveConsultation}
         onCallPatient={(patient) => void runQueueAction(patient, 'call')}
         doctor={user}
         prescriptionVisit={activePrescriptionVisit}
@@ -1430,7 +1474,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
             <div className="grid grid-cols-2 gap-2 p-3">
               {[
                 ['View Patient Queue', 'Patient Queue'],
-                ['Continue Consultation', 'Patient Examination & Diagnosis'],
+                ['Continue Consultation', 'In Consultation'],
                 ['View Lab Results', 'Laboratory Results'],
                 ['Patient Medical Records', 'Patient Medical Records'],
                 ['Examination Reports', 'Examination Reports'],

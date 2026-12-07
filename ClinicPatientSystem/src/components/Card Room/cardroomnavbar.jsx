@@ -9,6 +9,7 @@ import {
   LogOut,
   Menu,
   Settings,
+  Stethoscope,
   User,
   UserCheck,
 } from 'lucide-react';
@@ -140,6 +141,20 @@ const Navbar = ({ onToggleSidebar }) => {
   const displayName = user?.name || user?.username || 'Card Room User';
   const displayRole = String(user?.activeRole || user?.role || 'Card Room Staff')
     .replace(/[_-]+/g, ' ');
+  const canAccessExaminationRoom = [
+    user?.activeRole,
+    user?.role,
+    ...(Array.isArray(user?.roles) ? user.roles : []),
+    user?.position,
+    user?.department,
+  ]
+    .filter(Boolean)
+    .some((role) => {
+      const normalizedRole = String(role).trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+      return normalizedRole.includes('examination')
+        || normalizedRole.includes('exam room')
+        || normalizedRole.includes('doctor');
+    });
   const isAmharic = language === 'am';
   const unreadCount = notifications.filter((notification) => !notification.readAt).length;
   const attendanceBadge = attendanceStatusError
@@ -297,6 +312,16 @@ const Navbar = ({ onToggleSidebar }) => {
                   <LayoutDashboard size={16} className="text-slate-400" aria-hidden="true" />
                   {isAmharic ? 'ዳሽቦርዴ' : 'My Dashboard'}
                 </Link>
+                {canAccessExaminationRoom && (
+                  <Link
+                    to="/examination-room"
+                    onClick={() => setProfileOpen(false)}
+                    className="flex items-center gap-3 px-4 py-2.5 text-sm font-medium transition hover:bg-slate-50"
+                  >
+                    <Stethoscope size={16} className="text-slate-400" aria-hidden="true" />
+                    Examination Room
+                  </Link>
+                )}
                 <Link
                   to="/card-room/profile"
                   onClick={() => setProfileOpen(false)}

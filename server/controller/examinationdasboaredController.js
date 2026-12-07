@@ -9,6 +9,7 @@ const priorityOrder = { Emergency: 0, Urgent: 1, Normal: 2 };
 
 const isValidRecordId = (value) =>
   typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 128;
+const hivTargetPopulationCodes = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
 
 const attachIdAliases = (record) => {
   if (!record || typeof record !== 'object') return record;
@@ -30,8 +31,8 @@ const incrementQueueCounter = async (key, client = prisma) => {
   return counter.sequence;
 };
 
-const validateOpdFields = (opd = {}) => {
-  if (opd === null || opd === undefined) return '';
+const validateOpdFields = (opd = {}, { requireHivTargetCode = false } = {}) => {
+  if (opd === null || opd === undefined) opd = {};
   if (typeof opd !== 'object' || Array.isArray(opd)) {
     return 'OPD register fields must be provided as an object.';
   }
@@ -57,7 +58,20 @@ const validateOpdFields = (opd = {}) => {
     ],
   ];
   for (const [field, values, message] of choices) {
-    if (opd[field] !== undefined && opd[field] !== '' && !values.includes(opd[field])) {
+    if (field === 'hivTargetCode' && !requireHivTargetCode) continue;
+    if (
+      field === 'hivTargetCode' &&
+      requireHivTargetCode &&
+      !hivTargetPopulationCodes.includes(opd[field])
+    ) {
+      return message;
+    }
+    if (
+      opd[field] !== undefined &&
+      opd[field] !== null &&
+      opd[field] !== '' &&
+      !values.includes(opd[field])
+    ) {
       return message;
     }
   }
@@ -93,16 +107,45 @@ const cleanList = (value, fields, limit, maxEntries = 30) =>
 const getExaminationData = (body = {}, user = {}, enforceUppercaseHmisDx = true) => {
   const referral = body.referral && typeof body.referral === 'object' ? body.referral : {};
   const opd = body.opd && typeof body.opd === 'object' ? body.opd : {};
+  const hpiDetails =
+    body.historyOfPresentIllnessDetails && typeof body.historyOfPresentIllnessDetails === 'object'
+      ? body.historyOfPresentIllnessDetails
+      : {};
+  const physicalExamDetails =
+    body.physicalExaminationDetails && typeof body.physicalExaminationDetails === 'object'
+      ? body.physicalExaminationDetails
+      : {};
 
   return {
     chiefComplaint: trimString(body.chiefComplaint, 1000),
     duration: trimString(body.duration, 200),
+    durationValue: trimString(body.durationValue, 30),
+    durationUnit: trimString(body.durationUnit, 20),
     historyOfPresentIllness: trimString(body.historyOfPresentIllness, 3000),
+    historyOfPresentIllnessDetails: {
+      onset: trimString(hpiDetails.onset, 100),
+      progression: trimString(hpiDetails.progression, 100),
+      location: trimString(hpiDetails.location, 500),
+      severity: trimString(hpiDetails.severity, 50),
+      associatedSymptoms: trimString(hpiDetails.associatedSymptoms, 1500),
+      priorActions: trimString(hpiDetails.priorActions, 1500),
+    },
     pastMedicalHistory: trimString(body.pastMedicalHistory, 3000),
     medicationHistory: trimString(body.medicationHistory, 3000),
     allergyHistory: trimString(body.allergyHistory, 3000),
     familyHistory: trimString(body.familyHistory, 3000),
     physicalExamination: trimString(body.physicalExamination, 3000),
+    generalAppearance: trimString(body.generalAppearance, 500),
+    systemExamination: trimString(body.systemExamination, 3000),
+    physicalExaminationDetails: {
+      generalAppearance: trimString(physicalExamDetails.generalAppearance, 500),
+      heent: trimString(physicalExamDetails.heent, 1000),
+      chestLungs: trimString(physicalExamDetails.chestLungs, 1000),
+      cvs: trimString(physicalExamDetails.cvs, 1000),
+      abdomen: trimString(physicalExamDetails.abdomen, 1000),
+      skinExtremitiesCns: trimString(physicalExamDetails.skinExtremitiesCns, 1500),
+      additionalFindings: trimString(physicalExamDetails.additionalFindings, 2000),
+    },
     reviewOfSystem: trimString(body.reviewOfSystem, 3000),
     workingDiagnosis: trimString(body.workingDiagnosis, 2000),
     clinicalImpression: trimString(body.clinicalImpression, 3000),
@@ -115,6 +158,7 @@ const getExaminationData = (body = {}, user = {}, enforceUppercaseHmisDx = true)
     hmisDiagnosis: enforceUppercaseHmisDx
       ? trimString(body.hmisDiagnosis, 100).toUpperCase()
       : trimString(body.hmisDiagnosis, 100),
+    hmisCategory: trimString(body.hmisCategory, 120),
     doctorNotes: trimString(body.doctorNotes, 3000),
     patientCondition: trimString(body.patientCondition, 40),
     disposition: trimString(body.disposition, 40),
@@ -124,6 +168,8 @@ const getExaminationData = (body = {}, user = {}, enforceUppercaseHmisDx = true)
     prescriber: {},
     vitals: {
       bloodPressure: trimString(body.vitals?.bloodPressure, 30),
+      systolic: trimString(body.vitals?.systolic, 30),
+      diastolic: trimString(body.vitals?.diastolic, 30),
       temperature: trimString(body.vitals?.temperature, 30),
       pulse: trimString(body.vitals?.pulse, 30),
       respiratoryRate: trimString(body.vitals?.respiratoryRate, 30),
@@ -525,6 +571,8 @@ const toQueueItem = (queue, now = Date.now()) => {
     patientRecordId: pRec?.id ? String(pRec.id) : '',
     age: pRec?.age ?? null,
     sex: pRec?.sex || '',
+    allergies: Array.isArray(pRec?.allergies) ? pRec.allergies : [],
+    chronicConditions: Array.isArray(pRec?.chronicConditions) ? pRec.chronicConditions : [],
     academicDepartment: pRec?.academicDepartment || '',
     telephone: pRec?.phoneNumber || '',
     governmentIdNumber: pRec?.governmentIdNumber || '',
@@ -560,6 +608,7 @@ export const getExaminationDashboard = async (req, res) => {
     const [allDayQueues, allDayVisits] = await Promise.all([
       prisma.queue.findMany({
         where: { clinicDate },
+        orderBy: [{ arrivedAt: 'asc' }, { createdAt: 'asc' }],
         take: 500,
       }),
       prisma.clinicVisit.findMany({
@@ -725,7 +774,7 @@ export const getExaminationDashboard = async (req, res) => {
             createdAt: log.createdAt,
           })),
         },
-        queue: [...sortQueueByPriority(activeHydrated), ...completedHydrated, ...noShowHydrated].map((entry) =>
+        queue: [...activeHydrated, ...completedHydrated, ...noShowHydrated].map((entry) =>
           toQueueItem(entry)
         ),
         visits: hydratedVisits,
@@ -949,7 +998,7 @@ export const updateExaminationQueue = async (req, res) => {
       : action === 'start'
         ? new Set(['called', 'sent_to_examination'])
         : action === 'skip'
-          ? new Set(['called', 'in_progress'])
+          ? new Set(['sent_to_examination', 'called', 'in_progress'])
           : action === 'recall'
             ? new Set(['no_show'])
             : new Set(['sent_to_examination', 'called', 'in_progress']);
@@ -984,53 +1033,69 @@ export const updateExaminationQueue = async (req, res) => {
             returnedFromRoom: 'Examination Room',
           };
 
-    const updatedQueue = await prisma.queue.update({
-      where: { id: existing.id },
-      data: updateData,
+    const updatedQueue = await prisma.$transaction(async (transaction) => {
+      const queue = await transaction.queue.update({
+        where: { id: existing.id },
+        data: updateData,
+      });
+
+      if (existing.visitId) {
+        await transaction.clinicVisit.updateMany({
+          where: { id: String(existing.visitId) },
+          data: {
+            status: action === 'call'
+              ? 'Called'
+              : action === 'start'
+                ? 'In Service'
+              : action === 'skip'
+                ? 'No-show'
+                : action === 'escalate'
+                  ? 'Routed'
+                  : 'Sent to Examination',
+            ...(action === 'escalate'
+              ? { department: 'Emergency Room', emergency: true, priority: 'Emergency' }
+              : {}),
+          },
+        });
+      }
+
+      return queue;
     });
 
-    if (existing.visitId) {
-      await prisma.clinicVisit.updateMany({
-        where: { id: String(existing.visitId) },
-        data: {
-          status: action === 'call'
-            ? 'Called'
-            : action === 'start'
-              ? 'In Service'
-            : action === 'skip'
-              ? 'No-show'
+    try {
+      await writeAuditEvent({
+        req,
+        action: `EXAMINATION_QUEUE_${action.toUpperCase()}`,
+        entityType: 'queue',
+        entityId: String(updatedQueue.id),
+        details: `Queue entry ${
+          updatedQueue.queueNumber || updatedQueue.patientId
+        } was ${
+          action === 'skip'
+            ? 'marked No-Show'
+            : action === 'call'
+              ? 'called for consultation'
+              : action === 'start'
+                ? 'started examination'
               : action === 'escalate'
-                ? 'Routed'
-                : 'Sent to Examination',
-          ...(action === 'escalate'
-            ? { department: 'Emergency Room', emergency: true, priority: 'Emergency' }
-            : {}),
-        },
+                ? 'escalated to the Emergency Room'
+                : 'recalled to the queue'
+        }.`,
       });
+    } catch (auditError) {
+      console.error('Examination queue action succeeded, but audit logging failed:', auditError);
     }
 
-    await writeAuditEvent({
-      req,
-      action: `EXAMINATION_QUEUE_${action.toUpperCase()}`,
-      entityType: 'queue',
-      entityId: String(updatedQueue.id),
-      details: `Queue entry ${
-        updatedQueue.queueNumber || updatedQueue.patientId
-      } was ${
-        action === 'skip'
-          ? 'marked No-Show'
-          : action === 'call'
-            ? 'called for consultation'
-            : action === 'start'
-              ? 'started examination'
-            : action === 'escalate'
-              ? 'escalated to the Emergency Room'
-              : 'recalled to the queue'
-      }.`,
-    });
-
-    const { hydratedQueue } = await hydrateQueueAndVisits([updatedQueue], []);
-    const queuePayload = toQueueItem(hydratedQueue[0] || updatedQueue);
+    let queuePayload = {
+      ...toQueueItem(updatedQueue),
+      visitId: String(updatedQueue.visitId || ''),
+    };
+    try {
+      const { hydratedQueue } = await hydrateQueueAndVisits([updatedQueue], []);
+      if (hydratedQueue[0]) queuePayload = toQueueItem(hydratedQueue[0]);
+    } catch (hydrationError) {
+      console.error('Examination queue action succeeded, but queue hydration failed:', hydrationError);
+    }
     const io = req.app.get('io');
     io?.emit('clinic:queue-updated', queuePayload);
     io?.emit('queue:updated', queuePayload);
@@ -1039,7 +1104,7 @@ export const updateExaminationQueue = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: 'Queue updated.',
-      data: toQueueItem(hydratedQueue[0]),
+      data: queuePayload,
     });
   } catch (error) {
     console.error('Failed to update Examination Room queue:', error);
@@ -1115,7 +1180,14 @@ export const getExaminationPatientHistory = async (req, res) => {
         grandfatherName: true,
         age: true,
         sex: true,
+        dobDay: true,
+        dobMonth: true,
+        dobYear: true,
         dateOfBirth: true,
+        facilityName: true,
+        dateOfRegistration: true,
+        formVersion: true,
+        folderStatus: true,
         createdAt: true,
         patientCategory: true,
         universityIdNumber: true,
@@ -1139,36 +1211,52 @@ export const getExaminationPatientHistory = async (req, res) => {
     }
 
     const patient = attachIdAliases(rawPatient);
-    const visits = await prisma.clinicVisit.findMany({
-      where: {
-        OR: [
-          { patientRecordId: String(patient.id) },
-          ...(patient.patientId ? [{ patientId: patient.patientId }] : []),
-        ],
-      },
-      orderBy: { visitDate: 'desc' },
-      take: 100,
-      select: {
-        id: true,
-        visitId: true,
-        patientId: true,
-        patientName: true,
-        visitDate: true,
-        department: true,
-        visitType: true,
-        priority: true,
-        status: true,
-        diagnosis: true,
-        examination: true,
-      },
-    });
+    const [visits, legacy] = await Promise.all([
+      prisma.clinicVisit.findMany({
+        where: {
+          OR: [
+            { patientRecordId: String(patient.id) },
+            ...(patient.patientId ? [{ patientId: patient.patientId }] : []),
+          ],
+        },
+        orderBy: { visitDate: 'desc' },
+        take: 100,
+        select: {
+          id: true,
+          visitId: true,
+          patientId: true,
+          patientName: true,
+          visitDate: true,
+          department: true,
+          visitType: true,
+          priority: true,
+          status: true,
+          diagnosis: true,
+          examination: true,
+        },
+      }),
+      prisma.patientRecord.findMany({
+        where: { patientId: patient.patientId },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        select: {
+          id: true,
+          patientId: true,
+          patientName: true,
+          department: true,
+          doctorName: true,
+          diagnosis: true,
+          createdAt: true,
+        },
+      }),
+    ]);
 
     return res.status(200).json({
       success: true,
       data: {
         patient,
         visits: visits.map(attachIdAliases),
-        legacy: [],
+        legacy: legacy.map(attachIdAliases),
       },
     });
   } catch (error) {
@@ -1362,11 +1450,14 @@ const getInProgressExaminationQueue = async (client, visit, department) =>
     orderBy: { createdAt: 'desc' },
   });
 
-const validateExaminationPayload = (body = {}) => {
+const validateExaminationPayload = (
+  body = {},
+  { requireHivTargetCode = false, requireCompletedFields = false } = {}
+) => {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return 'Examination fields must be provided as an object.';
   }
-  const opdError = validateOpdFields(body.opd);
+  const opdError = validateOpdFields(body.opd, { requireHivTargetCode });
   if (opdError) return opdError;
   if (
     body.referral !== undefined &&
@@ -1377,6 +1468,8 @@ const validateExaminationPayload = (body = {}) => {
   }
   if (body.vitals && typeof body.vitals === 'object') {
     for (const [field, label] of [
+      ['systolic', 'Systolic blood pressure'],
+      ['diastolic', 'Diastolic blood pressure'],
       ['temperature', 'Temperature'],
       ['pulse', 'Pulse'],
       ['respiratoryRate', 'Respiratory rate'],
@@ -1399,6 +1492,7 @@ const validateExaminationPayload = (body = {}) => {
     return 'Sick leave days must be a number between 0 and 365.';
   }
   if (
+    requireCompletedFields &&
     (String(body.patientCondition || '').toLowerCase() === 'sick leave' ||
       Number(body.sickLeaveDays || 0) > 0)
   ) {
@@ -1427,6 +1521,33 @@ const validateExaminationPayload = (body = {}) => {
   if (body.followUpDate) {
     const date = new Date(body.followUpDate);
     if (Number.isNaN(date.getTime())) return 'Follow-up date must be valid.';
+  }
+  return '';
+};
+
+const validateCompletedExamination = (body = {}) => {
+  const requiredFields = [
+    ['chiefComplaint', 'Enter the chief complaint.'],
+    ['duration', 'Enter the symptom duration.'],
+    ['historyOfPresentIllness', 'Complete the history of present illness.'],
+    ['physicalExamination', 'Complete the physical examination findings.'],
+    ['clinicalImpression', 'Enter the clinical impression.'],
+    ['diagnosis', 'Enter the main diagnosis.'],
+    ['hmisDiagnosis', 'Enter the HMIS morbidity code.'],
+    ['hmisCategory', 'Select the HMIS category.'],
+    ['treatmentPlan', 'Enter the clinical management and care instructions.'],
+  ];
+  const missing = requiredFields.find(([field]) => !trimString(body[field], 3000));
+  if (missing) return missing[1];
+
+  if (body.durationValue !== undefined || body.durationUnit !== undefined) {
+    const durationValue = Number(body.durationValue);
+    if (!Number.isFinite(durationValue) || durationValue <= 0) {
+      return 'Enter a valid duration value greater than zero.';
+    }
+    if (!['Hours', 'Days', 'Weeks', 'Months'].includes(trimString(body.durationUnit, 20))) {
+      return 'Choose a valid duration unit.';
+    }
   }
   return '';
 };
@@ -1516,12 +1637,32 @@ export const getPrescriptionMedicineAvailability = async (req, res) => {
 
 export const saveExaminationDraft = async (req, res) => {
   const reference = trimString(req.params?.visitId, 128);
-  const validationError = validateExaminationPayload(req.body);
-  if (!isValidRecordId(reference) || validationError) {
+  const routeEvents = {
+    lab: 'lab:request-routed',
+    prescription: 'prescription:order-routed',
+    referral: 'referral:routed',
+  };
+  const hasRouteAction = Object.prototype.hasOwnProperty.call(req.body || {}, 'routeAction');
+  const routeAction = trimString(req.body?.routeAction, 40);
+  const routeEvent = Object.prototype.hasOwnProperty.call(routeEvents, routeAction)
+    ? routeEvents[routeAction]
+    : '';
+  const validationError = validateExaminationPayload(req.body, {
+    requireHivTargetCode: routeAction === 'prescription',
+    requireCompletedFields: routeAction === 'prescription',
+  });
+  const prescriptionValidationError = routeAction === 'prescription'
+    ? validateCompletedExamination(req.body || {})
+    : '';
+  if (!isValidRecordId(reference) || validationError || (hasRouteAction && !routeEvent)) {
     return res.status(400).json({
       success: false,
-      message: validationError || 'Visit reference is invalid.',
+      message: validationError
+        || (hasRouteAction && !routeEvent ? 'Choose a valid consultation route.' : 'Visit reference is invalid.'),
     });
+  }
+  if (prescriptionValidationError) {
+    return res.status(400).json({ success: false, message: prescriptionValidationError });
   }
 
   try {
@@ -1569,12 +1710,23 @@ export const saveExaminationDraft = async (req, res) => {
       entityId: String(savedVisit.id),
       details: `Saved an examination draft for visit ${savedVisit.visitId || savedVisit.patientId}.`,
     });
-    req.app?.get?.('io')?.emit('consultation:draft-saved', {
+    const io = req.app?.get?.('io');
+    io?.emit('consultation:draft-saved', {
       visitId: String(savedVisit.id),
       patientId: String(savedVisit.patientId || ''),
     });
-    req.app?.get?.('io')?.emit('clinic:queue-updated');
-    req.app?.get?.('io')?.emit('incoming:updated', { visitId: String(savedVisit.id) });
+    io?.emit('clinic:queue-updated');
+    io?.emit('incoming:updated', { visitId: String(savedVisit.id) });
+    if (routeEvent) {
+      io?.emit(routeEvent, {
+        visitId: String(savedVisit.id),
+        queueId: String(savedVisit.queueEntry || ''),
+        patientId: String(savedVisit.patientId || ''),
+        clinicalContextSaved: true,
+        individualFolderVersion: 'FMOH ver 02/02',
+        patientCardVersion: 'FMOH Ver 02/02',
+      });
+    }
     if (Array.isArray(savedVisit.examination?.labRequests) && savedVisit.examination.labRequests.length) {
       req.app?.get?.('io')?.emit('lab:order-created', {
         visitId: String(savedVisit.id),
@@ -1603,8 +1755,12 @@ export const saveExaminationDraft = async (req, res) => {
 
 export const submitExamination = async (req, res) => {
   const reference = trimString(req.params?.visitId, 128);
-  const validationError = validateExaminationPayload(req.body);
+  const validationError = validateExaminationPayload(req.body, {
+    requireHivTargetCode: true,
+    requireCompletedFields: true,
+  });
   const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const completionError = validateCompletedExamination(body);
   const diagnosis = trimString(body.diagnosis, 2000);
   const hmisDiagnosis = trimString(body.hmisDiagnosis, 100);
   const referral = body.referral && typeof body.referral === 'object' ? body.referral : {};
@@ -1612,6 +1768,7 @@ export const submitExamination = async (req, res) => {
   if (
     !isValidRecordId(reference) ||
     validationError ||
+    completionError ||
     !diagnosis ||
     !hmisDiagnosis ||
     (body.disposition === 'Refer' &&
@@ -1623,6 +1780,7 @@ export const submitExamination = async (req, res) => {
       success: false,
       message:
         validationError ||
+        completionError ||
         (!isValidRecordId(reference)
           ? 'Visit reference is invalid.'
           : !diagnosis
@@ -1717,6 +1875,11 @@ export const submitExamination = async (req, res) => {
       queueId: String(completedQueue.id),
       patientId: String(savedVisit.patientId || ''),
     });
+    io?.emit('folder:ready-for-return', {
+      visitId: String(savedVisit.id),
+      queueId: String(completedQueue.id),
+      patientId: String(savedVisit.patientId || ''),
+    });
     if (body.disposition === 'Refer' || body.disposition === 'Escalate to Emergency') {
       io?.emit('patient:referred', {
         visitId: String(savedVisit.id),
@@ -1776,6 +1939,11 @@ export const submitPrescription = async (req, res) => {
 
       const previous =
         visit.examination && typeof visit.examination === 'object' ? visit.examination : {};
+      if (!hivTargetPopulationCodes.includes(previous.opd?.hivTargetCode)) {
+        const error = new Error('Select a valid HIV target population category.');
+        error.statusCode = 400;
+        throw error;
+      }
       if (
         previous.prescriptionStatus &&
         !['Pending', ''].includes(previous.prescriptionStatus)

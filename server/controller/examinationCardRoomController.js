@@ -9,6 +9,13 @@ const attachIdAliases = (record) => {
   return rawId !== undefined ? { ...record, id: String(rawId), _id: String(rawId) } : record;
 };
 
+const attachReturnTimestamp = (record) => {
+  const transfer = attachIdAliases(record);
+  return transfer
+    ? { ...transfer, returnedAt: record.returnedAt || record.sentAt || null }
+    : transfer;
+};
+
 const getLatestVisit = async (patient) => {
   const patientIdStr = String(patient.id ?? patient._id ?? '');
   const visits = await prisma.clinicVisit.findMany({
@@ -69,12 +76,23 @@ const createTransferSnapshot = (patient, visit) => {
       ? {
           visitId: visit.visitId || String(visit.id ?? visit._id),
           date: visit.visitDate,
-          diagnosis:
-            visit.diagnosis || examination.hmisDiagnosis || examination.otherDiagnosis || '',
+          diagnosis: examination.diagnosis || visit.diagnosis || examination.otherDiagnosis || '',
+          hmisDiagnosis: examination.hmisDiagnosis || '',
+          hmisCategory: examination.hmisCategory || '',
           chiefComplaint: examination.chiefComplaint || '',
           encounterNotes: examination.doctorNotes || '',
           history: examination.historyOfPresentIllness || '',
           physicalExamination: examination.physicalExamination || '',
+          clinicalImpression: examination.clinicalImpression || examination.workingDiagnosis || '',
+          treatmentPlan: examination.treatmentPlan || '',
+          disposition: examination.disposition || '',
+          followUpDate: examination.followUpDate || '',
+          followUpInstructions: examination.followUpInstructions || '',
+          sickLeaveDays: examination.sickLeaveDays || 0,
+          sickLeaveStartDate: examination.sickLeaveStartDate || '',
+          sickLeaveEndDate: examination.sickLeaveEndDate || '',
+          sickLeaveReason: examination.sickLeaveReason || '',
+          examination,
           treatment: prescriptions.map((prescription) => ({
             medicine: prescription?.medicine || '',
             strength: prescription?.strength || '',
@@ -220,11 +238,12 @@ const sendToCardRoom = async (req, res) => {
     req.app?.get?.('io')?.emit('incoming:updated', {
       visitId: createdTransfer.visitId || createdTransfer.id,
     });
-    req.app?.get?.('io')?.emit('folder:returned-to-card-room', attachIdAliases(createdTransfer));
+    const transferResponse = attachReturnTimestamp(createdTransfer);
+    req.app?.get?.('io')?.emit('folder:returned-to-card-room', transferResponse);
     return res.status(201).json({
       success: true,
       message: 'Documents sent to Card Room.',
-      data: attachIdAliases(createdTransfer),
+      data: transferResponse,
     });
   } catch (error) {
     console.error('Failed to send examination records to Card Room:', error);
@@ -262,7 +281,7 @@ const listCardRoomTransfers = async (req, res) => {
       take: 200,
     });
 
-    const formatted = transfers.map(attachIdAliases);
+    const formatted = transfers.map(attachReturnTimestamp);
     return res.status(200).json({
       success: true,
       count: formatted.length,

@@ -25,7 +25,7 @@ export default function Sidebar({ activeItem, setActiveItem, isOpen = false, que
   const navMenuItems = [
     { name: 'Dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { name: 'Patient Queue', label: 'Patient Queue', icon: Users, badge: queueCount },
-    { name: 'Patient Examination & Diagnosis', label: 'Patient Examination & Diagnosis', icon: UserCheck },
+    { name: 'In Consultation', label: 'In Consultation', icon: UserCheck },
     { name: 'Laboratory Requests', label: 'Laboratory Requests', icon: FlaskConical, badge: labRequestsCount },
     { name: 'Laboratory Results', label: 'Laboratory Results', icon: FlaskConical },
     { name: 'Prescription & Orders', label: 'Prescription & Orders', icon: Pill },

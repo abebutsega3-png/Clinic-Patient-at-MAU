@@ -8,7 +8,10 @@ import { useAuth } from '../components/context/AuthContext.jsx';
 const ExaminationRoom = () => {
 	const [sidebarOpen, setSidebarOpen] = useState(false);
 	const [activeItem, setActiveItem] = useState(
-		() => sessionStorage.getItem('examination-active-item') || 'Dashboard',
+		() => {
+			const savedItem = sessionStorage.getItem('examination-active-item');
+			return savedItem === 'Patient Examination & Diagnosis' ? 'In Consultation' : savedItem || 'Dashboard';
+		},
 	);
 	const [queueSummary, setQueueSummary] = useState({ queueCount: 0, labRequestsCount: 0 });
 	const { user, token, loading } = useAuth();
@@ -65,7 +68,7 @@ const ExaminationRoom = () => {
 					onToggleSidebar={() => setSidebarOpen((open) => !open)}
 					onNavigate={selectActiveItem}
 				/>
-				<main className={['Patient Queue', 'Patient Examination', 'Patient Examination & Diagnosis', 'Current Consultation', 'Treatment & Procedures'].includes(activeItem)
+				<main className={['Patient Queue', 'Patient Examination', 'Patient Examination & Diagnosis', 'In Consultation', 'Current Consultation', 'Treatment & Procedures'].includes(activeItem)
 					? 'p-2 sm:p-3 lg:p-4'
 					: 'p-4 sm:p-6 lg:p-8'}>
 					<ExaminationDashboard

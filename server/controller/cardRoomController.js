@@ -267,6 +267,13 @@ const emitQueueChanged = (req, queue = null, events = []) => {
     : undefined;
   io.emit('clinic:queue-updated', payload);
   io.emit('queue:updated', payload);
+  if (
+    queue
+    && events.includes('patient:routed')
+    && /examination/i.test(String(queue.department || ''))
+  ) {
+    io.emit('patient:routed-to-exam', payload);
+  }
   for (const eventName of events) io.emit(eventName, payload);
 };
 
@@ -775,7 +782,7 @@ export const searchReturningCardRoomPatients = async (req, res) => {
   if (search.length < 2) {
     return res.status(400).json({
       success: false,
-      message: 'Enter at least two characters of a student ID, MRN, or name.',
+      message: 'Enter at least two characters of a student ID, MRN, name, or phone number.',
     });
   }
 
@@ -786,6 +793,7 @@ export const searchReturningCardRoomPatients = async (req, res) => {
         OR: [
           { universityIdNumber: { contains: search, mode: 'insensitive' } },
           { patientId: { contains: search, mode: 'insensitive' } },
+          { phoneNumber: { contains: search, mode: 'insensitive' } },
           { firstName: { contains: search, mode: 'insensitive' } },
           { fatherName: { contains: search, mode: 'insensitive' } },
           { grandfatherName: { contains: search, mode: 'insensitive' } },
@@ -796,28 +804,55 @@ export const searchReturningCardRoomPatients = async (req, res) => {
       take: 30,
     });
 
-    const activeQueues = patients.length
-      ? await prisma.queue.findMany({
+    const [activeQueues, latestVisitsByRecord, latestVisitsByCode] = patients.length
+      ? await Promise.all([
+        prisma.queue.findMany({
           where: {
             patientId: { in: patients.map((patient) => patient.patientId) },
             clinicDate: getClinicDateKey(new Date()),
             status: { in: activePatientQueueStatuses },
           },
           orderBy: { arrivedAt: 'desc' },
-        })
-      : [];
+        }),
+        prisma.clinicVisit.groupBy({
+          by: ['patientRecordId'],
+          where: { patientRecordId: { in: patients.map((patient) => patient.id) } },
+          _max: { visitDate: true },
+        }),
+        prisma.clinicVisit.groupBy({
+          by: ['patientId'],
+          where: { patientId: { in: patients.map((patient) => patient.patientId) } },
+          _max: { visitDate: true },
+        }),
+      ])
+      : [[], [], []];
     const activeQueueByPatient = new Map();
     for (const queue of activeQueues) {
       if (!activeQueueByPatient.has(queue.patientId)) activeQueueByPatient.set(queue.patientId, queue);
     }
+    const latestVisitByPatient = new Map();
+    const keepLatestVisit = (patientKey, visitDate) => {
+      if (!patientKey || !visitDate) return;
+      const current = latestVisitByPatient.get(patientKey);
+      if (!current || new Date(visitDate) > new Date(current)) {
+        latestVisitByPatient.set(patientKey, visitDate);
+      }
+    };
+    for (const visit of latestVisitsByRecord) keepLatestVisit(visit.patientRecordId, visit._max.visitDate);
+    for (const visit of latestVisitsByCode) keepLatestVisit(visit.patientId, visit._max.visitDate);
 
     return res.status(200).json({
       success: true,
       data: patients.map((patient) => {
         const activeQueue = activeQueueByPatient.get(patient.patientId) || null;
         const activeVisit = queueSummary(activeQueue);
+        const recordVisitDate = latestVisitByPatient.get(patient.id);
+        const codeVisitDate = latestVisitByPatient.get(patient.patientId);
         return {
           ...patientSummary(patient),
+          lastVisitDate: recordVisitDate && codeVisitDate
+            ? (new Date(recordVisitDate) > new Date(codeVisitDate) ? recordVisitDate : codeVisitDate)
+            : recordVisitDate || codeVisitDate || null,
           hasActiveVisit: Boolean(activeVisit),
           activeVisit,
           activeQueue: activeVisit,
@@ -964,6 +999,19 @@ export const getCardRoomPatientHistory = async (req, res) => {
           visit.hmisDx,
           visit.hmis_dx
         );
+        const treatment = clinicalText(
+          examination.treatmentPlan,
+          examination.treatmentNotes,
+          examination.treatment,
+          examination.clinicalManagement,
+          examination.managementNotes,
+          emergencyCare.treatmentPlan,
+          emergencyCare.treatmentNotes,
+          emergencyCare.treatment,
+          emergencyCare.plan,
+          visit.treatmentPlan,
+          visit.treatmentNotes
+        );
         const providerName = clinicalText(
           visit.providerName,
           visit.provider_name,
@@ -991,6 +1039,7 @@ export const getCardRoomPatientHistory = async (req, res) => {
           diagnosis: mainDx,
           mainDx,
           otherDiagnosis,
+          treatment,
           hmisDiagnosis: hmisDx,
           hmisDx,
           provider: providerName,
@@ -1015,6 +1064,7 @@ export const getCardRoomPatientHistory = async (req, res) => {
         diagnosis: canViewClinicalRecords ? record.diagnosis || '' : '',
         mainDx: canViewClinicalRecords ? record.diagnosis || '' : '',
         otherDiagnosis: '',
+        treatment: '',
         hmisDiagnosis: '',
         hmisDx: '',
         provider: canViewClinicalRecords ? record.doctorName || '' : '',
@@ -1130,9 +1180,16 @@ export const routeReturningCardRoomPatient = async (req, res) => {
         throw error;
       }
 
-      if (!['In Card Room', 'Available', 'Available in Card Room'].includes(lockedPatient.folderStatus)) {
+      if (![
+        'In Card Room',
+        'Available',
+        'Available in Card Room',
+        'With Room',
+        'With Examination Room',
+        'With Emergency Room',
+      ].includes(lockedPatient.folderStatus)) {
         const error = new Error(
-          `This student's folder is currently ${lockedPatient.folderStatus || 'not in Card Room'}. Receive the folder before routing a new visit.`
+          `This student's folder is currently ${lockedPatient.folderStatus || 'not available'}. It cannot be routed from this status.`
         );
         error.statusCode = 409;
         error.folderStatus = lockedPatient.folderStatus || 'Unknown';

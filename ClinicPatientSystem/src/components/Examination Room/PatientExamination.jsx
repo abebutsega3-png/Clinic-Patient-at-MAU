@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react';
 import {
   Activity,
-  Ambulance,
   ArrowLeft,
   Check,
   ClipboardCheck,
+  FlaskConical,
+  Pill,
   Save,
   Share2,
   Stethoscope,
@@ -12,7 +13,7 @@ import {
 
 const hmisDiagnosisOptions = [
   'J06.9 - Acute upper respiratory infection',
-  'J18.9 - Pneumatic infection, unspecified',
+  'J18.9 - Pneumonia, unspecified',
   'A09 - Acute gastroenteritis',
   'B54 - Unspecified malaria',
   'N39.0 - Urinary tract infection',
@@ -22,11 +23,22 @@ const hmisDiagnosisOptions = [
   'B35.1 - Tinea unguium',
   'I10 - Essential hypertension',
 ];
+const hivTargetPopulationCodes = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+
+const parseDuration = (value) => {
+  const match = /^\s*(\d+(?:\.\d+)?)\s*(hours?|days?|weeks?|months?)\s*$/i.exec(String(value || ''));
+  if (!match) return { value: '', unit: 'Days' };
+  const unit = `${match[2][0].toUpperCase()}${match[2].slice(1).toLowerCase()}`.replace(/s$/, 's');
+  return { value: match[1], unit: unit.endsWith('s') ? unit : `${unit}s` };
+};
 
 function VitalBadge({ label, value, warning }) {
   return (
     <div className={`rounded-lg border p-2.5 ${warning ? 'border-rose-200 bg-rose-50' : 'border-slate-200 bg-slate-50'}`}>
-      <p className="text-[9px] font-bold uppercase tracking-wide text-slate-500">{label}</p>
+      <p className="flex items-center justify-between gap-2 text-[9px] font-bold uppercase tracking-wide text-slate-500">
+        {label}
+        {warning && <span className="rounded-full bg-rose-200 px-1.5 py-0.5 text-[8px] text-rose-800">Abnormal</span>}
+      </p>
       <p className={`mt-1 text-sm font-black ${warning ? 'text-rose-700' : 'text-slate-800'}`}>{value || '—'}</p>
     </div>
   );
@@ -37,7 +49,10 @@ export default function PatientExamination({
   history,
   onSave,
   onDraft,
+  onRoute,
+  onClearHivTargetError,
   onNavigate,
+  onCloseConsultation,
   waitingPatients = [],
   loading = false,
   saving = false,
@@ -46,35 +61,28 @@ export default function PatientExamination({
   activeTab = 'clinical',
   onSelectTab,
   showPatientSummary = true,
-  labRequestsForVisit = [],
 }) {
   const examination = patient?.examination || {};
   const vitals = examination.vitals || patient?.vitals || {};
-  const referral = examination.referral || {};
   const active = Boolean(patient);
+  const completed = patient?.status === 'completed';
   const formRef = useRef(null);
 
   const [vitalsDraft, setVitalsDraft] = useState(null);
-  const [selectedDisposition, setSelectedDisposition] = useState(
-    examination.disposition === 'Refer'
-      ? (examination.referral?.type === 'internal' ? 'Internal Referral' : 'External Hospital Referral')
-      : ['Discharge', 'Complete'].includes(examination.disposition)
-        ? 'Complete'
-      : examination.disposition || 'Complete',
-  );
-  const [externalReferralOpen, setExternalReferralOpen] = useState(examination.disposition === 'Refer');
-  const [referralDepartment, setReferralDepartment] = useState(referral.department || '');
-  const [referralReason, setReferralReason] = useState(referral.reason || '');
-  const [referralType, setReferralType] = useState(referral.type || 'external');
-  const [referralEmergency, setReferralEmergency] = useState(Boolean(referral.emergency));
+  const durationDefault = parseDuration(examination.duration);
+  const [patientType, setPatientType] = useState(examination.prescriptionPatientType || 'outpatient');
   const [sickLeaveEnabled, setSickLeaveEnabled] = useState(Number(examination.sickLeaveDays || 0) > 0);
   const [sickLeaveDays, setSickLeaveDays] = useState(examination.sickLeaveDays || 0);
   const [sickLeaveStartDate, setSickLeaveStartDate] = useState(examination.sickLeaveStartDate || '');
   const [sickLeaveEndDate, setSickLeaveEndDate] = useState(examination.sickLeaveEndDate || '');
   const [sickLeaveReason, setSickLeaveReason] = useState(examination.sickLeaveReason || '');
 
+  const bloodPressureMatch = /^\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*$/.exec(
+    String(vitals.bloodPressure || vitals.bp || ''),
+  );
   const currentVitals = {
-    bloodPressure: vitalsDraft?.bloodPressure ?? vitals.bloodPressure ?? vitals.bp,
+    systolic: vitalsDraft?.systolic ?? bloodPressureMatch?.[1] ?? '',
+    diastolic: vitalsDraft?.diastolic ?? bloodPressureMatch?.[2] ?? '',
     temperature: vitalsDraft?.temperature ?? vitals.temperature,
     pulse: vitalsDraft?.pulse ?? vitals.pulse ?? vitals.pr,
     respiratoryRate: vitalsDraft?.respiratoryRate ?? vitals.respiratoryRate ?? vitals.rr,
@@ -82,17 +90,22 @@ export default function PatientExamination({
     height: vitalsDraft?.height ?? vitals.height,
     spo2: vitalsDraft?.spo2 ?? vitals.spo2,
   };
+  currentVitals.bloodPressure = [currentVitals.systolic, currentVitals.diastolic]
+    .filter(Boolean)
+    .join('/') || vitals.bloodPressure || vitals.bp || '';
 
   const temperature = Number.parseFloat(currentVitals.temperature);
   const spo2 = Number.parseFloat(currentVitals.spo2);
   const pulse = Number.parseFloat(currentVitals.pulse);
   const respiratoryRate = Number.parseFloat(currentVitals.respiratoryRate);
-  const bpMatch = String(currentVitals.bloodPressure || '').match(/(\d+)\s*\/\s*(\d+)/);
+  const systolic = Number(currentVitals.systolic);
+  const diastolic = Number(currentVitals.diastolic);
   const bpWarning = Boolean(
-    bpMatch && (Number(bpMatch[1]) >= 140 || Number(bpMatch[2]) >= 90),
+    (Number.isFinite(systolic) && systolic > 0 && (systolic < 90 || systolic >= 140))
+    || (Number.isFinite(diastolic) && diastolic > 0 && (diastolic < 60 || diastolic >= 90)),
   );
-  const temperatureWarning = Number.isFinite(temperature) && temperature >= 38;
-  const spo2Warning = Number.isFinite(spo2) && spo2 < 94;
+  const temperatureWarning = Number.isFinite(temperature) && (temperature < 36 || temperature >= 38);
+  const spo2Warning = Number.isFinite(spo2) && (spo2 < 94 || spo2 > 100);
   const pulseWarning = Number.isFinite(pulse) && (pulse < 60 || pulse > 100);
   const respiratoryWarning = Number.isFinite(respiratoryRate) && (respiratoryRate < 12 || respiratoryRate > 20);
   const heightInMeters = Number.parseFloat(currentVitals.height) / 100;
@@ -100,6 +113,10 @@ export default function PatientExamination({
   const bmi = Number.isFinite(heightInMeters) && heightInMeters > 0 && Number.isFinite(weightInKg) && weightInKg > 0
     ? (weightInKg / (heightInMeters * heightInMeters)).toFixed(1)
     : '';
+  const bmiValue = Number(bmi);
+  const weightWarning = Number.isFinite(bmiValue)
+    && Number(patient?.age) >= 18
+    && (bmiValue < 18.5 || bmiValue >= 25);
 
   const patientRecord = history?.patient || patient?.patientRecordId || {};
   const allergy = patient?.allergies || patient?.allergy || patientRecord.allergies || patientRecord.allergy;
@@ -112,13 +129,25 @@ export default function PatientExamination({
     if (formRef.current) void onDraft?.(formRef.current);
   };
 
-  const handleSubmit = (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const requiredNames = ['chiefComplaint', 'duration', 'historyOfPresentIllness', 'physicalExamination', 'clinicalImpression', 'diagnosis', 'hmisDiagnosis', 'treatmentPlan'];
-    if (['External Hospital Referral', 'Internal Referral'].includes(selectedDisposition)) {
-      requiredNames.push('referralDepartment', 'referralReason', 'referredCode');
-    }
+  const validateRequiredFields = (form) => {
+    form.elements.namedItem('hivTargetCode')?.setCustomValidity('');
+    const requiredNames = [
+      'chiefComplaint',
+      'durationValue',
+      'durationUnit',
+      'hpiOnset',
+      'hpiProgression',
+      'hpiLocation',
+      'hpiSeverity',
+      'generalAppearance',
+      'physicalExamination',
+      'clinicalImpression',
+      'diagnosis',
+      'hmisDiagnosis',
+      'hmisCategory',
+      'hivTargetCode',
+      'treatmentPlan',
+    ];
     if (sickLeaveEnabled) {
       requiredNames.push('sickLeaveStartDate', 'sickLeaveEndDate', 'sickLeaveReason', 'sickLeaveDays');
     }
@@ -127,33 +156,38 @@ export default function PatientExamination({
       .find((field) => !String(field?.value || '').trim());
     if (invalidField) {
       const fieldName = invalidField.name;
-      const fieldTab = ['diagnosis', 'hmisDiagnosis', 'workingDiagnosis', 'otherDiagnosis', 'treatmentPlan'].includes(fieldName)
+      const fieldTab = ['diagnosis', 'hmisDiagnosis', 'hmisCategory', 'hivTargetCode', 'workingDiagnosis', 'otherDiagnosis', 'treatmentPlan'].includes(fieldName)
         ? 'diagnosis'
         : ['referralDepartment', 'referralReason', 'referredCode', 'sickLeaveStartDate', 'sickLeaveEndDate', 'sickLeaveReason', 'sickLeaveDays'].includes(fieldName)
           ? 'followup'
           : 'clinical';
+      if (fieldName === 'hivTargetCode') {
+        invalidField.setCustomValidity('Select a valid HIV target population category.');
+      }
       onSelectTab?.(fieldTab);
       window.requestAnimationFrame(() => {
         invalidField.focus?.();
         invalidField.reportValidity?.();
       });
-      return;
+      return false;
     }
     if (sickLeaveEnabled && (!Number.isInteger(Number(sickLeaveDays)) || Number(sickLeaveDays) < 1)) {
       window.requestAnimationFrame(() => form.elements.namedItem('sickLeaveDays')?.reportValidity());
-      return;
+      return false;
     }
-    const pendingLaboratoryTests = labRequestsForVisit.filter((request) =>
-      !['Results Ready', 'Reviewed', 'Approved', 'Completed'].includes(String(request.status || '').trim())
-    );
-    if (
-      selectedDisposition === 'Complete'
-      && pendingLaboratoryTests.length
-      && !window.confirm('There are pending laboratory requests for this visit. Complete the consultation anyway?')
-    ) {
-      return;
-    }
+    return true;
+  };
+
+  const handleSubmit = (event) => {
+    event.preventDefault();
+    if (!validateRequiredFields(event.currentTarget)) return;
     void onSave?.(event);
+  };
+
+  const handleRoute = (routeAction) => {
+    const form = formRef.current;
+    if (!form || (routeAction === 'prescription' && !validateRequiredFields(form))) return;
+    void onRoute?.(routeAction, form);
   };
 
   return (
@@ -207,34 +241,79 @@ export default function PatientExamination({
               <h2 className="text-sm font-black text-[#081b33]">Clinical Assessment &amp; Vital Signs</h2>
               <span className="ml-auto text-[9px] font-bold text-slate-400">FMOH Patient Card</span>
             </div>
-            <div className="grid gap-3 p-4 lg:grid-cols-[1fr_1.45fr_0.7fr]">
+            <div className="grid gap-3 p-4 lg:grid-cols-2">
               <label className="text-xs font-bold text-slate-700">
                 Chief Complaint (CC) <span className="text-rose-600">*</span>
-                <input name="chiefComplaint" required defaultValue={examination.chiefComplaint || ''} placeholder="Main complaint" className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal-600" />
+                <input name="chiefComplaint" required defaultValue={examination.chiefComplaint || ''} placeholder="Presenting symptom or complaint" className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal-600" />
               </label>
-              <label className="text-xs font-bold text-slate-700">
-                History of Present Illness (HPI) <span className="text-rose-600">*</span>
-                <textarea name="historyOfPresentIllness" required defaultValue={examination.historyOfPresentIllness || ''} rows="3" placeholder="Describe onset, course, associated symptoms..." className="mt-1.5 w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal-600" />
-              </label>
-              <label className="text-xs font-bold text-slate-700">
+              <div className="text-xs font-bold text-slate-700">
                 Duration <span className="text-rose-600">*</span>
-                <input name="duration" required defaultValue={examination.duration || ''} placeholder="e.g. 3 days" className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal-600" />
-              </label>
+                <div className="mt-1.5 grid grid-cols-[minmax(0,1fr)_minmax(120px,0.7fr)] gap-2">
+                  <input type="number" name="durationValue" required min="0.1" step="any" defaultValue={durationDefault.value} placeholder="Value" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-teal-600" />
+                  <select name="durationUnit" required defaultValue={durationDefault.unit} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-teal-600">
+                    <option value="Hours">Hours</option>
+                    <option value="Days">Days</option>
+                    <option value="Weeks">Weeks</option>
+                    <option value="Months">Months</option>
+                  </select>
+                </div>
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-2 border-t border-slate-100 px-4 py-3 sm:grid-cols-3 lg:grid-cols-6">
+            <section className="border-t border-slate-100 p-4">
+              <h3 className="mb-3 text-xs font-black uppercase tracking-wide text-[#081b33]">History of Present Illness (HPI)</h3>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <label className="text-[11px] font-bold text-slate-700">Onset <span className="text-rose-600">*</span>
+                  <select name="hpiOnset" required defaultValue={examination.historyOfPresentIllnessDetails?.onset || ''} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal">
+                    <option value="">Select onset</option>
+                    <option value="Sudden">Sudden</option>
+                    <option value="Gradual">Gradual</option>
+                  </select>
+                </label>
+                <label className="text-[11px] font-bold text-slate-700">Progression <span className="text-rose-600">*</span>
+                  <select name="hpiProgression" required defaultValue={examination.historyOfPresentIllnessDetails?.progression || ''} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal">
+                    <option value="">Select progression</option>
+                    <option value="Worsening">Worsening</option>
+                    <option value="Improving">Improving</option>
+                    <option value="Unchanged">Unchanged</option>
+                  </select>
+                </label>
+                <label className="text-[11px] font-bold text-slate-700">Location <span className="text-rose-600">*</span>
+                  <input name="hpiLocation" required defaultValue={examination.historyOfPresentIllnessDetails?.location || ''} placeholder="Body area or site" className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
+                </label>
+                <label className="text-[11px] font-bold text-slate-700">Severity <span className="text-rose-600">*</span>
+                  <select name="hpiSeverity" required defaultValue={examination.historyOfPresentIllnessDetails?.severity || ''} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal">
+                    <option value="">Select severity</option>
+                    <option value="Mild">Mild</option>
+                    <option value="Moderate">Moderate</option>
+                    <option value="Severe">Severe</option>
+                  </select>
+                </label>
+                <label className="text-[11px] font-bold text-slate-700 sm:col-span-2">Associated Symptoms
+                  <textarea name="hpiAssociatedSymptoms" defaultValue={examination.historyOfPresentIllnessDetails?.associatedSymptoms || ''} rows="2" placeholder="Associated symptoms and relevant negatives" className="mt-1 w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
+                </label>
+                <label className="text-[11px] font-bold text-slate-700 sm:col-span-2">Prior Actions
+                  <textarea name="hpiPriorActions" defaultValue={examination.historyOfPresentIllnessDetails?.priorActions || (examination.historyOfPresentIllnessDetails ? '' : examination.historyOfPresentIllness) || ''} rows="2" placeholder="Self-care, medicines, or prior treatment" className="mt-1 w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
+                </label>
+              </div>
+            </section>
+            <div className="grid grid-cols-2 gap-2 border-t border-slate-100 px-4 py-3 sm:grid-cols-3 lg:grid-cols-4">
               {[
-                ['bloodPressure', 'BP', 'mmHg', 'e.g. 120/80'],
-                ['temperature', 'Temperature', '°C', 'e.g. 37.0'],
-                ['pulse', 'Pulse Rate', 'bpm', 'e.g. 78'],
-                ['respiratoryRate', 'Respiratory Rate', '/min', 'e.g. 18'],
-                ['weight', 'Weight', 'kg', 'e.g. 62'],
-                ['height', 'Height', 'cm', 'e.g. 168'],
-                ['spo2', 'SpO2', '%', 'e.g. 98'],
+                ['systolic', 'Systolic BP', 'mmHg', '120'],
+                ['diastolic', 'Diastolic BP', 'mmHg', '80'],
+                ['pulse', 'PR', 'bpm', '78'],
+                ['temperature', 'Temp', '°C', '37.0'],
+                ['respiratoryRate', 'RR', 'breaths/min', '18'],
+                ['weight', 'Weight', 'kg', '62'],
+                ['height', 'Height', 'cm', '168'],
+                ['spo2', 'SpO2', '%', '98'],
               ].map(([name, label, unit, placeholder]) => (
                 <label key={name} className="text-[10px] font-bold text-slate-600">
                   {label} ({unit})
                   <input
+                    type="number"
                     name={name}
+                    min="0"
+                    step="any"
                     defaultValue={currentVitals[name] ?? ''}
                     placeholder={placeholder}
                     onChange={(event) => setVitalsDraft((current) => ({ ...(current || currentVitals), [name]: event.target.value }))}
@@ -243,15 +322,15 @@ export default function PatientExamination({
                 </label>
               ))}
             </div>
-            <div className="grid grid-cols-2 gap-2 border-t border-slate-100 px-4 py-3 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="grid grid-cols-2 gap-2 border-t border-slate-100 px-4 py-3 sm:grid-cols-3 lg:grid-cols-4">
               <VitalBadge label="BP" value={currentVitals.bloodPressure} warning={bpWarning} />
-              <VitalBadge label="Temperature" value={temperatureWarning ? `${currentVitals.temperature} °C — Fever` : currentVitals.temperature ? `${currentVitals.temperature} °C` : ''} warning={temperatureWarning} />
+              <VitalBadge label="Temperature" value={currentVitals.temperature ? `${currentVitals.temperature} °C` : ''} warning={temperatureWarning} />
               <VitalBadge label="Pulse" value={currentVitals.pulse} warning={pulseWarning} />
               <VitalBadge label="Respiratory Rate" value={currentVitals.respiratoryRate} warning={respiratoryWarning} />
-              <VitalBadge label="Weight" value={currentVitals.weight ? `${currentVitals.weight} kg` : ''} warning={false} />
+              <VitalBadge label="Weight" value={currentVitals.weight ? `${currentVitals.weight} kg` : ''} warning={weightWarning} />
               <VitalBadge label="Height" value={currentVitals.height ? `${currentVitals.height} cm` : ''} warning={false} />
               <VitalBadge label="SpO2" value={currentVitals.spo2 ? `${currentVitals.spo2}%` : ''} warning={spo2Warning} />
-              <VitalBadge label="BMI" value={bmi ? `${bmi} kg/m²` : ''} warning={false} />
+              <VitalBadge label="BMI" value={bmi ? `${bmi} kg/m²` : ''} warning={weightWarning} />
             </div>
           </section>
 
@@ -261,32 +340,42 @@ export default function PatientExamination({
               <h2 className="text-sm font-black text-[#081b33]">Physical Examination &amp; Clinical Impression</h2>
             </div>
             <div className="grid gap-3 p-4 lg:grid-cols-2">
+              <label className="text-xs font-bold text-slate-700">
+                General Appearance <span className="text-rose-600">*</span>
+                <select name="generalAppearance" required defaultValue={examination.generalAppearance || examination.physicalExaminationDetails?.generalAppearance || ''} className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-teal-600">
+                  <option value="">Select appearance</option>
+                  <option value="Alert">Alert</option>
+                  <option value="Ill-looking">Ill-looking</option>
+                  <option value="In distress">In distress</option>
+                  <option value="Drowsy">Drowsy</option>
+                  <option value="Unconscious">Unconscious</option>
+                  <option value="Other">Other</option>
+                </select>
+              </label>
               {[
-                ['generalAppearance', 'General Appearance', 'General appearance, consciousness, distress'],
-                ['systemExamination', 'System Examination', 'Cardiovascular, respiratory, abdominal, neurologic...'],
-                ['physicalExamination', 'Physical Examination Findings', 'Structured physical findings'],
-                ['reviewOfSystem', 'Review of Systems', 'Relevant positive and negative findings'],
-                ['clinicalImpression', 'Clinical Impression / Provisional Assessment', 'Clinician assessment based on history and findings'],
-              ].map(([name, label, placeholder]) => (
+                ['examHeent', 'HEENT', examination.physicalExaminationDetails?.heent],
+                ['examChestLungs', 'Chest / Lungs', examination.physicalExaminationDetails?.chestLungs],
+                ['examCvs', 'Cardiovascular (CVS)', examination.physicalExaminationDetails?.cvs],
+                ['examAbdomen', 'Abdomen', examination.physicalExaminationDetails?.abdomen],
+                ['examSkinExtremitiesCns', 'Skin / Extremities / CNS', examination.physicalExaminationDetails?.skinExtremitiesCns],
+              ].map(([name, label, value]) => (
                 <label key={name} className="text-xs font-bold text-slate-700">
                   {label}
-                  {(name === 'physicalExamination' || name === 'clinicalImpression') && <span className="text-rose-600"> *</span>}
-                  <textarea
-                    name={name}
-                    required={name === 'physicalExamination' || name === 'clinicalImpression'}
-                    defaultValue={name === 'physicalExamination'
-                      ? examination.physicalExamination || ''
-                      : name === 'clinicalImpression'
-                        ? examination.clinicalImpression || examination.workingDiagnosis || ''
-                        : name === 'doctorNotes'
-                          ? examination.doctorNotes || ''
-                          : examination[name] || ''}
-                    rows="4"
-                    placeholder={placeholder}
-                    className="mt-1.5 w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-teal-600"
-                  />
+                  <textarea name={name} defaultValue={value || ''} rows="3" placeholder={`Examination notes for ${label}`} className="mt-1.5 w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-teal-600" />
                 </label>
               ))}
+              <label className="text-xs font-bold text-slate-700">
+                Other Physical Examination Findings <span className="text-rose-600">*</span>
+                <textarea name="physicalExamination" required defaultValue={examination.physicalExaminationDetails?.additionalFindings || examination.physicalExamination || ''} rows="3" placeholder="Additional findings or relevant normal findings" className="mt-1.5 w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-teal-600" />
+              </label>
+              <label className="text-xs font-bold text-slate-700">
+                Review of Systems
+                <textarea name="reviewOfSystem" defaultValue={examination.reviewOfSystem || ''} rows="3" placeholder="Relevant positive and negative findings" className="mt-1.5 w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-teal-600" />
+              </label>
+              <label className="text-xs font-bold text-slate-700 lg:col-span-2">
+                Clinical Impression / Provisional Assessment <span className="text-rose-600">*</span>
+                <textarea name="clinicalImpression" required defaultValue={examination.clinicalImpression || examination.workingDiagnosis || ''} rows="3" placeholder="Clinical judgment based on the history and examination" className="mt-1.5 w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-teal-600" />
+              </label>
             </div>
           </section>
           <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -321,7 +410,7 @@ export default function PatientExamination({
                 <input name="workingDiagnosis" defaultValue={examination.workingDiagnosis || ''} placeholder="Provisional assessment" className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal-600" />
               </label>
               <label className="text-xs font-bold text-slate-700">
-                Final / Main Diagnosis <span className="text-rose-600">*</span>
+                Main Diagnosis (Main Dx) <span className="text-rose-600">*</span>
                 <input id="primary-diagnosis" name="diagnosis" required defaultValue={patient.diagnosis || examination.diagnosis || ''} placeholder="Enter final main diagnosis" className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal-600" />
               </label>
               <label className="text-xs font-bold text-slate-700">
@@ -329,11 +418,38 @@ export default function PatientExamination({
                 <input name="otherDiagnosis" defaultValue={examination.otherDiagnosis || ''} placeholder="Optional secondary diagnosis" className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal-600" />
               </label>
               <label className="text-xs font-bold text-slate-700">
-                HMIS Diagnosis / Morbidity Code <span className="text-rose-600">*</span>
+                FMOH HMIS Morbidity Code <span className="text-rose-600">*</span>
                 <input name="hmisDiagnosis" required list="fmoh-hmis-codes" defaultValue={examination.hmisDiagnosis || ''} placeholder="Search diagnosis or code" className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase outline-none focus:border-teal-600" />
                 <datalist id="fmoh-hmis-codes">
                   {hmisDiagnosisOptions.map((option) => <option key={option} value={option} />)}
                 </datalist>
+              </label>
+              <label className="text-xs font-bold text-slate-700">
+                HMIS Category <span className="text-rose-600">*</span>
+                <select name="hmisCategory" required defaultValue={examination.hmisCategory || ''} className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-teal-600">
+                  <option value="">Select category</option>
+                  <option value="Communicable Disease">Communicable Disease</option>
+                  <option value="Non-communicable Disease">Non-communicable Disease</option>
+                  <option value="Injury / External Cause">Injury / External Cause</option>
+                  <option value="Other">Other</option>
+                </select>
+              </label>
+              <label className="text-xs font-bold text-slate-700">
+                HIV Target Population Category
+                <span className="ml-1 text-[10px] font-semibold text-slate-500">Required for Prescription Order / Complete</span>
+                <select
+                  name="hivTargetCode"
+                  required
+                  defaultValue={examination.opd?.hivTargetCode || ''}
+                  onChange={(event) => {
+                    event.currentTarget.setCustomValidity('');
+                    onClearHivTargetError?.();
+                  }}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-teal-600"
+                >
+                  <option value="" disabled>Select HIV Target Population Category</option>
+                  {hivTargetPopulationCodes.map((code) => <option key={code} value={code}>{code}</option>)}
+                </select>
               </label>
               <label className="text-xs font-bold text-slate-700 md:col-span-2">
                 Treatment Plan &amp; Clinical Management Notes <span className="text-rose-600">*</span>
@@ -343,74 +459,24 @@ export default function PatientExamination({
           </section>
           </div>
 
-          <div id="examination-panel-followup" role="tabpanel" aria-label="Follow-up and disposition" hidden={activeTab !== 'followup'} className="space-y-3">
+          <div id="examination-panel-followup" role="tabpanel" aria-label="Follow-up and medical rest" hidden={activeTab !== 'followup'} className="space-y-3">
           <section id="disposition-section" className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
             <div className="flex items-center gap-2 border-b border-slate-100 bg-teal-50/60 px-4 py-3">
-              <Share2 size={16} className="text-teal-700" />
-              <h2 className="text-sm font-black text-[#081b33]">Disposition &amp; Folder Return</h2>
+              <Activity size={16} className="text-teal-700" />
+              <h2 className="text-sm font-black text-[#081b33]">Follow-up &amp; Medical Rest</h2>
             </div>
-            <div className="grid gap-3 p-4 lg:grid-cols-[1fr_1.4fr]">
-              <div className="grid grid-cols-2 gap-2">
-                {[
-                  ['Complete', 'Complete & Mark Ready', Check],
-                  ['Escalate to Emergency', 'Escalate to Emergency Room', Ambulance],
-                  ['Internal Referral', 'Internal Referral', Share2],
-                  ['External Hospital Referral', 'External Hospital Referral', Share2],
-                ].map(([value, label, Icon]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    onClick={() => {
-                      setSelectedDisposition(value);
-                      setExternalReferralOpen(['Internal Referral', 'External Hospital Referral'].includes(value));
-                      if (value === 'Internal Referral') setReferralType('internal');
-                      if (value === 'External Hospital Referral') setReferralType('external');
-                    }}
-                    className={`flex min-h-16 items-center justify-center gap-2 rounded-lg border px-3 py-2 text-[10px] font-black ${selectedDisposition === value ? 'border-teal-500 bg-teal-50 text-teal-800' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}
-                  >
-                    <Icon size={15} /> {label}
-                  </button>
-                ))}
-              </div>
-
+            <div className="p-4">
               <div className="space-y-3">
                 <label className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
                   <input type="checkbox" checked={sickLeaveEnabled} onChange={(event) => setSickLeaveEnabled(event.target.checked)} className="accent-amber-700" />
-                  Issue medical rest / sick leave excuse
+                  Add optional medical rest note
                 </label>
                 {sickLeaveEnabled && (
                   <div className="grid gap-2 rounded-lg border border-amber-200 bg-amber-50/50 p-3 sm:grid-cols-2">
                     <label className="text-[10px] font-bold text-slate-700">Start date <input type="date" name="sickLeaveStartDate" required value={sickLeaveStartDate} onChange={(event) => setSickLeaveStartDate(event.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5" /></label>
                     <label className="text-[10px] font-bold text-slate-700">Days <input type="number" name="sickLeaveDays" required min="1" max="365" value={sickLeaveDays} onChange={(event) => setSickLeaveDays(event.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5" /></label>
                     <label className="text-[10px] font-bold text-slate-700">End date <input type="date" name="sickLeaveEndDate" required value={sickLeaveEndDate} onChange={(event) => setSickLeaveEndDate(event.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5" /></label>
-                    <label className="text-[10px] font-bold text-slate-700">Excuse reason <input type="text" name="sickLeaveReason" required maxLength="300" value={sickLeaveReason} onChange={(event) => setSickLeaveReason(event.target.value)} placeholder="Medical rest reason" className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5" /></label>
-                  </div>
-                )}
-
-                {externalReferralOpen && (
-                  <div className="grid gap-2 rounded-lg border border-amber-200 bg-amber-50/50 p-3">
-                    <label className="text-[10px] font-bold text-slate-700">Referral destination type
-                      <select value={referralType} onChange={(event) => setReferralType(event.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5">
-                        <option value="internal">Internal department</option>
-                        <option value="external">External facility</option>
-                      </select>
-                    </label>
-                    <label className="text-[10px] font-bold text-slate-700">Referral facility / department
-                      <input name="referralDepartment" required value={referralDepartment} onChange={(event) => setReferralDepartment(event.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5" />
-                    </label>
-                    <label className="text-[10px] font-bold text-slate-700">Referral reason
-                      <textarea name="referralReason" required rows="2" value={referralReason} onChange={(event) => setReferralReason(event.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5" />
-                    </label>
-                    <label className="text-[10px] font-bold text-slate-700">OPD referral code
-                      <select name="referredCode" required defaultValue={examination.opd?.referredCode || ''} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5">
-                        <option value="">Select code</option>
-                        {Array.from({ length: 9 }, (_, index) => String(index + 1)).map((code) => <option key={code} value={code}>{code}</option>)}
-                      </select>
-                    </label>
-                    <label className="flex items-center gap-2 text-[10px] font-bold text-rose-700">
-                      <input type="checkbox" checked={referralEmergency} onChange={(event) => setReferralEmergency(event.target.checked)} className="accent-rose-700" />
-                      Emergency external referral
-                    </label>
+                    <label className="text-[10px] font-bold text-slate-700">Reason <input type="text" name="sickLeaveReason" required maxLength="300" value={sickLeaveReason} onChange={(event) => setSickLeaveReason(event.target.value)} placeholder="Medical rest reason" className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5" /></label>
                   </div>
                 )}
               </div>
@@ -429,29 +495,43 @@ export default function PatientExamination({
           </section>
           </div>
 
-          <input type="hidden" name="disposition" value={['External Hospital Referral', 'Internal Referral'].includes(selectedDisposition) ? 'Refer' : selectedDisposition === 'Complete' ? 'Discharge' : selectedDisposition} />
-          <input type="hidden" name="patientCondition" value={sickLeaveEnabled ? 'Sick Leave' : 'Outpatient'} />
-          <input type="hidden" name="isReferred" value={['External Hospital Referral', 'Internal Referral'].includes(selectedDisposition) ? 'on' : ''} />
-          <input type="hidden" name="referralType" value={referralType} />
-          <input type="hidden" name="emergencyReferral" value={referralEmergency ? 'on' : ''} />
-          <input type="hidden" name="labRequests" value={JSON.stringify(labRequestsForVisit)} />
-          <input type="hidden" name="prescriptions" value={JSON.stringify(examination.prescriptions || [])} />
+          <input type="hidden" name="disposition" value="Discharge" />
+          <input type="hidden" name="patientCondition" value={sickLeaveEnabled ? 'Sick Leave' : patientType === 'inpatient' ? 'Inpatient' : 'Outpatient'} />
+          <input type="hidden" name="prescriptionPatientType" value={patientType} />
 
-          <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-lg">
-            <div className="flex items-center gap-2">
+          <div className="sticky bottom-0 z-10 space-y-3 rounded-xl border border-slate-200 bg-white p-3 shadow-lg">
+            <div className="flex flex-wrap items-center gap-2">
               <button type="button" onClick={saveDraft} disabled={saving} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2.5 text-xs font-black text-slate-700 hover:bg-slate-50 disabled:opacity-50">
                 <Save size={14} /> {saving ? 'Saving draft…' : 'Save Draft'}
               </button>
               <button type="button" onClick={() => formRef.current && void onDraft?.(formRef.current)} disabled={saving} className="inline-flex items-center gap-2 rounded-lg border border-teal-300 px-4 py-2.5 text-xs font-black text-teal-800 hover:bg-teal-50 disabled:opacity-50">
                 <Save size={14} /> {saving ? 'Updating…' : 'Update Examination'}
               </button>
-              <button type="button" onClick={() => onNavigate?.('Patient Queue')} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2.5 text-xs font-black text-slate-700 hover:bg-slate-50">
+              <button type="button" onClick={() => (onCloseConsultation ? onCloseConsultation() : onNavigate?.('Patient Queue'))} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2.5 text-xs font-black text-slate-700 hover:bg-slate-50">
                 <ArrowLeft size={14} /> Back to Queue
               </button>
+              <button type="button" onClick={() => handleRoute('lab')} disabled={saving || !active} className="inline-flex items-center gap-2 rounded-lg border border-teal-300 px-3 py-2.5 text-xs font-black text-teal-800 hover:bg-teal-50 disabled:opacity-50">
+                <FlaskConical size={14} /> Send to Lab Request
+              </button>
+              <button type="button" onClick={() => handleRoute('prescription')} disabled={saving || !active} className="inline-flex items-center gap-2 rounded-lg border border-blue-300 px-3 py-2.5 text-xs font-black text-blue-800 hover:bg-blue-50 disabled:opacity-50">
+                <Pill size={14} /> Send to Prescription Order
+              </button>
+              <button type="button" onClick={() => handleRoute('referral')} disabled={saving || !active} className="inline-flex items-center gap-2 rounded-lg border border-violet-300 px-3 py-2.5 text-xs font-black text-violet-800 hover:bg-violet-50 disabled:opacity-50">
+                <Share2 size={14} /> Send to Referral
+              </button>
             </div>
-            <button type="submit" disabled={saving || !active} className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-5 py-2.5 text-xs font-black text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50">
-              <Check size={15} /> {saving ? 'Completing consultation…' : 'Complete Consultation'}
-            </button>
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
+                Complete as
+                <select value={patientType} onChange={(event) => setPatientType(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2.5">
+                  <option value="outpatient">OPD (Outpatient)</option>
+                  <option value="inpatient">IPD (Inpatient)</option>
+                </select>
+              </label>
+              <button type="submit" disabled={saving || !active || completed} className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-5 py-2.5 text-xs font-black text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50">
+                <Check size={15} /> {saving ? 'Completing…' : completed ? 'Completed' : 'Complete'}
+              </button>
+            </div>
           </div>
         </form>
       )}

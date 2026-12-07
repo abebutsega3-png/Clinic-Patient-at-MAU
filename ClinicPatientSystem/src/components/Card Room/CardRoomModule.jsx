@@ -48,9 +48,27 @@ function CardRoomLayout() {
   const [feedbackCount, setFeedbackCount] = useState(0);
   const location = useLocation();
   const navigate = useNavigate();
+  const activeRole = String(user?.activeRole || user?.role || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ');
+  const userRoles = [
+    activeRole,
+    user?.role,
+    ...(Array.isArray(user?.roles) ? user.roles : []),
+    user?.position,
+    user?.department,
+  ]
+    .filter(Boolean)
+    .map((role) => String(role).trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' '));
+  const hasCardRoomAccess = activeRole === 'card chief';
+  const hasExaminationRoomAccess = userRoles.some((role) => (
+    role.includes('examination') || role.includes('exam room') || role.includes('doctor')
+  ));
 
   useEffect(() => {
-    if (!token) return undefined;
+    if (!token || !hasCardRoomAccess) return undefined;
     let active = true;
     const loadIncomingCount = async () => {
       try {
@@ -95,18 +113,17 @@ function CardRoomLayout() {
       socket.off('feedback:updated', handleFeedbackChanged);
       socket.disconnect();
     };
-  }, [token]);
+  }, [token, hasCardRoomAccess]);
 
   if (!user || !token) {
     return <Navigate to="/login" replace state={{ from: location }} />;
   }
 
-  const activeRole = String(user.activeRole || user.role || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[_-]+/g, ' ');
+  if (!hasCardRoomAccess && hasExaminationRoomAccess) {
+    return <Navigate to="/examination-room" replace />;
+  }
 
-  if (activeRole !== 'card chief') {
+  if (!hasCardRoomAccess) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
         <section className="max-w-md rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">

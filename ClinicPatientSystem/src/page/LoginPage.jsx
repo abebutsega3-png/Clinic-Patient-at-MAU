@@ -61,8 +61,14 @@ export default function LoginPage() {
       const hasRole = (...roleNames) => userRoles.some((userRole) => (
         roleNames.some((roleName) => userRole.includes(roleName))
       ));
+      const activeRole = String(result.user.activeRole || result.user.role || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[_-]+/g, ' ')
+        .replace(/\s+/g, ' ');
+      const isActiveCardChief = activeRole === 'card chief';
 
-      if (hasRole('card chief')) {
+      if (isActiveCardChief) {
         navigate('/card-room', { replace: true });
       } else if (hasRole('clinic head')) {
         navigate('/clinic-head', { replace: true });

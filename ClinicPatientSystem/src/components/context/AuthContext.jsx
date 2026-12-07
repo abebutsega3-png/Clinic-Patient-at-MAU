@@ -37,20 +37,23 @@ export function AuthProvider({ children }) {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!response.ok) {
-          if (active) {
+          if (active && [401, 403, 404].includes(response.status)) {
             setUser(null);
             setToken(null);
             localStorage.removeItem(STORAGE_KEY);
             localStorage.removeItem(TOKEN_KEY);
+          } else if (active) {
+            console.error(`Session validation temporarily failed (${response.status}).`);
           }
           return;
         }
         const result = await response.json().catch(() => null);
-        if (active && result?.success && result.user) {
-          setUser(result.user);
+        const currentUser = result?.user || result?.data;
+        if (active && result?.success && currentUser) {
+          setUser(currentUser);
         }
-      } catch {
-        if (active) setLoading(false);
+      } catch (error) {
+        if (active) console.error('Unable to validate the current session:', error);
       } finally {
         if (active) setLoading(false);
       }
