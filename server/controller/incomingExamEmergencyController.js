@@ -107,6 +107,7 @@ const getClinicDateKey = (value) => {
 const getTransferHandoverStatus = (transfer) => {
   if (transfer.handoverStatus === 'Discrepancy Reported') return 'Discrepancy Reported';
   if (transfer.status === 'RECEIVED_BY_CARD_ROOM') return 'Received & Archived';
+  if (transfer.handoverStatus === 'Returned to Card Room') return 'Pending Card Room Receipt';
   return transfer.handoverStatus || 'Pending Card Room Receipt';
 };
 
@@ -117,6 +118,7 @@ const getClinicalData = (visit, canViewClinicalRecords) => {
       otherDx: '',
       hmisDx: '',
       encounterNotes: '',
+      writtenEncounterNotes: '',
       providerName: '',
       diagnosisReady: false,
       clinicalReady: false,
@@ -140,10 +142,26 @@ const getClinicalData = (visit, canViewClinicalRecords) => {
       ''
   ).trim();
   const encounterNotes = String(
-    examination.doctorNotes ||
       examination.encounterNotes ||
+      examination.encounter_notes ||
+      examination.doctorNotes ||
+      examination.doctor_notes ||
       examination.chiefComplaint ||
+      examination.historyOfPresentIllness ||
       emergency.treatmentNotes ||
+      ''
+  ).trim();
+  const writtenEncounterNotes = String(
+    examination.doctorNotes ||
+      examination.doctor_notes ||
+      examination.encounterNotes ||
+      examination.encounter_notes ||
+      emergency.doctorNotes ||
+      emergency.doctor_notes ||
+      emergency.encounterNotes ||
+      emergency.encounter_notes ||
+      emergency.triageNotes ||
+      emergency.triage_notes ||
       ''
   ).trim();
   const providerName = String(
@@ -160,6 +178,7 @@ const getClinicalData = (visit, canViewClinicalRecords) => {
     otherDx,
     hmisDx,
     encounterNotes,
+    writtenEncounterNotes,
     providerName,
     diagnosisReady: Boolean(mainDx && hmisDx),
     clinicalReady: Boolean(encounterNotes && mainDx && hmisDx),
@@ -233,7 +252,11 @@ export const getIncomingExamEmergencyList = async (req, res) => {
   const baseWhere = getIncomingBaseWhere();
   const extraFilters = [];
   if (room !== 'all') extraFilters.push({ department: { equals: room, mode: 'insensitive' } });
-  if (status !== 'all') extraFilters.push({ handoverStatus: status });
+  if (status === 'Pending Card Room Receipt') {
+    extraFilters.push({ handoverStatus: { in: ['Pending Card Room Receipt', 'Returned to Card Room'] } });
+  } else if (status !== 'all') {
+    extraFilters.push({ handoverStatus: status });
+  }
   if (date) {
     const start = new Date(`${date}T00:00:00+03:00`);
     const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
@@ -351,6 +374,7 @@ export const getIncomingExamEmergencyList = async (req, res) => {
               CASE
                 WHEN t.handover_status = 'Discrepancy Reported' THEN t.handover_status
                 WHEN t.status = 'RECEIVED_BY_CARD_ROOM' THEN 'Received & Archived'
+                WHEN t.handover_status = 'Returned to Card Room' THEN 'Pending Card Room Receipt'
                 ELSE t.handover_status
               END AS handover_status,
               COALESCE(t.received_by_card_room_at, t."receivedAt") AS received_at
@@ -368,9 +392,9 @@ export const getIncomingExamEmergencyList = async (req, res) => {
               )
           )
           SELECT
-            (COUNT(*) FILTER (WHERE handover_status = 'Pending Card Room Receipt'))::int AS "pendingTotal",
-            (COUNT(*) FILTER (WHERE room = 'Examination Room' AND handover_status = 'Pending Card Room Receipt'))::int AS "fromExamination",
-            (COUNT(*) FILTER (WHERE room = 'Emergency Room' AND handover_status = 'Pending Card Room Receipt'))::int AS "fromEmergency",
+            (COUNT(*) FILTER (WHERE handover_status IN ('Pending Card Room Receipt', 'Returned to Card Room')))::int AS "pendingTotal",
+            (COUNT(*) FILTER (WHERE room = 'Examination Room' AND handover_status IN ('Pending Card Room Receipt', 'Returned to Card Room')))::int AS "fromExamination",
+            (COUNT(*) FILTER (WHERE room = 'Emergency Room' AND handover_status IN ('Pending Card Room Receipt', 'Returned to Card Room')))::int AS "fromEmergency",
             (COUNT(*) FILTER (
               WHERE handover_status = 'Received & Archived'
                 AND received_at >= ${clinicDayStart}
@@ -401,8 +425,11 @@ export const getIncomingExamEmergencyList = async (req, res) => {
         }),
         originatingRoom: queue.returnedFromRoom || queue.department,
         clinicalCompletedAt: queue.clinicalCompletedAt || queue.completedAt,
+        returnedAt: queue.clinicalCompletedAt || queue.completedAt,
         encounterDate: queue.visit?.visitDate || queue.clinicalCompletedAt || queue.completedAt,
-        handoverStatus: queue.handoverStatus || 'Pending Card Room Receipt',
+        handoverStatus: queue.handoverStatus === 'Returned to Card Room'
+          ? 'Pending Card Room Receipt'
+          : queue.handoverStatus || 'Pending Card Room Receipt',
         receivedByCardRoomAt: queue.receivedByCardRoomAt,
         receivedByStaffName: queue.receivedByStaffName || '',
         handoverIssueNote: queue.handoverIssueNote || '',
@@ -427,7 +454,7 @@ export const getIncomingExamEmergencyList = async (req, res) => {
             mainDiagnosis: card.mainDx || card.mainDiagnosis || card.diagnosis,
             otherDiagnosis: card.otherDiagnosis || '',
             hmisDiagnosis: card.hmisDx || card.hmisDiagnosis || '',
-            doctorNotes: card.encounterNotes || card.chiefComplaint || '',
+            doctorNotes: card.encounterNotes || '',
           },
         }, canViewClinicalRecords);
         const handoverStatus = getTransferHandoverStatus(transfer);
@@ -465,6 +492,7 @@ export const getIncomingExamEmergencyList = async (req, res) => {
           }),
           originatingRoom: 'Examination Room',
           clinicalCompletedAt: transfer.clinicalCompletedAt || visit.visitDate || transfer.sentAt,
+          returnedAt: transfer.sentAt || transfer.clinicalCompletedAt || visit.visitDate,
           encounterDate: card.date || visit.visitDate || transfer.sentAt,
           handoverStatus,
           receivedByCardRoomAt: transfer.receivedByCardRoomAt || transfer.receivedAt,
@@ -477,7 +505,7 @@ export const getIncomingExamEmergencyList = async (req, res) => {
       .filter((record) => {
         if (room === 'Emergency Room') return false;
         if (status !== 'all' && record.handoverStatus !== status) return false;
-        if (date && getClinicDateKey(record.clinicalCompletedAt) !== date) return false;
+        if (date && getClinicDateKey(record.returnedAt || record.clinicalCompletedAt) !== date) return false;
         if (search) {
           const query = search.toLowerCase();
           if (
@@ -495,7 +523,7 @@ export const getIncomingExamEmergencyList = async (req, res) => {
         return true;
       });
     const records = [...queueRecords, ...normalizedTransfers].sort(
-      (a, b) => new Date(b.clinicalCompletedAt || 0) - new Date(a.clinicalCompletedAt || 0)
+      (a, b) => new Date(b.returnedAt || b.clinicalCompletedAt || 0) - new Date(a.returnedAt || a.clinicalCompletedAt || 0)
     );
 
     return res.status(200).json({
@@ -526,7 +554,15 @@ const findQueueInTransaction = async (tx, reference) => {
       OR: [{ id: reference }, { visitId: reference }],
       ...getIncomingBaseWhere(),
     },
-    select: { id: true, handoverStatus: true, patientName: true, patientId: true, visitId: true },
+    select: {
+      id: true,
+      handoverStatus: true,
+      patientName: true,
+      patientId: true,
+      visitId: true,
+      returnedFromRoom: true,
+      department: true,
+    },
   });
   return queue;
 };
@@ -538,12 +574,12 @@ const countPending = async (tx) => {
       FROM "queues" q
       WHERE q.status IN ('completed', 'returned')
         AND q.department IN ('Examination Room', 'Emergency Room')
-        AND q.handover_status = 'Pending Card Room Receipt'
+        AND q.handover_status IN ('Pending Card Room Receipt', 'Returned to Card Room')
     ) + (
       SELECT COUNT(*)
       FROM "examination_card_room_transfers" t
       WHERE t.status = 'SENT_TO_CARD_ROOM'
-        AND t.handover_status = 'Pending Card Room Receipt'
+        AND t.handover_status IN ('Pending Card Room Receipt', 'Returned to Card Room')
         AND (
           t."visitId" IS NULL
           OR NOT EXISTS (
@@ -641,6 +677,9 @@ export const confirmIncomingExamEmergencyHandover = async (req, res) => {
         error.statusCode = 404;
         throw error;
       }
+      if (queue.visitId) {
+        await tx.$queryRaw`SELECT "id" FROM "examination_card_room_transfers" WHERE "visitId" = ${queue.visitId} FOR UPDATE`;
+      }
       await tx.$queryRaw`SELECT "id" FROM "queues" WHERE "id" = ${queue.id} FOR UPDATE`;
       const lockedQueue = await tx.queue.findUnique({
         where: { id: queue.id },
@@ -670,6 +709,7 @@ export const confirmIncomingExamEmergencyHandover = async (req, res) => {
 
       const receivedByStaffName = getStaffName(req.user);
       const receivedAt = new Date();
+      const actorId = String(req.user?.id ?? req.user?._id ?? '');
       const updated = await tx.queue.update({
         where: { id: lockedQueue.id },
         data: {
@@ -685,6 +725,23 @@ export const confirmIncomingExamEmergencyHandover = async (req, res) => {
         where: { id: patient.id },
         data: { folderStatus: 'In Card Room' },
       });
+      if (lockedQueue.visitId) {
+        await tx.examinationCardRoomTransfer.updateMany({
+          where: {
+            visitId: lockedQueue.visitId,
+            status: 'SENT_TO_CARD_ROOM',
+          },
+          data: {
+            status: 'RECEIVED_BY_CARD_ROOM',
+            handoverStatus: 'Received & Archived',
+            receivedAt: receivedAt,
+            receivedByCardRoomAt: receivedAt,
+            receivedByStaffName,
+            receivedByName: receivedByStaffName,
+            ...(actorId ? { receivedBy: actorId } : {}),
+          },
+        });
+      }
       return {
         updated: { ...updated, patientRecordId: patient.id, folderStatus: 'In Card Room' },
         pendingTotal: await countPending(tx),
@@ -735,7 +792,13 @@ export const flagIncomingExamEmergencyIssue = async (req, res) => {
         await tx.$queryRaw`SELECT "id" FROM "examination_card_room_transfers" WHERE "id" = ${transferId} FOR UPDATE`;
         const transfer = await tx.examinationCardRoomTransfer.findUnique({
           where: { id: transferId },
-          select: { id: true, status: true },
+          select: {
+            id: true,
+            status: true,
+            visitId: true,
+            returnedFromRoom: true,
+            sourceRoom: true,
+          },
         });
         if (!transfer || !['SENT_TO_CARD_ROOM', 'RECEIVED_BY_CARD_ROOM'].includes(transfer.status)) {
           const error = new Error('Incoming handover was not found.');
@@ -748,10 +811,23 @@ export const flagIncomingExamEmergencyIssue = async (req, res) => {
             handoverStatus: 'Discrepancy Reported',
             handoverIssueNote,
           },
-          select: { id: true, visitId: true, patientName: true },
+          select: { id: true, patientRecordId: true, visitId: true, patientName: true },
         });
+        if (transfer.visitId) {
+          await tx.queue.updateMany({
+            where: {
+              visitId: transfer.visitId,
+              department: { in: incomingRooms },
+            },
+            data: {
+              handoverStatus: 'Discrepancy Reported',
+              handoverIssueNote,
+            },
+          });
+        }
         return {
           updated: { ...updated, visitId: `transfer:${updated.id}` },
+          originatingRoom: transfer.returnedFromRoom || transfer.sourceRoom || 'Examination Room',
           pendingTotal: await countPending(tx),
         };
       }
@@ -762,6 +838,9 @@ export const flagIncomingExamEmergencyIssue = async (req, res) => {
         error.statusCode = 404;
         throw error;
       }
+      if (queue.visitId) {
+        await tx.$queryRaw`SELECT "id" FROM "examination_card_room_transfers" WHERE "visitId" = ${queue.visitId} FOR UPDATE`;
+      }
       await tx.$queryRaw`SELECT "id" FROM "queues" WHERE "id" = ${queue.id} FOR UPDATE`;
       const updated = await tx.queue.update({
         where: { id: queue.id },
@@ -769,17 +848,46 @@ export const flagIncomingExamEmergencyIssue = async (req, res) => {
           handoverStatus: 'Discrepancy Reported',
           handoverIssueNote,
         },
-        select: { id: true, visitId: true, patientName: true },
+        select: {
+          id: true,
+          visitId: true,
+          patientName: true,
+          returnedFromRoom: true,
+          department: true,
+          patientId: true,
+        },
       });
-      return { updated, pendingTotal: await countPending(tx) };
+      if (updated.visitId) {
+        await tx.examinationCardRoomTransfer.updateMany({
+          where: {
+            visitId: updated.visitId,
+            status: { in: ['SENT_TO_CARD_ROOM', 'RECEIVED_BY_CARD_ROOM'] },
+          },
+          data: {
+            handoverStatus: 'Discrepancy Reported',
+            handoverIssueNote,
+          },
+        });
+      }
+      return {
+        updated,
+        originatingRoom: updated.returnedFromRoom || updated.department,
+        pendingTotal: await countPending(tx),
+      };
     });
 
     const payload = {
       visitId: result.updated.visitId || result.updated.id,
       pendingTotal: result.pendingTotal,
+      patientName: result.updated.patientName,
+      patientId: result.updated.patientId || '',
+      originatingRoom: result.originatingRoom,
+      handoverIssueNote,
     };
     emit(req, 'incoming:issue_flagged', payload);
     emit(req, 'incoming:updated', payload);
+    emit(req, 'queue:updated', payload);
+    emit(req, 'clinic:queue-updated', payload);
     return res.status(200).json({
       success: true,
       message: 'Handover issue reported.',

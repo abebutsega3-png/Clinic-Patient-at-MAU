@@ -1,7 +1,9 @@
 import { useEffect, useEffectEvent, useState } from 'react';
 import { io } from 'socket.io-client';
+import { useNavigate } from 'react-router-dom';
 import { Activity, ClipboardCheck, FolderOpen, History, Stethoscope, X } from 'lucide-react';
 import PatientExamination from './PatientExamination.jsx';
+import StudentFolderCardModal from '../StudentFolderCardModal.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 
 const formatDate = (value) => {
@@ -12,8 +14,10 @@ const formatDate = (value) => {
 
 export default function Consultation(props) {
   const { token } = useAuth();
+  const navigate = useNavigate();
   const onRefresh = props.onRefresh;
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [folderCardOpen, setFolderCardOpen] = useState(false);
   const [liveStatus, setLiveStatus] = useState('Connecting');
   const [activeTab, setActiveTab] = useState('clinical');
   const patient = props.patient;
@@ -33,6 +37,11 @@ export default function Consultation(props) {
     .sort((first, second) => new Date(second.visitDate || 0) - new Date(first.visitDate || 0));
 
   const refreshDashboard = useEffectEvent(() => onRefresh?.());
+  const handlePatientCardSaved = ({ visitId }) => {
+    if (visitId) sessionStorage.setItem('folder-card-return-focus-visit', visitId);
+    props.onNavigate?.('Folder & Card Return');
+    navigate('/examination-room/folder-return');
+  };
 
   useEffect(() => {
     if (!token) return undefined;
@@ -120,9 +129,25 @@ export default function Consultation(props) {
       <PatientExamination
         {...props}
         activeTab={activeTab}
+        onOpenFolderCard={() => setFolderCardOpen(true)}
         onSelectTab={setActiveTab}
         showPatientSummary={false}
       />
+
+      {folderCardOpen && patient && (
+        <StudentFolderCardModal
+          key={patient.patientRecordId?.id || patient.patientRecordId?._id || patient.visitId}
+          patient={patient}
+          history={history}
+          historyLoading={!history && !props.historyError}
+          historyError={props.historyError}
+          currentVisitId={patient.visitId}
+          apiBase="/api/examination"
+          canAddNotes={Boolean(history?.canAddClinicalNotes)}
+          onClose={() => setFolderCardOpen(false)}
+          onNoteSaved={handlePatientCardSaved}
+        />
+      )}
 
       {historyOpen && (
         <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50" role="dialog" aria-modal="true" aria-labelledby="past-history-title">

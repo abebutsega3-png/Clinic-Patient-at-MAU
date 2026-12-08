@@ -2,7 +2,6 @@ import { useEffect, useEffectEvent, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
   Ambulance,
-  ClipboardList,
   Clock3,
   FolderOpen,
   RotateCcw,
@@ -12,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
-import mauLogo from '../../assets/image8.png';
+import StudentFolderCardModal from '../StudentFolderCardModal.jsx';
 
 const getArrivalTime = (patient) => patient.arrivedAt || patient.arrivalTime || patient.createdAt;
 
@@ -30,19 +29,6 @@ const formatDateTime = (value) => {
     : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 };
 
-const formatDate = (value) => {
-  if (!value) return '—';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? '—'
-    : new Intl.DateTimeFormat('en-GB', {
-        day: '2-digit',
-        month: '2-digit',
-        year: '2-digit',
-        timeZone: 'Africa/Addis_Ababa',
-      }).format(date);
-};
-
 const statusForPatient = (patient) => {
   if (patient.status === 'in_progress') return 'In Consultation';
   if (patient.status === 'completed') return 'Completed';
@@ -58,32 +44,6 @@ const statusStyle = (status) => {
 const isWaiting = (patient) => ['sent_to_examination', 'called', 'routed'].includes(patient.status);
 const isInConsultation = (patient) => patient.status === 'in_progress';
 const isNoShow = (patient) => patient.status === 'no_show';
-
-function FolderField({ label, value, paper = false }) {
-  const displayValue = Array.isArray(value) ? value.filter(Boolean).join(', ') : value;
-  const hasValue = displayValue !== undefined && displayValue !== null && displayValue !== '';
-  return (
-    <div className="min-w-0">
-      <dt className={`text-[10px] font-bold uppercase tracking-wide ${paper ? 'text-slate-600' : 'text-slate-400'}`}>{label}</dt>
-      <dd className={`mt-1 break-words text-sm font-semibold ${paper ? 'min-h-7 border-b border-slate-500 pb-1 text-slate-950' : 'text-slate-800'}`}>{hasValue ? displayValue : '—'}</dd>
-    </div>
-  );
-}
-
-function ExaminationFolderLogo() {
-  const [logoError, setLogoError] = useState(false);
-
-  return logoError ? (
-    <span role="img" aria-label="Mekdela Amba University logo unavailable" className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border border-slate-400 text-xs font-black text-slate-700">MAU</span>
-  ) : (
-    <img
-      src={mauLogo}
-      alt="Mekdela Amba University Logo"
-      onError={() => setLogoError(true)}
-      className="mx-auto h-16 w-16 object-contain"
-    />
-  );
-}
 
 export default function PatientQueue({
   error,
@@ -116,6 +76,7 @@ export default function PatientQueue({
   const [folderHistory, setFolderHistory] = useState(null);
   const [folderHistoryLoading, setFolderHistoryLoading] = useState(false);
   const [folderHistoryError, setFolderHistoryError] = useState('');
+  const [handoverIssueAlert, setHandoverIssueAlert] = useState('');
   const refreshQueue = useEffectEvent(() => onRefresh?.());
 
   useEffect(() => {
@@ -128,6 +89,14 @@ export default function PatientQueue({
     };
     const handleDisconnect = () => setSocketStatus('Reconnecting');
     const handleReconnectAttempt = () => setSocketStatus('Reconnecting');
+    const handleHandoverIssue = (payload = {}) => {
+      if (payload.originatingRoom !== 'Examination Room') return;
+      const student = payload.patientName || payload.patientId || 'A student';
+      setHandoverIssueAlert(
+        `Card Room reported a folder issue for ${student}: ${payload.handoverIssueNote || 'Review the returned folder.'}`
+      );
+      refresh();
+    };
 
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
@@ -135,6 +104,7 @@ export default function PatientQueue({
     socket.on('patient:routed-to-exam', refresh);
     socket.on('patient:routed', refresh);
     socket.on('queue:updated', refresh);
+    socket.on('incoming:issue_flagged', handleHandoverIssue);
 
     return () => {
       socket.off('connect', handleConnect);
@@ -143,6 +113,7 @@ export default function PatientQueue({
       socket.off('patient:routed-to-exam', refresh);
       socket.off('patient:routed', refresh);
       socket.off('queue:updated', refresh);
+      socket.off('incoming:issue_flagged', handleHandoverIssue);
       socket.disconnect();
     };
   }, [token]);
@@ -219,25 +190,18 @@ export default function PatientQueue({
     onStartSelectedConsultation?.(patient);
   };
 
-  const record = folderHistory?.patient || (
-    folderPatient?.patientRecordId && typeof folderPatient.patientRecordId === 'object'
-      ? folderPatient.patientRecordId
-      : {}
-  );
-  const cardVisits = [
-    ...(folderHistory?.visits || []),
-    ...(folderHistory?.legacy || []).map((entry) => ({
-      ...entry,
-      visitDate: entry.createdAt,
-    })),
-  ].sort(
-    (first, second) => new Date(first.visitDate || 0) - new Date(second.visitDate || 0)
-  );
-
   return (
     <section className="mx-auto max-w-[1600px] space-y-3 text-slate-900">
       {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</p>}
       {notice && <p role="status" className="rounded-lg border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-800">{notice}</p>}
+      {handoverIssueAlert && (
+        <div role="alert" className="flex items-start justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <span>{handoverIssueAlert}</span>
+          <button type="button" onClick={() => setHandoverIssueAlert('')} aria-label="Dismiss folder issue alert" className="shrink-0 rounded p-1 hover:bg-amber-100">
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       <header className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3 border-l-4 border-teal-600 px-4 py-3">
@@ -430,188 +394,22 @@ export default function PatientQueue({
       </article>
 
       {folderPatient && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3" role="dialog" aria-modal="true" aria-labelledby="individual-folder-title">
-          <div className="max-h-[92vh] w-full max-w-4xl overflow-hidden rounded-xl bg-white shadow-2xl">
-            <header className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-              <div>
-                <p className="text-xs font-bold text-teal-700">MAU Tulu Awuliya Campus Student Clinic</p>
-                <h2 id="individual-folder-title" className="mt-1 text-lg font-black text-[#081b33]">Individual Folder · FMOH ver 02/02</h2>
-                <p className="mt-1 text-xs text-slate-500">{record.fullName || folderPatient.name || 'Student'} · MRN {record.patientId || folderPatient.patientId || record.cardNumber || '—'}</p>
-              </div>
-              <button type="button" onClick={closeFolder} aria-label="Close folder" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={20} /></button>
-            </header>
-            <div className="max-h-[68vh] space-y-5 overflow-y-auto p-5">
-              {folderHistoryLoading && (
-                <p role="status" className="rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-800">
-                  Loading the saved Individual Folder and Patient Card…
-                </p>
-              )}
-              {folderHistoryError && (
-                <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
-                  {folderHistoryError}
-                </p>
-              )}
-              <section className="rounded-lg border-2 border-slate-800 bg-[#fffdf7] p-4 shadow-sm sm:p-6">
-                <header className="mb-5 border-b-2 border-slate-800 pb-4 text-center">
-                  <ExaminationFolderLogo />
-                  <p className="mt-2 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-700">Mekdela Amba University</p>
-                  <h3 className="mt-1 text-lg font-black uppercase tracking-wide text-slate-950">Individual Folder</h3>
-                  <p className="mt-1 text-xs font-bold text-slate-700">FMHO ver 02/02</p>
-                  <p className="mt-1 text-[10px] text-slate-600">{record.facilityName || 'MAU Campus Student Clinic'}</p>
-                </header>
-                <div className="mb-4 grid gap-4 border-b border-slate-400 pb-4 sm:grid-cols-2">
-                  <FolderField paper label="Medical Record Number" value={record.patientId || folderPatient.patientId} />
-                  <FolderField paper label="Date of Registration" value={formatDate(record.dateOfRegistration || record.createdAt)} />
-                </div>
-                <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <FolderField paper label="Full Name" value={record.fullName || folderPatient.name} />
-                  <FolderField paper label="Father's Name" value={record.fatherName} />
-                  <FolderField paper label="Grandfather's Name" value={record.grandfatherName} />
-                  <FolderField paper label="Sex" value={record.sex || folderPatient.sex} />
-                  <FolderField
-                    paper
-                    label="Date of Birth E.C."
-                    value={record.dobDay && record.dobMonth && record.dobYear
-                      ? `${record.dobDay}/${record.dobMonth}/${record.dobYear} E.C.`
-                      : formatDate(record.dateOfBirth)}
-                  />
-                  <FolderField paper label="Age" value={record.age ?? folderPatient.age} />
-                  <FolderField paper label="Region" value={record.region || folderPatient.region} />
-                  <FolderField paper label="Town" value={record.town || folderPatient.town} />
-                  <FolderField paper label="Woreda / Subcity" value={record.woreda || folderPatient.woreda} />
-                  <FolderField paper label="Kebele" value={record.kebele || folderPatient.kebele} />
-                  <FolderField paper label="Department" value={record.academicDepartment || folderPatient.academicDepartment} />
-                  <FolderField paper label="Student ID No." value={record.universityIdNumber || folderPatient.studentId} />
-                  <FolderField paper label="Phone Number" value={record.phoneNumber || folderPatient.telephone} />
-                  <FolderField paper label="Government ID" value={record.governmentIdNumber || folderPatient.governmentIdNumber} />
-                  <FolderField paper label="Address" value={record.address || folderPatient.address} />
-                </dl>
-              </section>
-
-              <section className="rounded-lg border border-teal-200 bg-white p-4">
-                <div className="mb-4 flex items-center justify-between border-b border-teal-100 pb-3">
-                  <div className="flex items-center gap-2">
-                    <ClipboardList size={17} className="text-teal-700" />
-                    <h3 className="font-black text-[#081b33]">Attached Patient Card</h3>
-                  </div>
-                  <span className="rounded-full bg-teal-50 px-3 py-1 text-[10px] font-bold text-teal-700">FMOH Ver 02/02 Federal</span>
-                </div>
-                <div className="border-2 border-slate-800 bg-[#fffdf7] p-4 sm:p-5">
-                  <header className="mb-4 border-b-2 border-slate-800 pb-4 text-center">
-                    <ExaminationFolderLogo />
-                    <p className="mt-2 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-700">Mekdela Amba University</p>
-                    <h3 className="mt-1 text-base font-black uppercase tracking-wide text-slate-950">Patient Card</h3>
-                    <p className="mt-1 text-xs font-bold text-slate-700">FMOH Ver 02/02 Federal</p>
-                  </header>
-                  <dl className="mb-4 grid grid-cols-2 gap-x-5 gap-y-3 border-b border-slate-400 pb-4 sm:grid-cols-4">
-                    <FolderField paper label="Medical Record Number" value={record.patientId || folderPatient.patientId} />
-                    <FolderField paper label="Name" value={record.fullName || folderPatient.name} />
-                    <FolderField paper label="Age" value={record.age ?? folderPatient.age} />
-                    <FolderField paper label="Sex" value={record.sex || folderPatient.sex} />
-                  </dl>
-                {folderHistoryLoading ? (
-                  <p className="py-6 text-center text-sm text-slate-500">Loading Patient Card entries…</p>
-                ) : folderHistoryError ? (
-                  <p className="py-4 text-sm text-slate-600">Patient Card entries could not be loaded.</p>
-                ) : cardVisits.length ? (
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[560px] border-collapse text-left">
-                      <thead>
-                        <tr className="bg-slate-100">
-                          <th className="w-[20%] select-none border border-slate-500 px-2 py-2 text-[10px] font-bold text-slate-800">Date (DD/MM/YY)</th>
-                          <th className="select-none border border-slate-500 px-2 py-2 text-[10px] font-bold text-slate-800">Clinical / Encounter Notes</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {cardVisits.map((visit) => {
-                          const examination = visit.examination && typeof visit.examination === 'object'
-                            ? visit.examination
-                            : {};
-                          const vitalSigns = examination.vitals && typeof examination.vitals === 'object'
-                            ? Object.entries(examination.vitals)
-                                .filter(([, value]) => value !== null && value !== undefined && value !== '')
-                                .map(([label, value]) => `${label}: ${value}`)
-                                .join(' · ')
-                            : '';
-                          const physicalExamDetails = examination.physicalExaminationDetails
-                            && typeof examination.physicalExaminationDetails === 'object'
-                            ? Object.entries(examination.physicalExaminationDetails)
-                                .filter(([, value]) => value !== null && value !== undefined && value !== '')
-                                .map(([label, value]) => `${label}: ${value}`)
-                                .join(' · ')
-                            : '';
-                          const noteFields = [
-                            ['Main Dx', visit.diagnosis || examination.mainDiagnosis || examination.mainDx],
-                            ['Other Dx', examination.otherDiagnosis],
-                            ['Treatment', examination.treatmentPlan || examination.managementNotes || examination.treatment],
-                            ['HMIS Dx', examination.hmisDiagnosis || examination.hmisDx],
-                            ['Chief Complaint', examination.chiefComplaint],
-                            ['HPI', examination.historyOfPresentIllness],
-                            ['Clinical Impression', examination.clinicalImpression],
-                            ['Physical Examination', examination.physicalExamination],
-                            ['Physical Exam Details', physicalExamDetails],
-                            ['Vital Signs', vitalSigns],
-                            ['Disposition', examination.disposition],
-                            ['Follow-Up Date', examination.followUpDate],
-                          ].filter(([, value]) => value !== null && value !== undefined && String(value).trim());
-                          const visitStatus = String(visit.status || '')
-                            .replace(/([a-z])([A-Z])/g, '$1_$2')
-                            .toLowerCase()
-                            .replace(/[\s-]+/g, '_');
-                          const isPendingRouteWithoutNotes = [
-                            'waiting',
-                            'called',
-                            'routed',
-                            'sent_to_examination',
-                            'in_service',
-                            'in_progress',
-                          ].includes(visitStatus) && noteFields.length === 0;
-                          return (
-                            <tr key={visit.id || visit._id} className="align-top">
-                              <td className="select-none whitespace-nowrap border border-slate-500 px-2 py-2 text-xs font-semibold text-slate-800">
-                                {formatDate(visit.visitDate)}
-                              </td>
-                              <td className="border border-slate-500 px-2 py-2">
-                                {isPendingRouteWithoutNotes ? null : noteFields.length ? (
-                                  <dl className="space-y-1">
-                                  {noteFields.map(([label, value]) => (
-                                    <div key={label} className="text-[10px]">
-                                      <dt className="inline font-bold text-slate-600">{label}: </dt>
-                                      <dd className="inline whitespace-pre-wrap break-words text-slate-800">{String(value)}</dd>
-                                    </div>
-                                  ))}
-                                  </dl>
-                                ) : (
-                                  <span className="text-[10px] text-slate-500">Clinical encounter notes have not been recorded yet.</span>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <p className="rounded-lg bg-slate-50 px-3 py-5 text-center text-sm text-slate-600">No Patient Card encounters are recorded in this folder.</p>
-                )}
-                <footer className="mt-3 border-t border-slate-300 pt-2 text-[9px] leading-4 text-slate-600">
-                  <p>Encounter notes include the Main Dx, any Other Dx, treatment, and HMIS Dx assigned by the health professional.</p>
-                  <p className="mt-1 text-right font-bold">FMOH Ver 02/02 Federal</p>
-                </footer>
-                </div>
-              </section>
-
-            </div>
-            <footer className="flex flex-wrap justify-end gap-2 border-t border-slate-200 px-5 py-4">
-              <button type="button" onClick={closeFolder} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-bold text-slate-700">Close</button>
-              {(isWaiting(folderPatient) || isInConsultation(folderPatient)) && (
-                <button type="button" onClick={() => startConsultation(folderPatient)} disabled={Boolean(busyQueueId)} className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-50">
-                  <Stethoscope size={15} /> {isInConsultation(folderPatient) ? 'Continue Consultation' : 'Start Consultation'}
-                </button>
-              )}
-            </footer>
-          </div>
-        </div>
+        <StudentFolderCardModal
+          key={folderRecordId || folderPatient.visitId}
+          patient={folderPatient}
+          history={folderHistory}
+          historyLoading={folderHistoryLoading}
+          historyError={folderHistoryError}
+          currentVisitId={folderPatient.visitId}
+          apiBase="/api/examination"
+          canAddNotes={Boolean(folderHistory?.canAddClinicalNotes)}
+          onClose={closeFolder}
+          onAction={(isWaiting(folderPatient) || isInConsultation(folderPatient))
+            ? () => startConsultation(folderPatient)
+            : undefined}
+          actionLabel={isInConsultation(folderPatient) ? 'Continue Consultation' : 'Start Consultation'}
+          actionDisabled={Boolean(busyQueueId)}
+        />
       )}
     </section>
   );

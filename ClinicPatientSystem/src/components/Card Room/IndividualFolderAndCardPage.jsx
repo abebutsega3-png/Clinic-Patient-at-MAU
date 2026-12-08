@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
   AlertCircle,
-  ArrowRight,
   CheckCircle2,
   ClipboardList,
   FileText,
@@ -35,6 +34,13 @@ const displayName = (value) => String(value || '')
   .trim()
   .toLocaleLowerCase()
   .replace(/(^|[\s'-])([a-z])/g, (_, separator, letter) => `${separator}${letter.toLocaleUpperCase()}`);
+
+const displayStudentName = (folder) => {
+  const firstName = displayName(folder.first_name);
+  const fatherName = displayName(folder.father_name);
+  if (firstName || fatherName) return [firstName, fatherName].filter(Boolean).join(' ');
+  return displayName(folder.full_name).split(/\s+/).slice(0, 2).join(' ');
+};
 
 const displayDate = (value) => {
   if (!value) return '—';
@@ -317,64 +323,51 @@ export default function IndividualFolderAndCardPage() {
         </div>
 
         {loading ? <FolderTableSkeleton /> : folders.length ? (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1080px] border-collapse text-left">
+          <div className="w-full overflow-x-auto">
+            <table className="w-full min-w-[980px] table-fixed border-collapse text-left">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                  <th className="px-4 py-3">Student</th>
-                  <th className="px-3 py-3">Student ID / MRN</th>
-                  <th className="px-3 py-3">Department</th>
-                  <th className="px-3 py-3">Sex / Age</th>
-                  <th className="px-3 py-3">Folder status</th>
-                  <th className="px-3 py-3">Patient Card entries</th>
-                  <th className="px-3 py-3 text-right">Actions</th>
+                <tr className="border-b border-slate-200 bg-white text-xs font-bold text-slate-700">
+                  <th className="w-[170px] px-3 py-2.5 pr-5">MRN</th>
+                  <th className="w-[145px] px-2 py-2.5 pl-4">Student Name</th>
+                  <th className="w-[90px] px-2 py-2.5">Student ID</th>
+                  <th className="w-[145px] px-2 py-2.5">Department / Sex / Age</th>
+                  <th className="w-[135px] px-2 py-2.5">Folder status</th>
+                  <th className="w-[105px] px-2 py-2.5">Last updated</th>
+                  <th className="w-[190px] px-2 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {folders.map((folder) => (
-                  <tr key={folder.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50/70">
-                    <td className="px-4 py-3">
-                      <p className="text-sm font-semibold text-slate-900">{displayName(folder.full_name)}</p>
-                      <p className="mt-0.5 text-[11px] text-slate-500">Created {displayDate(folder.created_at)}</p>
+                  <tr key={folder.id} className="h-[68px] border-b border-slate-100 last:border-0 hover:bg-slate-50/70">
+                    <td className="px-3 py-2 pr-5">
+                      <p className="whitespace-nowrap text-sm font-extrabold text-teal-800">{folder.mrn}</p>
                     </td>
-                    <td className="px-3 py-3 text-xs">
-                      <p className="font-medium text-slate-800">{folder.student_id_no || 'Student ID not recorded'}</p>
-                      <p className="mt-0.5 text-teal-800">MRN · {folder.mrn}</p>
+                    <td className="px-2 py-2 pl-4">
+                      <p className="break-words text-sm font-bold text-slate-900">{displayStudentName(folder)}</p>
                     </td>
-                    <td className="px-3 py-3 text-sm text-slate-700">{folder.department || 'Not recorded'}</td>
-                    <td className="px-3 py-3 text-sm text-slate-700">{displayName(folder.sex) || '—'}{folder.age == null ? '' : ` · ${folder.age} yrs`}</td>
-                    <td className="px-3 py-3">
-                      <span className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold ${statusTone(folder.folder_status)}`}>
+                    <td className="px-2 py-2 text-xs font-medium text-slate-800">{folder.student_id_no || 'Not recorded'}</td>
+                    <td className="px-2 py-2 text-xs leading-5 text-slate-700">
+                      <p>{folder.department || 'Department not recorded'}</p>
+                      <p>{displayName(folder.sex) || '—'}{folder.age == null ? '' : ` · ${folder.age} yrs`}</p>
+                    </td>
+                    <td className="px-2 py-2">
+                      <span className={`inline-flex rounded-full px-2 py-1 text-[11px] font-semibold ${statusTone(folder.folder_status)}`}>
                         {folder.folder_status || 'In Card Room'}
                       </span>
                       {folder.pending_return && (
                         <span className="mt-1 block text-[10px] font-semibold text-amber-800">Pending return</span>
                       )}
                     </td>
-                    <td className="px-3 py-3">
-                      <p className="text-sm font-semibold text-slate-800">{folder.total_card_entries}</p>
-                      {folder.latest_encounter && (
-                        <p className="mt-0.5 text-[10px] text-slate-500">
-                          Latest {displayDate(folder.latest_encounter.visit_date)} · {folder.latest_encounter.room_name || 'Room not recorded'}
-                        </p>
-                      )}
+                    <td className="px-2 py-2">
+                      <p className="whitespace-nowrap text-xs font-semibold text-slate-700">{displayDate(folder.updated_at)}</p>
                     </td>
-                    <td className="px-3 py-3">
-                      <div className="flex flex-wrap justify-end gap-1.5">
-                        <button type="button" onClick={() => openFolder(folder)} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100">
+                    <td className="px-2 py-2">
+                      <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
+                        <button type="button" onClick={() => openFolder(folder)} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100">
                           <FolderOpen size={13} aria-hidden="true" /> Open Folder &amp; Card
                         </button>
-                        <button type="button" onClick={() => setEditingFolder(folder)} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100">
+                        <button type="button" onClick={() => setEditingFolder(folder)} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2 py-1.5 text-[11px] font-semibold text-teal-700 hover:bg-teal-100">
                           <Pencil size={13} aria-hidden="true" /> Edit
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!isFolderAvailable(folder.folder_status)}
-                          title={isFolderAvailable(folder.folder_status) ? 'Route this student through Returning Student Patient.' : 'The folder must be received in Card Room before routing.'}
-                          onClick={() => openRouteWorkflow(folder)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-teal-700 px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300"
-                        >
-                          Route Patient <ArrowRight size={13} aria-hidden="true" />
                         </button>
                       </div>
                     </td>

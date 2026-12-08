@@ -4,6 +4,7 @@ import { requireCardRoomAccess } from '../middleware/cardRoomAuthorization.js';
 import { requireClinicPermissions } from '../middleware/requireClinicPermissions.js';
 import {
   createCardRoomPatient,
+  addCardRoomClinicalNote,
   getNextCardRoomMedicalRecordNumber,
   getCardRoomPatientHistory,
   routeReturningCardRoomPatient,
@@ -38,6 +39,7 @@ router.patch('/examination-transfers/:id/receive', requireCardRoomAccess(), mark
 router.get('/patients/next-mrn', requireCardRoomAccess(), requireClinicPermissions('patients:create'), getNextCardRoomMedicalRecordNumber);
 router.get('/patients/search', requireCardRoomAccess(), requireClinicPermissions('patients:view'), searchReturningCardRoomPatients);
 router.get('/patients/:id/history', requireCardRoomAccess(), requireClinicPermissions('patients:view'), getCardRoomPatientHistory);
+router.post('/patients/:id/clinical-notes', requireCardRoomAccess(), requireClinicPermissions('clinical_records:create'), addCardRoomClinicalNote);
 router.post('/patients/:id/route', requireCardRoomAccess(), requireClinicPermissions('patients:create'), routeReturningCardRoomPatient);
 router.get('/patients', requireCardRoomAccess(), requireClinicPermissions('patients:view'), listCardRoomPatients);
 router.post('/patients', requireCardRoomAccess(), requireClinicPermissions('patients:create'), createCardRoomPatient);

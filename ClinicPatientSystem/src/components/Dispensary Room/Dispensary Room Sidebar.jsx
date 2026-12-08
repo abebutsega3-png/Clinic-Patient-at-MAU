@@ -11,6 +11,7 @@ import {
   ReceiptText,
 } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
+import MauClinicLogo from '../MauClinicLogo.jsx';
 
 const navigationGroups = [
   {
@@ -66,11 +67,7 @@ const DispensaryRoomSidebar = ({ isOpen = true, onNavigate }) => {
     >
       {/* 1. Header & MAU Branding */}
       <div className="flex items-center gap-3 border-b border-slate-700/60 px-5 py-4 text-white">
-        <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center p-1 border border-amber-400/50 flex-shrink-0">
-          <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-amber-500 to-yellow-300 flex items-center justify-center text-[#0B1E36] font-bold text-xs shadow">
-            MAU
-          </div>
-        </div>
+        <MauClinicLogo className="h-10 w-10" />
         <div>
           <h2 className="text-xs font-bold tracking-wide leading-tight">PHARMACY / DISPENSARY</h2>
           <p className="text-[11px] text-amber-400 font-medium leading-tight">Mekdela Amba University</p>

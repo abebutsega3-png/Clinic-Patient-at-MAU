@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Pencil, Printer, X } from 'lucide-react';
+import { ArrowRight, Printer, X } from 'lucide-react';
+import IndividualFolderPaper from '../IndividualFolderPaper.jsx';
 
 const isFolderAvailable = (status) =>
   ['In Card Room', 'Available', 'Available in Card Room'].includes(status);
@@ -22,8 +23,6 @@ const displayDate = (value) => {
       }).format(date);
 };
 
-const displayValue = (value) => value === null || value === undefined || value === '' ? 'Not recorded' : value;
-
 export default function IndividualFolderAndCardDetailModal({
   folder,
   encounters = [],
@@ -33,11 +32,10 @@ export default function IndividualFolderAndCardDetailModal({
   onRoute,
 }) {
   const [printTarget, setPrintTarget] = useState('');
-  const studentName = displayName(folder.full_name || [
-    folder.first_name,
-    folder.father_name,
-    folder.grandfather_name,
-  ].filter(Boolean).join(' '));
+  const studentName = displayName(
+    [folder.first_name, folder.father_name].filter(Boolean).join(' ') ||
+    String(folder.full_name || '').trim().split(/\s+/).slice(0, 2).join(' ')
+  );
   const available = isFolderAvailable(folder.folder_status);
 
   const print = (target) => {
@@ -90,37 +88,25 @@ export default function IndividualFolderAndCardDetailModal({
           </button>
         </header>
 
-        <section className="individual-folder-print rounded-xl border-2 border-slate-300 bg-white p-4 sm:p-6">
-          <header className="border-b-2 border-slate-500 pb-3 text-center">
-            <h3 className="text-base font-extrabold tracking-wide text-slate-950">MEKDELA AMBA UNIVERSITY</h3>
-            <p className="mt-0.5 text-sm font-bold tracking-widest text-slate-800">INDIVIDUAL FOLDER</p>
-            <p className="mt-1 text-xs font-semibold text-slate-600">FMOH ver 02/02</p>
-          </header>
-          <h4 className="mt-4 text-sm font-bold text-slate-900">Student Folder Details</h4>
-          <dl className="mt-3 grid gap-x-5 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
-            {[
-              ['Medical Record Number', folder.mrn],
-              ['Student ID No.', folder.student_id_no],
-              ['First name', displayName(folder.first_name)],
-              ["Father's name", displayName(folder.father_name)],
-              ["Grandfather's name", displayName(folder.grandfather_name)],
-              ['Sex', displayName(folder.sex)],
-              ['Age', folder.age == null ? '' : `${folder.age} years`],
-              ['Department', folder.department],
-              ['Phone number', folder.phone_number],
-              ['Region', folder.region],
-              ['Woreda / Subcity', folder.woreda_subcity],
-              ['Kebele', folder.kebele],
-              ['Folder status', folder.folder_status],
-              ['Created', displayDate(folder.created_at)],
-            ].map(([label, value]) => (
-              <div key={label} className="min-w-0 border-b border-slate-100 pb-2">
-                <dt className="text-[11px] font-medium text-slate-500">{label}</dt>
-                <dd className="mt-0.5 break-words text-sm font-semibold text-slate-800">{displayValue(value)}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
+        <IndividualFolderPaper
+          className="individual-folder-print rounded-xl"
+          facilityName="MAU Campus Student Clinic"
+          registrationDate={folder.created_at ? displayDate(folder.created_at) : ''}
+          medicalRecordNumber={folder.mrn}
+          firstName={displayName(folder.first_name) || studentName}
+          fatherName={displayName(folder.father_name)}
+          grandfatherName={displayName(folder.grandfather_name)}
+          sex={displayName(folder.sex)}
+          dateOfBirth={folder.date_of_birth ? displayDate(folder.date_of_birth) : ''}
+          age={folder.age == null ? '' : `${folder.age} years`}
+          address={folder.address}
+          region={folder.region}
+          woredaSubcity={folder.woreda_subcity}
+          department={folder.department}
+          kebele={folder.kebele}
+          studentIdNumber={folder.student_id_no}
+          phoneNumber={folder.phone_number}
+        />
 
         <section className="individual-card-print mt-4 rounded-xl border-2 border-slate-300 bg-white p-4 sm:p-6">
           <header className="border-b-2 border-slate-500 pb-3 text-center">
@@ -160,23 +146,7 @@ export default function IndividualFolderAndCardDetailModal({
                   <tr key={encounter.id} className="break-inside-avoid align-top">
                     <td className="whitespace-nowrap border border-slate-400 px-2 py-2 text-xs font-semibold">{displayDate(encounter.visit_date)}</td>
                     <td className="border border-slate-400 px-2 py-2">
-                      <dl className="grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
-                        {[
-                          ['Room', encounter.room_name],
-                          ['Queue / Visit ID', encounter.queue_number || encounter.visit_id],
-                          ['Encounter Notes', encounter.encounter_notes],
-                          ['Main Dx', encounter.main_dx],
-                          ['Other Diagnosis', encounter.other_diagnosis],
-                          ['HMIS Dx', encounter.hmis_dx],
-                          ['Provider', encounter.provider_name],
-                          ['Status', encounter.handover_status || encounter.status || 'Recorded'],
-                        ].map(([label, value]) => (
-                          <div key={label} className={label === 'Encounter Notes' ? 'sm:col-span-2' : ''}>
-                            <dt className="inline text-[9px] font-bold text-slate-600">{label}: </dt>
-                            <dd className={`inline whitespace-pre-wrap break-words text-[10px] text-slate-900 ${label === 'HMIS Dx' ? 'font-bold uppercase' : ''}`}>{displayValue(value)}</dd>
-                          </div>
-                        ))}
-                      </dl>
+                      <p className="whitespace-pre-wrap break-words text-[10px] text-slate-900">{encounter.encounter_notes || ''}</p>
                     </td>
                   </tr>
                 )) : (
@@ -203,9 +173,6 @@ export default function IndividualFolderAndCardDetailModal({
             </button>
             <button type="button" onClick={() => print('card')} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100">
               <Printer size={15} aria-hidden="true" /> Print Card
-            </button>
-            <button type="button" onClick={onEdit} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100">
-              <Pencil size={15} aria-hidden="true" /> Edit Details
             </button>
           </div>
           <div className="flex flex-wrap gap-2">

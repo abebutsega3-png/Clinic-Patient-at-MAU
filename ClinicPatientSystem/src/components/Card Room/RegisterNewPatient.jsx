@@ -12,7 +12,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { fetchCardRoomSettings } from '../../services/cardRoomSettingsApi.js';
-import mauLogo from '../../assets/image8.png';
+import mauLogo from '../../assets/images.jpg';
+import IndividualFolderPaper from '../IndividualFolderPaper.jsx';
+import { getPatientCardNoteRows } from '../../utils/patientCardNotes.js';
 
 const FACILITY_NAME = 'MAU  Campus Student Clinic';
 const emptyForm = {
@@ -156,56 +158,37 @@ function UniversityLogo() {
 function PatientCard({ patient, onPrint }) {
   const fullName = patient.fullName
     || [patient.firstName, patient.fatherName, patient.grandfatherName].filter(Boolean).join(' ');
-  const address = [patient.region, patient.woredaSubcity || patient.woreda, patient.kebele]
-    .filter(Boolean)
-    .join(', ') || patient.address;
-  const birthDate = [patient.dobDay, patient.dobMonth, patient.dobYear].every((part) => part != null)
-    ? `${patient.dobDay}/${patient.dobMonth}/${patient.dobYear} E.C.`
-    : formatDate(patient.dateOfBirth);
-  const fields = [
-    ['ስም / NAME', patient.firstName],
-    ["የአባት ስም / FATHER'S NAME", patient.fatherName],
-    ["የአያት ስም / GRAND FATHER'S NAME", patient.grandfatherName],
-    ['ጾታ / SEX', patient.sex],
-    ['ቀን / DATE · ወር / MONTH · ዓ.ም / YEAR', birthDate],
-    ['ዕድሜ / AGE', patient.age == null ? '' : `${patient.age} years`],
-    ['ክልል / REGION', patient.region],
-    ['ወረዳ / WOREDA/SUBCITY', patient.woredaSubcity || patient.woreda],
-    ['ቀበሌ / KEBELE', patient.kebele],
-    ['አድራሻ / ADDRESS', address],
-    ['ዲፓርትመንት / DEPARTMENT', patient.academicDepartment || patient.departmentFaculty],
-    ['የመታወቂያ ቁጥር / ID.no.', patient.universityIdNumber],
-    ['ስልክ ቁጥር / PHONE NUMBER', patient.phoneNumber],
-    ['INITIAL ROUTING', patient.queue?.department || patient.destinationRoom],
-    ['ROUTING NOTE', patient.queue?.routingNote],
-  ];
   const encounters = [...(Array.isArray(patient.visits) ? patient.visits : [])].sort(
     (first, second) => new Date(first.visitDate || 0) - new Date(second.visitDate || 0)
   );
 
   return (
     <div className="patient-print-document space-y-4 text-slate-900">
-      <section className="patient-print-page border-2 border-slate-800 bg-[#fffdf7] p-5 sm:p-8">
-        <header className="border-b-2 border-slate-800 pb-4 text-center">
-          <UniversityLogo />
-          <p className="mt-2 text-sm font-bold uppercase tracking-wider">MEKDELA AMBA UNIVERSITY</p>
-          <h2 className="mt-1 text-lg font-black uppercase tracking-wide">INDIVIDUAL FOLDER</h2>
-          <p className="mt-1 text-xs font-semibold">{patient.facilityName || FACILITY_NAME}</p>
-          <p className="mt-2 text-sm font-semibold">{fullName || 'Student name'}</p>
-          <div className="mt-4 grid gap-3 text-left sm:grid-cols-2">
-            <p className="border-b border-slate-500 pb-1 text-xs"><b>MEDICAL RECORD NUMBER</b> · {patient.patientId || '—'}</p>
-            <p className="border-b border-slate-500 pb-1 text-xs"><b>DATE OF REGISTRATION</b> · {formatDate(patient.dateOfRegistration || patient.createdAt)}</p>
-          </div>
-        </header>
-        <dl className="mt-5 grid gap-x-6 gap-y-4 sm:grid-cols-2">
-          {fields.map(([label, value]) => (
-            <div key={label} className={label === 'Home address / Kebele' ? 'sm:col-span-2' : ''}>
-              <dt className="text-[11px] font-semibold tracking-wide text-slate-600">{label}</dt>
-              <dd className="mt-1 min-h-7 border-b border-slate-400 pb-1 text-sm font-semibold text-slate-900">{value || '—'}</dd>
-            </div>
-          ))}
-        </dl>
-        <p className="mt-8 border-t border-slate-700 pt-2 text-right text-xs font-bold">FMOH ver 02/02</p>
+      <IndividualFolderPaper
+        className="patient-print-page mx-auto w-full max-w-3xl"
+        facilityName={patient.facilityName || 'MAU Campus Student Clinic'}
+        registrationDate={patient.dateOfRegistration || patient.createdAt
+          ? formatDate(patient.dateOfRegistration || patient.createdAt)
+          : ''}
+        medicalRecordNumber={patient.patientId}
+        firstName={patient.firstName || fullName}
+        fatherName={patient.fatherName}
+        grandfatherName={patient.grandfatherName}
+        sex={patient.sex}
+        dobDay={patient.dobDay}
+        dobMonth={patient.dobMonth}
+        dobYear={patient.dobYear}
+        dateOfBirth={formatDate(patient.dateOfBirth)}
+        age={patient.age == null ? '' : `${patient.age} years`}
+        address={patient.address}
+        region={patient.region}
+        woredaSubcity={patient.woredaSubcity || patient.woreda}
+        department={patient.academicDepartment || patient.departmentFaculty}
+        kebele={patient.kebele}
+        studentIdNumber={patient.universityIdNumber}
+        phoneNumber={patient.phoneNumber}
+      />
+      <div className="no-print mx-auto w-full max-w-3xl">
         <button
           type="button"
           onClick={onPrint}
@@ -214,7 +197,7 @@ function PatientCard({ patient, onPrint }) {
           <Printer size={16} aria-hidden="true" />
           Print Folder &amp; Card
         </button>
-      </section>
+      </div>
 
       <section className="patient-print-page border-2 border-slate-800 bg-[#fffdf7] p-4 text-slate-950 sm:p-6">
         <header className="border-b-2 border-slate-800 pb-3 text-center">
@@ -245,38 +228,25 @@ function PatientCard({ patient, onPrint }) {
               </tr>
             </thead>
             <tbody>
-              {encounters.length ? encounters.map((visit) => {
-                const examination = visit.examination && typeof visit.examination === 'object'
-                  ? visit.examination
-                  : {};
-                const notes = [
-                  ['Main Dx', visit.diagnosis || examination.mainDx || examination.mainDiagnosis],
-                  ['Other Dx', visit.otherDiagnosis || examination.otherDiagnosis],
-                  ['Treatment', visit.treatment || examination.treatmentPlan || examination.treatmentNotes || examination.managementNotes],
-                  ['HMIS Dx', visit.hmisDx || visit.hmisDiagnosis || examination.hmisDx || examination.hmisDiagnosis],
-                  ['Clinical Notes', visit.encounterNotes || examination.encounterNotes || examination.chiefComplaint || visit.chiefComplaint],
-                ].filter(([, value]) => value != null && String(value).trim());
-                return (
-                  <tr key={visit.id || visit._id || visit.visitId} className="break-inside-avoid align-top">
+              {encounters.length ? encounters.flatMap((visit) => {
+                const noteRows = getPatientCardNoteRows(visit);
+                const rows = noteRows.length
+                  ? noteRows
+                  : [{
+                      id: `${visit.id || visit._id || visit.visitId}-empty-note`,
+                      date: visit.visitDate || visit.encounterDate,
+                      note: '',
+                    }];
+                return rows.map((row) => (
+                  <tr key={row.id} className="break-inside-avoid align-top">
                     <td className="whitespace-nowrap border border-slate-600 px-2 py-2 text-[10px] font-semibold">
-                      {formatPatientCardDate(visit.visitDate || visit.encounterDate)}
+                      {formatPatientCardDate(row.date || visit.visitDate || visit.encounterDate)}
                     </td>
                     <td className="border border-slate-600 px-2 py-2">
-                      {notes.length ? (
-                        <dl className="space-y-1">
-                          {notes.map(([label, value]) => (
-                            <div key={label}>
-                              <dt className="inline text-[9px] font-bold text-slate-700">{label}: </dt>
-                              <dd className="inline whitespace-pre-wrap break-words text-[10px] font-medium uppercase text-slate-950">{String(value)}</dd>
-                            </div>
-                          ))}
-                        </dl>
-                      ) : (
-                        <span className="text-[10px] text-slate-500">Clinical encounter notes have not been recorded yet.</span>
-                      )}
+                      <p className="whitespace-pre-wrap break-words text-[10px] text-slate-950">{row.note}</p>
                     </td>
                   </tr>
-                );
+                ));
               }) : (
                 <tr>
                   <td className="h-10 border border-slate-600 px-2" />

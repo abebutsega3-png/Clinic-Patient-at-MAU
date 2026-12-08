@@ -72,6 +72,7 @@ export const defaultRolesAndPermissions = [
     permissions: [
       'dashboard:view',
       'patients:view', 'patients:create', 'patients:edit',
+      'clinical_records:view',
       'visits_queue:view', 'visits_queue:create', 'visits_queue:send',
       'department_routing:view', 'department_routing:send',
       'reports:own:view', 'reports:own:export',
@@ -259,6 +260,7 @@ export const seedRolesAndPermissions = async () => {
   await appendPermissions('Card Chief', [
     'dashboard:view',
     'patients:view', 'patients:create', 'patients:edit',
+    'clinical_records:view', 'clinical_records:create',
     'reports:own:view', 'reports:own:export',
   ]);
   const examinationRoomRole = defaultRolesAndPermissions.find(

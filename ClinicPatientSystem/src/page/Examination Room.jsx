@@ -1,21 +1,30 @@
 import { useState } from 'react';
-import { Navigate, useLocation } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import ExaminationRoomNavbar from '../components/Examination Room/ExaminationRoomNavbar.jsx';
 import ExaminationRoomSidebar from '../components/Examination Room/ExaminationRoomSidbar.jsx';
 import ExaminationDashboard from '../components/Examination Room/ExaminationDashboard.jsx';
 import { useAuth } from '../components/context/AuthContext.jsx';
 
 const ExaminationRoom = () => {
+	const location = useLocation();
+	const navigate = useNavigate();
 	const [sidebarOpen, setSidebarOpen] = useState(false);
 	const [activeItem, setActiveItem] = useState(
 		() => {
+			const section = new URLSearchParams(location.search).get('section') || '';
+			const pathSection = location.pathname.split('/').pop() || '';
+			if (
+				['folder-return', 'folders-return', 'Folder & Card Return', 'Folders & Room Returns'].includes(section)
+				|| ['folder-return', 'folders-return'].includes(pathSection)
+			) {
+				return 'Folder & Card Return';
+			}
 			const savedItem = sessionStorage.getItem('examination-active-item');
 			return savedItem === 'Patient Examination & Diagnosis' ? 'In Consultation' : savedItem || 'Dashboard';
 		},
 	);
 	const [queueSummary, setQueueSummary] = useState({ queueCount: 0, labRequestsCount: 0 });
 	const { user, token, loading } = useAuth();
-	const location = useLocation();
 	const userRoles = [user?.activeRole, user?.role, ...(user?.roles || []), user?.position, user?.department]
 		.filter(Boolean)
 		.map((role) => String(role).trim().toLowerCase().replace(/[_-]+/g, ' '));
@@ -44,6 +53,11 @@ const ExaminationRoom = () => {
 		setActiveItem(item);
 		sessionStorage.setItem('examination-active-item', item);
 		setSidebarOpen(false);
+		if (item === 'Folder & Card Return') {
+			navigate('/examination-room/folder-return');
+		} else if (['/examination-room/folder-return', '/examination-room/folders-return'].includes(location.pathname)) {
+			navigate('/examination-room');
+		}
 	};
 
 	return (

@@ -1,10 +1,35 @@
 import { Printer, X } from 'lucide-react';
+import IndividualFolderPaper from '../IndividualFolderPaper.jsx';
+import { getPatientCardNoteRows } from '../../utils/patientCardNotes.js';
 
-const valueOrDash = (value) =>
-  value === null || value === undefined || value === '' ? '—' : String(value);
+const hasValue = (value) => {
+  if (value === null || value === undefined || value === '') return false;
+  if (Array.isArray(value)) return value.some(hasValue);
+  if (typeof value === 'object') return Object.values(value).some(hasValue);
+  return true;
+};
+
+const firstValue = (...values) => values.find(hasValue) ?? '';
+
+const formatValue = (value) => {
+  if (!hasValue(value)) return '';
+  if (Array.isArray(value)) {
+    return value.map(formatValue).filter(Boolean).join(', ');
+  }
+  if (typeof value === 'object') {
+    return Object.entries(value)
+      .filter(([, entryValue]) => hasValue(entryValue))
+      .map(([key, entryValue]) => `${key}: ${formatValue(entryValue)}`)
+      .join(' · ');
+  }
+  return String(value);
+};
+
+const valueOrDash = (value) => formatValue(value) || '—';
 
 const formatEncounterDate = (value) => {
   if (!value) return '—';
+  if (/^\d{2}\/\d{2}\/\d{2}$/.test(String(value))) return String(value);
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '—';
   return new Intl.DateTimeFormat('en-GB', {
@@ -28,18 +53,38 @@ export default function IncomingExamEmergencyFolderCardModal({
   if (!record) return null;
 
   const handlePrint = () => window.print();
-  const folder = record.folder || {};
+  const sourceFolder = record.folder || {};
+  const folder = {
+    ...sourceFolder,
+    formVersion: firstValue(history?.formVersion, sourceFolder.formVersion, 'FMHO ver 02/02'),
+    mrn: firstValue(history?.patientId, history?.cardNumber, sourceFolder.mrn, record.mrn),
+    studentIdNo: firstValue(history?.universityIdNumber, sourceFolder.studentIdNo, record.studentIdNo),
+    fullName: firstValue(history?.fullName, sourceFolder.fullName, record.studentName),
+    firstName: firstValue(history?.firstName, sourceFolder.firstName),
+    fatherName: firstValue(history?.fatherName, sourceFolder.fatherName),
+    grandfatherName: firstValue(history?.grandfatherName, sourceFolder.grandfatherName),
+    sex: firstValue(history?.sex, sourceFolder.sex, record.sex),
+    age: firstValue(history?.age, sourceFolder.age, record.age),
+    academicDepartment: firstValue(history?.academicDepartment, history?.campus, sourceFolder.academicDepartment),
+    phoneNumber: firstValue(history?.phoneNumber, sourceFolder.phoneNumber),
+    region: firstValue(history?.region, sourceFolder.region),
+    town: firstValue(history?.town, sourceFolder.town),
+    woreda: firstValue(history?.woreda, sourceFolder.woreda),
+    kebele: firstValue(history?.kebele, sourceFolder.kebele),
+    folderStatus: firstValue(history?.folderStatus, sourceFolder.folderStatus),
+  };
   const historyEncounters = history?.history || [];
-  const currentEncounterIncluded = historyEncounters.some(
-    (encounter) =>
-      encounter.id === record.visitId ||
-      encounter.visitId === record.visitReference ||
-      encounter.visitId === record.visitId
-  );
+  const isCurrentEncounter = (encounter) => [
+    encounter.id,
+    encounter.visitId,
+  ].some((reference) => reference && [
+    record.visitId,
+    record.visitReference,
+  ].some((currentReference) => currentReference && String(reference) === String(currentReference)));
+  const currentEncounterIncluded = historyEncounters.some(isCurrentEncounter);
   const encounters = currentEncounterIncluded
     ? historyEncounters
     : [...historyEncounters, record];
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/60 p-3 sm:p-6">
       <section
@@ -50,9 +95,9 @@ export default function IncomingExamEmergencyFolderCardModal({
       >
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 print:hidden">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-teal-700">Individual Folder · {folder.formVersion || 'FMOH ver 02/02'}</p>
+            <p className="text-xs font-semibold uppercase tracking-wide text-teal-700">Individual Folder · {folder.formVersion || 'FMHO ver 02/02'}</p>
             <h2 id="incoming-card-title" className="mt-1 text-lg font-bold text-slate-900">
-              {record.studentName || 'Patient Card'}
+              {folder.fullName || 'Patient Card'}
             </h2>
           </div>
           <button type="button" onClick={onClose} aria-label="Close patient card" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100">
@@ -61,81 +106,93 @@ export default function IncomingExamEmergencyFolderCardModal({
         </div>
 
         <article className="mx-auto max-w-3xl p-5 text-slate-950 sm:p-8 print:max-w-none print:p-8">
-          <section>
-            <header className="border-b-2 border-slate-900 pb-3 text-center">
-              <h1 className="text-lg font-extrabold tracking-wide">MEKDELA AMBA UNIVERSITY</h1>
-              <p className="mt-1 text-sm font-bold">INDIVIDUAL FOLDER ({folder.formVersion || 'FMOH ver 02/02'})</p>
-            </header>
-            <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2 border-b border-slate-400 pb-4 text-xs sm:grid-cols-3">
-              {[
-                ['MRN', folder.mrn || record.mrn],
-                ['Student ID No.', folder.studentIdNo || record.studentIdNo],
-                ['First Name', folder.firstName],
-                ["Father's Name", folder.fatherName],
-                ["Grandfather's Name", folder.grandfatherName],
-                ['Sex', folder.sex || record.sex],
-                ['Age', folder.age == null ? record.age : `${folder.age} years`],
-                ['Department', folder.academicDepartment],
-                ['Phone Number', folder.phoneNumber],
-                ['Region', folder.region],
-                ['Woreda / Subcity', folder.woreda],
-                ['Kebele', folder.kebele],
-                ['Folder Status', folder.folderStatus],
-              ].map(([label, value]) => (
-                <div key={label} className="border-b border-slate-200 pb-1">
-                  <dt className="font-bold text-slate-600">{label}</dt>
-                  <dd className="mt-0.5 break-words font-medium">{valueOrDash(value)}</dd>
-                </div>
-              ))}
-            </dl>
-          </section>
+          <IndividualFolderPaper
+            className="mx-auto w-full max-w-3xl"
+            facilityName={history?.facilityName || 'MAU Campus Student Clinic'}
+            registrationDate={formatEncounterDate(history?.dateOfRegistration || history?.createdAt)}
+            medicalRecordNumber={folder.mrn}
+            firstName={folder.firstName || folder.fullName}
+            fatherName={folder.fatherName}
+            grandfatherName={folder.grandfatherName}
+            sex={folder.sex}
+            dobDay={history?.dobDay}
+            dobMonth={history?.dobMonth}
+            dobYear={history?.dobYear}
+            dateOfBirth={formatEncounterDate(history?.dateOfBirth)}
+            age={folder.age == null || folder.age === '' ? '' : `${folder.age} years`}
+            address={history?.address}
+            region={folder.region}
+            woredaSubcity={history?.woredaSubcity || folder.woreda}
+            department={folder.academicDepartment || history?.departmentFaculty}
+            kebele={folder.kebele}
+            studentIdNumber={history?.universityIdNumber || folder.studentIdNo}
+            phoneNumber={folder.phoneNumber}
+          />
 
           <section className="mt-6">
             <header className="border-b-2 border-slate-900 pb-3 text-center">
               <h2 className="text-lg font-extrabold tracking-wide">MEKDELA AMBA UNIVERSITY</h2>
-              <p className="mt-1 text-sm font-bold">PATIENT CARD (FMOH Ver 02/02)</p>
+              <p className="mt-1 text-sm font-bold">PATIENT CARD (FMOH Ver 02/02 Federal)</p>
             </header>
             {historyError && <p role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">{historyError}</p>}
             {actionError && <p role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">{actionError}</p>}
             {historyLoading && <p role="status" className="mt-3 rounded-lg bg-slate-100 p-3 text-xs text-slate-600">Loading the student’s permanent patient-card history…</p>}
-            {history?.clinicalRecordsRestricted && <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">Clinical details are restricted for your role. Contact an administrator if this card needs clinical verification.</p>}
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+            <dl className="mt-3 grid grid-cols-2 border border-slate-700 sm:grid-cols-4">
+              {[
+                ['MEDICAL RECORD NUMBER', folder.mrn],
+                ['NAME', folder.fullName],
+                ['AGE', folder.age == null ? '' : `${folder.age} years`],
+                ['SEX', folder.sex],
+              ].map(([label, value]) => (
+                <div key={label} className="min-w-0 border-b border-r border-slate-400 px-2 py-2 last:border-r-0 sm:border-b-0">
+                  <dt className="text-[9px] font-bold tracking-wide text-slate-600">{label}</dt>
+                  <dd className="mt-0.5 min-h-5 break-words font-semibold text-slate-950">{valueOrDash(value)}</dd>
+                </div>
+              ))}
+            </dl>
+            <div className="mt-3">
+              <table className="w-full table-fixed border-collapse text-left text-xs">
                 <thead>
-                  <tr className="bg-slate-100 uppercase">
-                    <th className="border border-slate-700 px-2 py-2">Date (DD/MM/YY)</th>
-                    <th className="border border-slate-700 px-2 py-2">Room / Provider</th>
-                    <th className="border border-slate-700 px-2 py-2">Encounter Notes</th>
-                    <th className="border border-slate-700 px-2 py-2">Main Dx</th>
-                    <th className="border border-slate-700 px-2 py-2">Other Diagnosis</th>
-                    <th className="border border-slate-700 px-2 py-2">HMIS Dx</th>
-                    <th className="border border-slate-700 px-2 py-2">Handover</th>
+                  <tr>
+                    <th className="w-[20%] border border-slate-700 px-2 py-2 text-left font-bold text-slate-900">Date<br />(DD/MM/YY)</th>
+                    <th className="border border-slate-700 px-2 py-2 text-left font-bold text-slate-900">Clinical / Encounter Notes</th>
                   </tr>
                 </thead>
                 <tbody>
                   {encounters.map((encounter) => {
-                    const isCurrentEncounter =
-                      encounter.id === record.visitId ||
-                      encounter.visitId === record.visitReference ||
-                      encounter.visitId === record.visitId;
+                    const isCurrent = isCurrentEncounter(encounter);
+                    const noteRows = getPatientCardNoteRows({
+                      ...encounter,
+                      writtenEncounterNotes: isCurrent
+                        ? record.writtenEncounterNotes
+                        : encounter.writtenEncounterNotes,
+                    });
+                    const rows = noteRows.length
+                      ? noteRows
+                      : [{
+                          id: `${encounter.id || encounter.visitId || record.visitId}-empty-note`,
+                          date: encounter.encounterDate || encounter.visitDate,
+                          note: '',
+                        }];
                     return (
-                      <tr key={encounter.id || encounter.visitId || record.visitId} className="align-top">
-                        <td className="border border-slate-700 px-2 py-3">{formatEncounterDate(encounter.encounterDate || encounter.visitDate)}</td>
-                        <td className="border border-slate-700 px-2 py-3">
-                          <p>{valueOrDash(encounter.roomName || encounter.queue?.department || (isCurrentEncounter ? record.originatingRoom : ''))}</p>
-                          <p className="mt-1">{valueOrDash(encounter.providerName || encounter.provider || (isCurrentEncounter ? record.providerName : ''))}</p>
-                        </td>
-                        <td className="border border-slate-700 px-2 py-3 uppercase">{valueOrDash(encounter.encounterNotes || (isCurrentEncounter ? record.encounterNotes : '')).toUpperCase()}</td>
-                        <td className="border border-slate-700 px-2 py-3 uppercase">{valueOrDash(encounter.mainDx || encounter.diagnosis || (isCurrentEncounter ? record.mainDx : '')).toUpperCase()}</td>
-                        <td className="border border-slate-700 px-2 py-3 uppercase">{valueOrDash(encounter.otherDiagnosis || (isCurrentEncounter ? record.otherDx : '')).toUpperCase()}</td>
-                        <td className="border border-slate-700 px-2 py-3 uppercase">{valueOrDash(encounter.hmisDx || encounter.hmisDiagnosis || (isCurrentEncounter ? record.hmisDx : '')).toUpperCase()}</td>
-                        <td className="border border-slate-700 px-2 py-3">
-                          <p>{valueOrDash(encounter.queue?.handoverStatus || (isCurrentEncounter ? record.handoverStatus : ''))}</p>
-                          {encounter.queue?.receivedByStaffName && <p className="mt-1">Received by {encounter.queue.receivedByStaffName}</p>}
-                        </td>
-                      </tr>
+                      rows.map((row) => (
+                        <tr key={row.id} className="break-inside-avoid align-top">
+                          <td className="break-words border border-slate-700 px-2 py-3 align-top">
+                            {formatEncounterDate(row.date || encounter.encounterDate || encounter.visitDate || (isCurrent ? record.clinicalCompletedAt : ''))}
+                          </td>
+                          <td className="border border-slate-700 px-2 py-3 align-top">
+                            <p className="whitespace-pre-wrap break-words text-slate-950">{row.note}</p>
+                          </td>
+                        </tr>
+                      ))
                     );
                   })}
+                  {!encounters.length && (
+                    <tr>
+                      <td className="border border-slate-700 px-2 py-3" />
+                      <td className="border border-slate-700 px-2 py-3 text-slate-500">No Patient Card encounters have been recorded in this folder.</td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -151,7 +208,7 @@ export default function IncomingExamEmergencyFolderCardModal({
           </section>
 
           <footer className="mt-5 border-t border-slate-400 pt-2 text-center text-xs font-semibold">
-            FMOH Ver 02/02 Folder
+            FMOH Ver 02/02 Federal
           </footer>
         </article>
 

@@ -12,12 +12,12 @@ import {
   Syringe,
   User,
   LogOut,
-  ChevronDown,
   Settings,
   Clock3,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
+import MauClinicLogo from '../MauClinicLogo.jsx';
 
 export default function Sidebar({ activeItem, setActiveItem, isOpen = false, queueCount = 0, labRequestsCount = 0 }) {
   const { logout } = useAuth();
@@ -41,41 +41,19 @@ export default function Sidebar({ activeItem, setActiveItem, isOpen = false, que
     <aside className={`fixed left-0 top-0 z-30 flex h-screen w-64 flex-shrink-0 flex-col justify-between bg-[#0B1E36] text-slate-200 shadow-xl transition-transform duration-200 ${isOpen ? 'translate-x-0' : '-translate-x-full'} lg:translate-x-0`}>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* 1. Logo & System Title */}
-        <div className="p-4 border-b border-slate-700/60 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center p-1 border border-amber-400/50">
-            <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-amber-500 to-yellow-300 flex items-center justify-center text-[#0B1E36] font-bold text-xs shadow">
-              MAU
-            </div>
-          </div>
+        <div className="flex items-center gap-3 border-b border-emerald-600 bg-emerald-700 p-4">
+          <MauClinicLogo className="h-10 w-10" />
           <div>
             <h1 className="font-bold text-sm text-white tracking-wide leading-tight">
               MAU Clinic
             </h1>
             <p className="text-[11px] text-slate-300 font-medium leading-tight">
-              Patient Flow System
+             Examination Room
             </p>
           </div>
         </div>
 
-        {/* 2. Role Selector Card */}
-        <div className="p-3">
-          <div className="bg-[#162D4A] hover:bg-[#1E3B60] transition-colors rounded-lg p-2.5 border border-slate-700/50 flex items-center justify-between cursor-pointer group">
-            <div className="flex items-center gap-2.5">
-              <UserCheck className="w-5 h-5 text-sky-400" />
-              <div className="text-left">
-                <p className="text-xs font-semibold text-white leading-tight">
-                  EXAMINATION ROOM
-                </p>
-                <p className="text-[10px] text-slate-400 leading-tight">
-                  (Doctor / Clinician)
-                </p>
-              </div>
-            </div>
-            <ChevronDown className="w-4 h-4 text-slate-400 group-hover:text-white transition-transform" />
-          </div>
-        </div>
-
-        {/* 3. Navigation Links */}
+        {/* 2. Navigation Links */}
         <nav className="mt-1 space-y-1 px-2">
           {navMenuItems.map((item) => {
             const Icon = item.icon;

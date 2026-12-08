@@ -76,6 +76,7 @@ import StoreRequisition from './components/Dispensary Room/StoreRequisition.jsx'
 import { DispensaryChangePassword, DispensaryProfile, DispensarySettings } from './components/Dispensary Room/DispensaryAccount.jsx';
 import MyAttendance from './components/Dispensary Room/MyAttendance.jsx';
 import ExaminationRoom from './page/Examination Room.jsx';
+import InjectionDressingRoom from './page/InjectionDressingRoom.jsx';
 
 function DispensaryLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -230,6 +231,8 @@ function App() {
         <Route path="/departments/examination-room" element={<ExaminationRoomPublicPage />} />
         <Route path="/departments/emergency-room" element={<EmergencyRoomPublicPage />} />
         <Route path="/emergency-room/staff" element={<EmergencyRoomDashboard />} />
+        <Route path="/emergency-room/staff/folder-return" element={<EmergencyRoomDashboard />} />
+        <Route path="/emergency-room/staff/folders-return" element={<EmergencyRoomDashboard />} />
         <Route path="/contact" element={<><Navbar /><ContactUs /><Footer /></>} />
         <Route path="/departments" element={<Navigate to="/services" replace />} />
         <Route path="/appointments" element={<><Navbar /><AppointmentSection /><Footer /></>} />
@@ -240,6 +243,9 @@ function App() {
         <Route path="/department-reports" element={<DepartmentReportSubmission />} />
         <Route path="/change-password" element={<div className="flex min-h-screen flex-col"><Navbar /><ForcePasswordChange /><Footer /></div>} />
         <Route path="/examination-room" element={<ExaminationRoom />} />
+        <Route path="/examination-room/folder-return" element={<ExaminationRoom />} />
+        <Route path="/examination-room/folders-return" element={<ExaminationRoom />} />
+        <Route path="/injection-dressing" element={<InjectionDressingRoom />} />
         <Route path="/admin" element={<AdminLayout />}>
           <Route index element={<AdminDashboard />} />
           <Route path="users" element={<UserManagement />} />

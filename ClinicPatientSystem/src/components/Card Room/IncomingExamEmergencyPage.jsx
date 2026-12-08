@@ -2,14 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
   AlertTriangle,
+  ArrowLeftRight,
+  Ambulance,
   CheckCircle2,
   Clock3,
-  FileCheck2,
+  Eye,
   FolderOpen,
-  RefreshCw,
   Search,
-  Wifi,
-  WifiOff,
+  Stethoscope,
 } from 'lucide-react';
 import { useAuth } from '../../components/context/AuthContext.jsx';
 import IncomingExamEmergencyIssueModal from '../../components/Card Room/IncomingExamEmergencyIssueModal.jsx';
@@ -22,50 +22,71 @@ import {
 } from '../../services/incomingExamEmergencyApi.js';
 
 const roomFilters = [
-  { value: 'all', label: 'All Rooms' },
+  { value: 'all', label: 'All' },
   { value: 'Examination Room', label: 'Examination Room' },
   { value: 'Emergency Room', label: 'Emergency Room' },
 ];
 const statusFilters = [
-  { value: 'Pending Card Room Receipt', label: 'Pending Receipt' },
-  { value: 'Received & Archived', label: 'Received & Archived' },
-  { value: 'Discrepancy Reported', label: 'Issues Flagged' },
   { value: 'all', label: 'All' },
+  { value: 'Pending Card Room Receipt', label: 'Pending' },
+  { value: 'Received & Archived', label: 'Confirmed' },
+  { value: 'Discrepancy Reported', label: 'Issue Flagged' },
 ];
 
-const formatDate = (value) => {
+const formatDateTime = (value) => {
   if (!value) return '—';
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? '—'
     : new Intl.DateTimeFormat('en', {
-        dateStyle: 'medium',
-        timeStyle: 'short',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
         timeZone: 'Africa/Addis_Ababa',
       }).format(date);
 };
 
 const statusTone = (status) => {
-  if (status === 'Received & Archived') return 'bg-emerald-50 text-emerald-800';
-  if (status === 'Discrepancy Reported') return 'bg-rose-50 text-rose-800';
-  return 'bg-amber-50 text-amber-800';
+  if (status === 'Received & Archived') return 'bg-emerald-50 text-emerald-700';
+  if (status === 'Discrepancy Reported') return 'bg-rose-50 text-rose-700';
+  return 'bg-amber-50 text-amber-700';
+};
+
+const statusLabel = (status) => {
+  if (status === 'Received & Archived') return 'Confirmed';
+  if (status === 'Discrepancy Reported') return 'Issue Flagged';
+  return 'Pending';
+};
+
+const getStudentDisplayName = (record) => {
+  const firstName = String(record?.firstName || record?.folder?.firstName || '').trim();
+  const fatherName = String(record?.fatherName || record?.folder?.fatherName || '').trim();
+  if (firstName || fatherName) {
+    return [firstName, fatherName].filter(Boolean).join(' ') || 'Name unavailable';
+  }
+
+  const nameParts = String(record?.studentName || '').trim().split(/\s+/).filter(Boolean);
+  return nameParts.slice(0, 2).join(' ') || 'Name unavailable';
 };
 
 function FilterPills({ label, options, value, onChange }) {
   return (
-    <div>
-      <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-500">{label}</p>
-      <div className="flex flex-wrap gap-1.5">
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="sr-only">{label}</span>
+      <div className="flex flex-wrap items-center gap-2">
         {options.map((option) => (
           <button
             type="button"
             key={option.value}
             onClick={() => onChange(option.value)}
             aria-pressed={value === option.value}
-            className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+            className={`rounded-lg px-3 py-2 text-sm font-bold transition ${
               value === option.value
-                ? 'bg-teal-700 text-white'
-                : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                ? 'bg-teal-700 text-white shadow-sm'
+                : 'border border-slate-200 bg-white text-slate-700 shadow-sm hover:bg-slate-50'
             }`}
           >
             {option.label}
@@ -79,22 +100,14 @@ function FilterPills({ label, options, value, onChange }) {
 export default function IncomingExamEmergencyPage() {
   const { token } = useAuth();
   const [records, setRecords] = useState([]);
-  const [summary, setSummary] = useState({
-    pendingTotal: 0,
-    fromExamination: 0,
-    fromEmergency: 0,
-    receivedToday: 0,
-    discrepancyCount: 0,
-  });
   const [room, setRoom] = useState('all');
-  const [status, setStatus] = useState('Pending Card Room Receipt');
+  const [status, setStatus] = useState('all');
   const [search, setSearch] = useState('');
   const [date, setDate] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
-  const [socketConnected, setSocketConnected] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
   const [folderHistory, setFolderHistory] = useState(null);
   const [folderHistoryLoading, setFolderHistoryLoading] = useState(false);
@@ -122,16 +135,10 @@ export default function IncomingExamEmergencyPage() {
 
   useEffect(() => {
     const socket = io('/', { path: '/socket.io', auth: { token } });
-    const handleConnected = () => setSocketConnected(true);
-    const handleDisconnected = () => setSocketConnected(false);
     const handleIncomingChanged = () => refresh();
-    socket.on('connect', handleConnected);
-    socket.on('disconnect', handleDisconnected);
     socket.on('incoming:updated', handleIncomingChanged);
     socket.on('incoming:issue_flagged', handleIncomingChanged);
     return () => {
-      socket.off('connect', handleConnected);
-      socket.off('disconnect', handleDisconnected);
       socket.off('incoming:updated', handleIncomingChanged);
       socket.off('incoming:issue_flagged', handleIncomingChanged);
       socket.disconnect();
@@ -144,7 +151,6 @@ export default function IncomingExamEmergencyPage() {
       .then((result) => {
         if (!active) return;
         setRecords(Array.isArray(result?.records) ? result.records : []);
-        setSummary((current) => ({ ...current, ...(result?.summary || {}) }));
         setError('');
       })
       .catch((loadError) => {
@@ -223,122 +229,120 @@ export default function IncomingExamEmergencyPage() {
     }
   };
 
-  const kpis = [
-    { label: 'Pending Receipt', value: summary.pendingTotal, icon: Clock3, tone: 'text-amber-700 bg-amber-50' },
-    { label: 'From Examination Room', value: summary.fromExamination, icon: FileCheck2, tone: 'text-blue-700 bg-blue-50' },
-    { label: 'From Emergency Room', value: summary.fromEmergency, icon: AlertTriangle, tone: 'text-rose-700 bg-rose-50' },
-    { label: 'Received & Archived Today', value: summary.receivedToday, icon: CheckCircle2, tone: 'text-emerald-700 bg-emerald-50' },
-  ];
-
   return (
-    <div className="mx-auto max-w-[1500px] space-y-5">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-sm font-semibold text-teal-700">MAU Clinic · Card Room</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">Incoming (Exam &amp; Emergency)</h1>
-          <p className="mt-1 text-sm text-slate-500">Verify completed encounters and return folders to the Card Room archive.</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${socketConnected ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>
-            {socketConnected ? <Wifi size={14} aria-hidden="true" /> : <WifiOff size={14} aria-hidden="true" />}
-            {socketConnected ? 'Live updates' : 'Reconnecting'}
+    <div className="mx-auto min-w-0 max-w-[1500px] space-y-4">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+        <div className="flex items-center gap-3">
+          <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
+            <ArrowLeftRight size={44} strokeWidth={3} aria-hidden="true" />
           </span>
-          <button type="button" onClick={refresh} disabled={loading} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-            <RefreshCw size={15} className={loading ? 'animate-spin' : ''} aria-hidden="true" /> Refresh
-          </button>
+          <div>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+              Incoming (Examination &amp; Emergency)
+            </h1>
+            <p className="mt-1 text-sm font-medium text-slate-600">
+              Receive and verify returned folders and patient cards from Examination Room or Emergency Room
+            </p>
+          </div>
         </div>
       </header>
-
-      <section aria-label="Incoming handover summary" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {kpis.map(({ label, value, icon: Icon, tone }) => (
-          <article key={label} className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${tone}`}><Icon size={19} aria-hidden="true" /></span>
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-slate-500">{label}</p>
-              <p className="mt-0.5 text-2xl font-bold leading-none text-slate-900">{value}</p>
-            </div>
-          </article>
-        ))}
-      </section>
-
-      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <FilterPills label="Originating room" options={roomFilters} value={room} onChange={updateFilter(setRoom)} />
+      <section className="flex flex-wrap items-center gap-2">
+        <label className="relative block w-full max-w-sm">
+          <span className="sr-only">Search incoming records</span>
+          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+          <input type="search" value={search} onChange={(event) => updateFilter(setSearch)(event.target.value)} placeholder="Search by MRN or Student Name..." className="w-full rounded-lg border border-slate-300 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-100" />
+        </label>
+        <FilterPills label="Originating room" options={roomFilters} value={room} onChange={updateFilter(setRoom)} />
+        <div className="ml-auto">
           <FilterPills label="Handover status" options={statusFilters} value={status} onChange={updateFilter(setStatus)} />
-        </div>
-        <div className="grid gap-3 sm:grid-cols-[minmax(15rem,1fr)_auto]">
-          <label className="relative block">
-            <span className="sr-only">Search incoming records</span>
-            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-            <input type="search" value={search} onChange={(event) => updateFilter(setSearch)(event.target.value)} placeholder="Student name, ID.no., MRN, queue or visit ID" className="w-full rounded-lg border border-slate-300 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-100" />
-          </label>
-          <label className="text-xs font-semibold text-slate-600">
-            Clinical completion date
-            <input type="date" value={date} onChange={(event) => updateFilter(setDate)(event.target.value)} className="mt-1 block rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-700" />
-          </label>
         </div>
       </section>
 
       {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
       {toast && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{toast}</p>}
 
-      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+      <section className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         {loading ? (
           <div className="animate-pulse space-y-3 p-5" aria-label="Loading incoming records">
             <div className="h-4 w-1/3 rounded bg-slate-200" />
             {[0, 1, 2, 3].map((item) => <div key={item} className="h-12 rounded-lg bg-slate-100" />)}
           </div>
         ) : records.length ? (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1050px] text-left text-sm">
-              <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+          <div className="w-full overflow-x-auto">
+            <table className="w-full min-w-[1008px] table-fixed text-left text-sm">
+              <thead className="border-b border-slate-200 bg-white text-sm font-bold text-slate-700">
                 <tr>
-                  <th scope="col" className="px-4 py-3">Queue / Visit ID</th>
-                  <th scope="col" className="px-4 py-3">Student</th>
-                  <th scope="col" className="px-4 py-3">Originating Room</th>
-                  <th scope="col" className="px-4 py-3">Clinical / Dx Readiness</th>
-                  <th scope="col" className="px-4 py-3">Handover Status</th>
-                  <th scope="col" className="px-4 py-3">Actions</th>
+                  <th scope="col" className="w-[40px] px-2 py-4 text-center align-middle text-slate-700">#</th>
+                  <th scope="col" className="w-[155px] px-3 py-4 pr-4 align-middle text-slate-700">MRN</th>
+                  <th scope="col" className="w-[140px] px-3 py-4 pl-3 align-middle text-slate-700">Student Name</th>
+                  <th scope="col" className="w-[130px] px-3 py-4 align-middle text-slate-700">Origin Room</th>
+                  <th scope="col" className="w-[130px] px-3 py-4 align-middle text-slate-700">Returned Date &amp;<br />Time</th>
+                  <th scope="col" className="w-[140px] px-3 py-4 align-middle text-slate-700">Receipt Status</th>
+                  <th scope="col" className="w-[250px] px-2 py-4 align-middle text-slate-700">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {records.map((record) => (
-                  <tr key={record.id} className="align-top hover:bg-slate-50/70">
-                    <td className="px-4 py-3">
-                      <p className="font-semibold text-slate-800">{record.queueNumber || record.visitReference || '—'}</p>
-                      <p className="mt-1 text-xs text-slate-500">{record.visitReference}</p>
+              <tbody className="divide-y divide-slate-200">
+                {records.map((record, index) => (
+                  <tr key={record.id} className="h-[72px] align-middle hover:bg-slate-50/70">
+                    <td className="px-3 py-3 text-center font-semibold text-slate-700">{index + 1}</td>
+                    <td className="px-3 py-3 pr-4">
+                      <p className="whitespace-nowrap min-w-[155px] font-extrabold text-slate-800">{record.mrn || '—'}</p>
                     </td>
-                    <td className="px-4 py-3">
-                      <p className="font-semibold text-slate-900">{record.studentName || 'Name unavailable'}</p>
-                      <p className="mt-1 text-xs text-slate-500">ID.no. {record.studentIdNo || '—'} · MRN {record.mrn || '—'}</p>
+                    <td className="px-3 py-3 pl-3">
+                      <p className="break-words font-bold leading-5 text-slate-900">{getStudentDisplayName(record)}</p>
                     </td>
-                    <td className="px-4 py-3">
-                      <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">{record.originatingRoom}</span>
-                      <p className="mt-1 text-xs text-slate-500">{formatDate(record.clinicalCompletedAt)}</p>
+                    <td className="px-3 py-3">
+                      {record.originatingRoom === 'Emergency Room' ? (
+                        <span className="inline-flex items-start gap-1.5 text-sm font-extrabold leading-5 text-rose-600">
+                          <Ambulance size={20} fill="currentColor" className="shrink-0 text-rose-600" aria-hidden="true" />
+                          <span>Emergency Room</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-start gap-1.5 text-sm font-extrabold leading-5 text-blue-600">
+                          <Stethoscope size={20} strokeWidth={2.5} className="shrink-0" aria-hidden="true" />
+                          <span>Examination Room</span>
+                        </span>
+                      )}
                     </td>
-                    <td className="px-4 py-3">
-                      <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold ${record.clinicalReady ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}>
-                        {record.clinicalReady ? <CheckCircle2 size={13} aria-hidden="true" /> : <AlertTriangle size={13} aria-hidden="true" />}
-                        {record.clinicalReady ? 'Notes & Dx complete' : 'Review notes / Dx'}
+                    <td className="px-3 py-3 text-slate-800">
+                      {(() => {
+                        const formatted = formatDateTime(record.returnedAt || record.clinicalCompletedAt);
+                        if (formatted === '—') return formatted;
+                        const parts = formatted.split(', ');
+                        return (
+                          <span className="block whitespace-pre-line font-bold leading-5">
+                            {parts[0]}{'\n'}{parts.slice(1).join(', ')}
+                          </span>
+                        );
+                      })()}
+                    </td>
+                    <td className="px-3 py-3">
+                      <span className={`inline-flex whitespace-nowrap items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-extrabold ${statusTone(record.handoverStatus)}`}>
+                        {record.handoverStatus === 'Received & Archived' && <CheckCircle2 size={18} fill="currentColor" className="text-emerald-600" aria-hidden="true" />}
+                        {record.handoverStatus === 'Discrepancy Reported' && <AlertTriangle size={18} fill="currentColor" className="text-rose-600" aria-hidden="true" />}
+                        {record.handoverStatus !== 'Received & Archived' && record.handoverStatus !== 'Discrepancy Reported' && <Clock3 size={18} aria-hidden="true" />}
+                        {statusLabel(record.handoverStatus)}
                       </span>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${statusTone(record.handoverStatus)}`}>{record.handoverStatus}</span>
                       {record.handoverIssueNote && <p className="mt-1 max-w-48 text-xs text-rose-700">{record.handoverIssueNote}</p>}
                     </td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap gap-1.5">
-                        <button type="button" onClick={() => openFolderCard(record)} className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"><FolderOpen size={13} aria-hidden="true" /> Verify Card</button>
+                    <td className="px-3 py-3">
+                      <div className="flex flex-nowrap items-center gap-1 whitespace-nowrap">
+                        <button type="button" onClick={() => openFolderCard(record)} className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md border border-blue-200 bg-blue-100 px-1.5 py-1.5 text-[11px] font-bold text-blue-700 hover:bg-blue-200"><Eye size={14} fill="currentColor" aria-hidden="true" /> View</button>
                         {record.handoverStatus !== 'Received & Archived' && (
-                          <button type="button" onClick={() => void confirmRecord(record)} disabled={savingVisitId === record.visitId} className="rounded-md bg-teal-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50">{savingVisitId === record.visitId ? 'Saving…' : 'Confirm Received'}</button>
+                          <button type="button" onClick={() => void confirmRecord(record)} disabled={savingVisitId === record.visitId} className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md bg-emerald-600 px-1.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"><CheckCircle2 size={14} fill="currentColor" aria-hidden="true" /> {savingVisitId === record.visitId ? 'Saving…' : 'Confirm Folder Received'}</button>
                         )}
-                        <button type="button" onClick={() => setIssueRecord(record)} className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100">Flag Issue</button>
+                        {record.handoverStatus !== 'Received & Archived' && (
+                          <button type="button" onClick={() => setIssueRecord(record)} className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md bg-rose-500 px-1.5 py-1.5 text-[11px] font-bold text-white hover:bg-rose-600"><AlertTriangle size={14} fill="currentColor" aria-hidden="true" /> Flag</button>
+                        )}
                       </div>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            <p className="border-t border-slate-200 px-4 py-3 text-sm font-medium text-slate-700">
+              Showing {records.length ? `1 – ${records.length}` : '0'} of {records.length} returned folders
+            </p>
           </div>
         ) : (
           <div className="px-6 py-14 text-center">

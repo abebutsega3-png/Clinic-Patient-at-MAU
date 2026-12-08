@@ -146,7 +146,7 @@ const Navbar = ({ onToggleSidebar, onNavigate }) => {
   };
 
   return (
-    <header className="sticky top-0 z-30 flex min-h-[72px] items-center justify-between gap-3 bg-teal-700 px-3 text-white shadow-sm sm:px-6">
+    <header className="sticky top-0 z-30 flex min-h-[72px] items-center justify-between gap-3 bg-emerald-700 px-3 text-white shadow-sm sm:px-6">
       <div className="flex min-w-0 items-center gap-2 sm:gap-4">
         <button
           type="button"
@@ -204,7 +204,7 @@ const Navbar = ({ onToggleSidebar, onNavigate }) => {
           >
             <Bell size={19} aria-hidden="true" />
             {unreadCount > 0 && (
-              <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white ring-2 ring-teal-700">
+              <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white ring-2 ring-emerald-700">
                 {unreadCount > 99 ? '99+' : unreadCount}
               </span>
             )}

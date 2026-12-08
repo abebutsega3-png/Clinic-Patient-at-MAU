@@ -34,6 +34,8 @@ const folderRecord = (patient) => ({
   first_name: patient.firstName || '',
   father_name: patient.fatherName || '',
   grandfather_name: patient.grandfatherName || '',
+  date_of_birth: patient.dateOfBirth || null,
+  address: patient.address || '',
   sex: patient.sex || '',
   age: patient.age ?? null,
   department: patient.academicDepartment || '',
@@ -43,6 +45,7 @@ const folderRecord = (patient) => ({
   kebele: patient.kebele || '',
   folder_status: patient.folderStatus || 'In Card Room',
   created_at: patient.createdAt || null,
+  updated_at: patient.updatedAt || patient.createdAt || null,
 });
 
 const getClinicalFields = (visit, canViewClinicalRecords) => {
@@ -60,20 +63,16 @@ const getClinicalFields = (visit, canViewClinicalRecords) => {
   const emergency = objectValue(visit?.emergencyCare);
   return {
     encounter_notes: firstText(
+      examination.doctorNotes,
+      emergency.doctorNotes,
+      examination.doctor_notes,
       examination.encounterNotes,
       examination.encounter_notes,
-      examination.doctorNotes,
-      examination.historyOfPresentIllness,
-      examination.plan,
-      examination.chiefComplaint,
+      emergency.doctor_notes,
       emergency.encounterNotes,
       emergency.encounter_notes,
-      emergency.doctorNotes,
       emergency.triageNotes,
-      emergency.treatmentNotes,
-      emergency.plan,
-      visit?.encounterNotes,
-      visit?.encounter_notes
+      emergency.triage_notes
     ),
     main_dx: firstText(
       examination.mainDx,

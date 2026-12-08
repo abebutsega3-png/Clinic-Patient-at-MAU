@@ -1,6 +1,5 @@
 import {
   Activity,
-  ClipboardList,
   FileText,
   FolderOpen,
   Inbox,
@@ -12,47 +11,28 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
+import MauClinicLogo from '../MauClinicLogo.jsx';
 
-const menuSections = [
+const menuItems = [
+  { label: 'Dashboard', path: '/card-room', icon: LayoutDashboard, end: true },
+  { label: 'Register New Student', path: '/card-room/patients', icon: UserPlus, end: true },
+  { label: 'Returning Student', path: '/card-room/returning-patients', icon: Search },
+  { label: 'Queue & Room Routing', path: '/card-room/queue', icon: Activity },
   {
-    title: 'Overview',
-    items: [
-      { label: 'Dashboard', path: '/card-room', icon: LayoutDashboard, end: true },
-    ],
+    label: 'Incoming (Exam & Emergency)',
+    path: '/card-room/incoming-documents',
+    icon: Inbox,
+    badgeKey: 'incomingCount',
   },
+  { label: 'Individual Folders & Cards', path: '/card-room/folders', icon: FolderOpen },
   {
-    title: 'Patient Intake & Routing',
-    items: [
-      { label: 'Register New Student', path: '/card-room/patients', icon: UserPlus, end: true },
-      { label: 'Returning Student', path: '/card-room/returning-patients', icon: Search },
-      { label: 'Queue & Room Routing', path: '/card-room/queue', icon: Activity },
-    ],
+    label: 'Card Room Feedback',
+    path: '/card-room/feedback',
+    icon: MessageSquare,
+    badgeKey: 'feedbackCount',
   },
-  {
-    title: 'Folders & Room Returns',
-    items: [
-      {
-        label: 'Incoming (Exam & Emergency)',
-        path: '/card-room/incoming-documents',
-        icon: Inbox,
-        badgeKey: 'incomingCount',
-      },
-      { label: 'Individual Folders & Cards', path: '/card-room/folders', icon: FolderOpen },
-    ],
-  },
-  {
-    title: 'Reports & System',
-    items: [
-      {
-        label: 'Card Room Feedback',
-        path: '/card-room/feedback',
-        icon: MessageSquare,
-        badgeKey: 'feedbackCount',
-      },
-      { label: 'Card Room Report', path: '/card-room/report', icon: FileText },
-      { label: 'Settings', path: '/card-room/settings', icon: Settings },
-    ],
-  },
+  { label: 'Card Room Report', path: '/card-room/report', icon: FileText },
+  { label: 'Settings', path: '/card-room/settings', icon: Settings },
 ];
 
 const CardRoomSidebar = ({
@@ -62,15 +42,13 @@ const CardRoomSidebar = ({
   badges = { incomingCount: 0, feedbackCount: 0 },
 }) => (
   <aside
-    className={`fixed left-0 top-0 z-30 flex h-screen w-64 flex-col overflow-hidden bg-slate-950 text-slate-300 shadow-xl transition-transform duration-200 ${
+    className={`fixed left-0 top-0 z-30 flex h-screen w-64 flex-col overflow-hidden bg-[#0B1E36] text-slate-200 shadow-xl transition-transform duration-200 ${
       isOpen ? 'translate-x-0' : '-translate-x-full'
     } lg:translate-x-0`}
   >
     {/* Header */}
     <div className="flex items-center gap-3 border-b border-slate-800 px-5 py-5 text-white">
-      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-600">
-        <ClipboardList size={21} aria-hidden="true" />
-      </div>
+      <MauClinicLogo className="h-12 w-12 rounded-lg bg-white p-1" />
       <div>
         <h2 className="text-sm font-bold tracking-wide">CARD ROOM</h2>
         <span className="text-[11px] font-medium text-teal-300">MAU Clinic</span>
@@ -78,45 +56,37 @@ const CardRoomSidebar = ({
     </div>
 
     {/* Navigation */}
-    <nav aria-label="Card Room navigation" className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
-      {menuSections.map((section) => (
-        <div key={section.title} className="space-y-1">
-          <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            {section.title}
-          </p>
+    <nav aria-label="Card Room navigation" className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 py-2">
+      {menuItems.map(({ label, path, icon: Icon, end, badgeKey }) => {
+        const count = badgeKey ? badges[badgeKey] : 0;
 
-          {section.items.map(({ label, path, icon: Icon, end, badgeKey }) => {
-            const count = badgeKey ? badges[badgeKey] : 0;
+        return (
+          <NavLink
+            key={path}
+            to={path}
+            end={end}
+            onClick={onNavigate}
+            className={({ isActive }) =>
+              `flex w-full items-center justify-between gap-2 rounded-lg px-3 py-3 text-xs font-medium transition-colors ${
+                isActive
+                  ? 'bg-[#162A45] font-semibold text-white'
+                  : 'text-slate-300 hover:bg-[#162A45] hover:text-white'
+              }`
+            }
+          >
+            <span className="flex min-w-0 flex-1 items-center gap-3">
+              <Icon size={22} className="shrink-0 text-slate-400" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">{label}</span>
+            </span>
 
-            return (
-              <NavLink
-                key={path}
-                to={path}
-                end={end}
-                onClick={onNavigate}
-                className={({ isActive }) =>
-                  `flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[13px] font-medium transition ${
-                    isActive
-                      ? 'bg-teal-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-                  }`
-                }
-              >
-                <span className="flex min-w-0 flex-1 items-center gap-2.5">
-                  <Icon size={18} className="shrink-0" aria-hidden="true" />
-                  <span className="min-w-0 flex-1 leading-4">{label}</span>
-                </span>
-
-                {count > 0 && (
-                  <span className="ml-2 rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                    {count}
-                  </span>
-                )}
-              </NavLink>
-            );
-          })}
-        </div>
-      ))}
+            {count > 0 && (
+              <span className="ml-2 shrink-0 rounded-full bg-rose-500 px-2 py-0.5 text-xs font-bold text-white">
+                {count}
+              </span>
+            )}
+          </NavLink>
+        );
+      })}
     </nav>
 
     {/* Logout */}

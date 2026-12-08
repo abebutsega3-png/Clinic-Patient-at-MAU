@@ -82,6 +82,12 @@ export default function LoginPage() {
         navigate('/dispensary', { replace: true });
       } else if (hasRole('emergency staff', 'emergency room')) {
         navigate('/emergency-room/staff', { replace: true });
+      } else if (
+        activeRole === 'nurse'
+        || activeRole.includes('injection & dressing room')
+        || activeRole.includes('injection/dressing')
+      ) {
+        navigate('/injection-dressing', { replace: true });
       } else if (hasRole('examination', 'exam room', 'doctor')) {
         navigate(location.state?.from?.pathname || '/examination-room', { replace: true });
       } else if (result.user.department) {

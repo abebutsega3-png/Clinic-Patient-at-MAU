@@ -16,6 +16,7 @@ import {
   UsersRound,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
+import MauClinicLogo from '../MauClinicLogo.jsx';
 
 const navigationGroups = [
   {
@@ -81,7 +82,7 @@ const AdminSidebar = ({ isOpen = false, onNavigate }) => {
   return (
     <aside className={`fixed left-0 top-0 z-30 flex h-screen w-64 flex-col overflow-hidden bg-[#0b192c] text-slate-300 shadow-lg shadow-slate-950/30 transition-transform duration-200 ${isOpen ? 'translate-x-0' : '-translate-x-full'} lg:translate-x-0`}>
       <div className="flex items-center gap-3 border-b border-slate-800 px-3 pb-3 pt-4 text-sm font-bold tracking-wider text-white">
-        <FaHospital aria-hidden="true" className="h-10 w-10 rounded-lg bg-teal-600 p-2 text-white" />
+        <MauClinicLogo className="h-10 w-10 rounded-lg bg-white p-1" />
         <div>
           MAU Clinic
           <span className="mt-1 block text-[10px] font-normal text-slate-400">

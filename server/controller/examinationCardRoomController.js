@@ -31,7 +31,7 @@ const getLatestVisit = async (patient) => {
   return visits[0] ? attachIdAliases(visits[0]) : null;
 };
 
-const createTransferSnapshot = (patient, visit) => {
+const createTransferSnapshot = (patient, visit, visits, legacyHistory) => {
   const examination =
     visit?.examination && typeof visit.examination === 'object' ? visit.examination : {};
   const labRequests = Array.isArray(examination.labRequests) ? examination.labRequests : [];
@@ -51,36 +51,23 @@ const createTransferSnapshot = (patient, visit) => {
 
   return {
     individualFolder: {
+      ...patient,
       mrn: patient.cardNumber || patient.patientId,
-      patientId: patient.patientId,
-      dateOfRegistration: patient.createdAt || null,
       name: patient.fullName,
-      firstName: patient.firstName || '',
-      fatherName: patient.fatherName || '',
-      grandfatherName: patient.grandfatherName || '',
-      sex: patient.sex || '',
-      age: patient.age ?? null,
-      dateOfBirth: patient.dateOfBirth || null,
-      address: patient.address || '',
-      region: patient.region || '',
-      woreda: patient.woreda || '',
-      kebele: patient.kebele || '',
       department: patient.academicDepartment || patient.campus || '',
       idNumber: patient.governmentIdNumber || patient.universityIdNumber || '',
-      governmentIdNumber: patient.governmentIdNumber || '',
-      universityIdNumber: patient.universityIdNumber || '',
-      phoneNumber: patient.phoneNumber || '',
-      patientCategory: patient.patientCategory || '',
     },
     patientCard: visit
       ? {
+          ...visit,
           visitId: visit.visitId || String(visit.id ?? visit._id),
           date: visit.visitDate,
           diagnosis: examination.diagnosis || visit.diagnosis || examination.otherDiagnosis || '',
           hmisDiagnosis: examination.hmisDiagnosis || '',
           hmisCategory: examination.hmisCategory || '',
           chiefComplaint: examination.chiefComplaint || '',
-          encounterNotes: examination.doctorNotes || '',
+          encounterNotes:
+            examination.encounterNotes || examination.doctorNotes || examination.doctor_notes || '',
           history: examination.historyOfPresentIllness || '',
           physicalExamination: examination.physicalExamination || '',
           clinicalImpression: examination.clinicalImpression || examination.workingDiagnosis || '',
@@ -102,6 +89,8 @@ const createTransferSnapshot = (patient, visit) => {
             instructions: prescription?.instructions || '',
           })),
           examinationStatus: visit.status || '',
+          encounters: visits,
+          legacyHistory,
         }
       : null,
     labRequestResult: visit
@@ -153,32 +142,6 @@ const sendToCardRoom = async (req, res) => {
   try {
     const rawPatient = await prisma.patient.findUnique({
       where: { id: cleanPatientRecordId },
-      select: {
-        id: true,
-        patientId: true,
-        cardNumber: true,
-        fullName: true,
-        firstName: true,
-        fatherName: true,
-        grandfatherName: true,
-        sex: true,
-        dateOfBirth: true,
-        age: true,
-        createdAt: true,
-        governmentIdNumber: true,
-        universityIdNumber: true,
-        phoneNumber: true,
-        patientCategory: true,
-        campus: true,
-        academicDepartment: true,
-        region: true,
-        town: true,
-        woreda: true,
-        kebele: true,
-        address: true,
-        dormBlock: true,
-        houseNumber: true,
-      },
     });
 
     if (!rawPatient) {
@@ -215,32 +178,105 @@ const sendToCardRoom = async (req, res) => {
       visit = await getLatestVisit(patient);
     }
 
-    const snapshot = createTransferSnapshot(patient, visit);
+    const [visits, legacyHistory] = await Promise.all([
+      prisma.clinicVisit.findMany({
+        where: {
+          OR: [
+            { patientRecordId: String(patient.id) },
+            ...(patient.patientId ? [{ patientId: patient.patientId }] : []),
+          ],
+        },
+        orderBy: { visitDate: 'asc' },
+      }),
+      prisma.patientRecord.findMany({
+        where: { patientId: patient.patientId },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+    const snapshot = createTransferSnapshot(patient, visit, visits, legacyHistory);
     const actorId = String(req.user?.id ?? req.user?._id ?? '');
-
-    const createdTransfer = await prisma.examinationCardRoomTransfer.create({
-      data: {
+    const { transfer: transferResponse, created } = await prisma.$transaction(async (transaction) => {
+      if (selectedDocuments.individualFolder && selectedDocuments.patientCard) {
+        await transaction.patient.update({
+          where: { id: String(patient.id) },
+          data: { folderStatus: 'In Card Room' },
+        });
+      }
+      const transferWhere = {
+        patientRecordId: String(patient.id),
+        visitId: visit ? String(visit.id ?? visit._id) : null,
+      };
+      const existingTransfer = await transaction.examinationCardRoomTransfer.findFirst({
+        where: transferWhere,
+        orderBy: { sentAt: 'desc' },
+      });
+      const existingDocuments =
+        existingTransfer?.documents && typeof existingTransfer.documents === 'object'
+          ? existingTransfer.documents
+          : {};
+      const mergedDocuments = {
+        ...existingDocuments,
+        individualFolder: Boolean(existingDocuments.individualFolder || selectedDocuments.individualFolder),
+        patientCard: Boolean(existingDocuments.patientCard || selectedDocuments.patientCard),
+        labRequestResult: Boolean(existingDocuments.labRequestResult || selectedDocuments.labRequestResult),
+      };
+      const transferData = {
         patientRecordId: String(patient.id),
         patientId: patient.patientId,
         mrn: patient.cardNumber || patient.patientId,
         patientName: patient.fullName,
         visitId: visit ? String(visit.id ?? visit._id) : null,
-        documents: selectedDocuments,
+        documents: mergedDocuments,
         snapshot,
         remarks: remarks.trim(),
         returnedFromRoom: 'Examination Room',
         clinicalCompletedAt: visit?.completedAt || visit?.visitDate || new Date(),
+        ...(selectedDocuments.individualFolder && selectedDocuments.patientCard
+          ? { handoverStatus: 'Returned to Card Room' }
+          : {}),
         ...(actorId ? { sentBy: actorId } : {}),
         sentByName: req.user?.name || req.user?.username || '',
-      },
+      };
+      const transfer = existingTransfer
+        ? await transaction.examinationCardRoomTransfer.update({
+            where: { id: existingTransfer.id },
+            data: transferData,
+          })
+        : await transaction.examinationCardRoomTransfer.create({
+            data: transferData,
+          });
+
+      if (selectedDocuments.individualFolder && selectedDocuments.patientCard) {
+        if (visit) {
+          await transaction.queue.updateMany({
+            where: { visitId: String(visit.id ?? visit._id) },
+            data: { folderHandoverStatus: 'Returned to Card Room' },
+          });
+        }
+      }
+
+      return {
+        transfer: attachReturnTimestamp(transfer),
+        created: !existingTransfer,
+      };
     });
 
-    req.app?.get?.('io')?.emit('incoming:updated', {
-      visitId: createdTransfer.visitId || createdTransfer.id,
+    const io = req.app?.get?.('io');
+    io?.emit('incoming:updated', {
+      visitId: transferResponse.visitId || transferResponse.id,
     });
-    const transferResponse = attachReturnTimestamp(createdTransfer);
-    req.app?.get?.('io')?.emit('folder:returned-to-card-room', transferResponse);
-    return res.status(201).json({
+    if (selectedDocuments.individualFolder && selectedDocuments.patientCard) {
+      io?.emit('folder:updated', {
+        patientRecordId: String(patient.id),
+        patientId: patient.patientId,
+        folderStatus: 'In Card Room',
+        visitId: transferResponse.visitId,
+        folderHandoverStatus: 'Returned to Card Room',
+      });
+      io?.emit('queue:updated', { visitId: transferResponse.visitId });
+      io?.emit('folder:returned-to-card-room', transferResponse);
+    }
+    return res.status(created ? 201 : 200).json({
       success: true,
       message: 'Documents sent to Card Room.',
       data: transferResponse,

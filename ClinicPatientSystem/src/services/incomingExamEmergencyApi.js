@@ -31,19 +31,41 @@ export async function fetchIncomingExamEmergencyFolderHistory(token, patientReco
 }
 
 export async function confirmIncomingExamEmergencyRecord(token, visitId) {
-  const response = await axios.patch(
-    `${endpoint}/${encodeURIComponent(visitId)}/confirm`,
-    {},
-    requestConfig(token)
-  );
-  return unwrapData(response);
+  try {
+    const response = await axios.patch(
+      `${endpoint}/${encodeURIComponent(visitId)}/confirm`,
+      {},
+      requestConfig(token)
+    );
+    return unwrapData(response);
+  } catch (error) {
+    const serverMessage = error && typeof error === 'object'
+      ? error.response?.data?.message
+      : '';
+    throw new Error(
+      serverMessage
+        || (error instanceof Error ? error.message : '')
+        || 'Unable to confirm folder receipt.'
+    );
+  }
 }
 
 export async function flagIncomingExamEmergencyRecord(token, visitId, handoverIssueNote) {
-  const response = await axios.patch(
-    `${endpoint}/${encodeURIComponent(visitId)}/flag-issue`,
-    { handoverIssueNote },
-    requestConfig(token)
-  );
-  return unwrapData(response);
+  try {
+    const response = await axios.patch(
+      `${endpoint}/${encodeURIComponent(visitId)}/flag-issue`,
+      { handoverIssueNote },
+      requestConfig(token)
+    );
+    return unwrapData(response);
+  } catch (error) {
+    const serverMessage = error && typeof error === 'object'
+      ? error.response?.data?.message
+      : '';
+    throw new Error(
+      serverMessage
+        || (error instanceof Error ? error.message : '')
+        || 'Unable to report the handover issue.'
+    );
+  }
 }

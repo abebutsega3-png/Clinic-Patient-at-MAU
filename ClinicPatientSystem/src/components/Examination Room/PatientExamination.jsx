@@ -9,6 +9,7 @@ import {
   Save,
   Share2,
   Stethoscope,
+  Syringe,
 } from 'lucide-react';
 
 const hmisDiagnosisOptions = [
@@ -24,6 +25,13 @@ const hmisDiagnosisOptions = [
   'I10 - Essential hypertension',
 ];
 const hivTargetPopulationCodes = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+const createEmptyInjectionOrder = () => ({
+  type: 'Injection',
+  description: '',
+  dose: '',
+  site: '',
+  instructions: '',
+});
 
 const parseDuration = (value) => {
   const match = /^\s*(\d+(?:\.\d+)?)\s*(hours?|days?|weeks?|months?)\s*$/i.exec(String(value || ''));
@@ -50,6 +58,7 @@ export default function PatientExamination({
   onSave,
   onDraft,
   onRoute,
+  onOpenFolderCard,
   onClearHivTargetError,
   onNavigate,
   onCloseConsultation,
@@ -76,6 +85,28 @@ export default function PatientExamination({
   const [sickLeaveStartDate, setSickLeaveStartDate] = useState(examination.sickLeaveStartDate || '');
   const [sickLeaveEndDate, setSickLeaveEndDate] = useState(examination.sickLeaveEndDate || '');
   const [sickLeaveReason, setSickLeaveReason] = useState(examination.sickLeaveReason || '');
+  const [injectionOrders, setInjectionOrders] = useState(() => {
+    const hasStructuredOrders = Array.isArray(examination.injectionDressingOrderEntries);
+    const savedOrders = Array.isArray(examination.injectionDressingOrderEntries)
+      ? examination.injectionDressingOrderEntries
+        .filter((order) => !order?.queueId && order?.status !== 'Completed')
+        .map((order) => ({
+          type: order.type || 'Injection',
+          description: order.description || '',
+          dose: order.dose || '',
+          site: order.site || '',
+          instructions: order.instructions || '',
+        }))
+      : [];
+    if (hasStructuredOrders) return savedOrders.length ? savedOrders : [createEmptyInjectionOrder()];
+    const legacyOrders = Array.isArray(examination.injectionDressingOrders)
+      ? examination.injectionDressingOrders.filter((order) => typeof order === 'string' && order.trim())
+      : [];
+    return legacyOrders.length
+      ? legacyOrders.map((description) => ({ ...createEmptyInjectionOrder(), description }))
+      : [createEmptyInjectionOrder()];
+  });
+  const [injectionOrderError, setInjectionOrderError] = useState('');
 
   const bloodPressureMatch = /^\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*$/.exec(
     String(vitals.bloodPressure || vitals.bp || ''),
@@ -187,7 +218,22 @@ export default function PatientExamination({
   const handleRoute = (routeAction) => {
     const form = formRef.current;
     if (!form || (routeAction === 'prescription' && !validateRequiredFields(form))) return;
+    if (
+      routeAction === 'injection-dressing'
+      && !new FormData(form).getAll('injectionDressingOrderDescription').some((value) => String(value).trim())
+    ) {
+      setInjectionOrderError('Add at least one injection or dressing order before sending.');
+      onSelectTab?.('diagnosis');
+      return;
+    }
     void onRoute?.(routeAction, form);
+  };
+
+  const updateInjectionOrder = (index, field, value) => {
+    setInjectionOrderError('');
+    setInjectionOrders((current) => current.map((order, orderIndex) => (
+      orderIndex === index ? { ...order, [field]: value } : order
+    )));
   };
 
   return (
@@ -457,6 +503,90 @@ export default function PatientExamination({
               </label>
             </div>
           </section>
+          <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-teal-50/70 px-4 py-3">
+              <div className="flex items-center gap-2">
+                <Syringe size={16} className="text-teal-700" />
+                <div>
+                  <h2 className="text-sm font-black text-[#081b33]">Injection &amp; Dressing Orders</h2>
+                  <p className="mt-0.5 text-[10px] text-slate-600">Orders are sent to the Injection &amp; Dressing Room queue.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInjectionOrders((current) => [...current, createEmptyInjectionOrder()])}
+                className="rounded-lg border border-teal-300 px-3 py-2 text-xs font-bold text-teal-800 hover:bg-teal-100"
+              >
+                Add order
+              </button>
+            </div>
+            <div className="space-y-3 p-4">
+              {injectionOrders.map((order, index) => (
+                <div key={index} className="grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <label className="text-xs font-bold text-slate-700">Service type
+                    <select
+                      name="injectionDressingOrderType"
+                      value={order.type}
+                      onChange={(event) => updateInjectionOrder(index, 'type', event.target.value)}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal"
+                    >
+                      <option>Injection</option>
+                      <option>Dressing</option>
+                      <option>Other</option>
+                    </select>
+                  </label>
+                  <label className="text-xs font-bold text-slate-700 sm:col-span-2">Ordered service / procedure
+                    <input
+                      name="injectionDressingOrderDescription"
+                      value={order.description}
+                      onChange={(event) => updateInjectionOrder(index, 'description', event.target.value)}
+                      maxLength={300}
+                      placeholder="Describe the clinician-ordered service"
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal"
+                    />
+                  </label>
+                  <label className="text-xs font-bold text-slate-700">Dose / amount
+                    <input
+                      name="injectionDressingOrderDose"
+                      value={order.dose}
+                      onChange={(event) => updateInjectionOrder(index, 'dose', event.target.value)}
+                      maxLength={120}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal"
+                    />
+                  </label>
+                  <label className="text-xs font-bold text-slate-700">Site
+                    <input
+                      name="injectionDressingOrderSite"
+                      value={order.site}
+                      onChange={(event) => updateInjectionOrder(index, 'site', event.target.value)}
+                      maxLength={120}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal"
+                    />
+                  </label>
+                  <label className="text-xs font-bold text-slate-700 sm:col-span-2 lg:col-span-3">Instructions
+                    <textarea
+                      name="injectionDressingOrderInstructions"
+                      value={order.instructions}
+                      onChange={(event) => updateInjectionOrder(index, 'instructions', event.target.value)}
+                      maxLength={500}
+                      rows="2"
+                      className="mt-1.5 w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal"
+                    />
+                  </label>
+                  {injectionOrders.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setInjectionOrders((current) => current.filter((_, orderIndex) => orderIndex !== index))}
+                      className="self-end rounded-lg border border-rose-200 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50"
+                    >
+                      Remove order
+                    </button>
+                  )}
+                </div>
+              ))}
+              {injectionOrderError && <p role="alert" className="text-sm font-semibold text-rose-700">{injectionOrderError}</p>}
+            </div>
+          </section>
           </div>
 
           <div id="examination-panel-followup" role="tabpanel" aria-label="Follow-up and medical rest" hidden={activeTab !== 'followup'} className="space-y-3">
@@ -507,6 +637,9 @@ export default function PatientExamination({
               <button type="button" onClick={() => formRef.current && void onDraft?.(formRef.current)} disabled={saving} className="inline-flex items-center gap-2 rounded-lg border border-teal-300 px-4 py-2.5 text-xs font-black text-teal-800 hover:bg-teal-50 disabled:opacity-50">
                 <Save size={14} /> {saving ? 'Updating…' : 'Update Examination'}
               </button>
+              <button type="button" onClick={onOpenFolderCard} disabled={!active} className="inline-flex items-center gap-2 rounded-lg border border-teal-300 px-4 py-2.5 text-xs font-black text-teal-800 hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-50">
+                <Save size={14} /> Save Folder &amp; Patient Card
+              </button>
               <button type="button" onClick={() => (onCloseConsultation ? onCloseConsultation() : onNavigate?.('Patient Queue'))} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2.5 text-xs font-black text-slate-700 hover:bg-slate-50">
                 <ArrowLeft size={14} /> Back to Queue
               </button>
@@ -518,6 +651,9 @@ export default function PatientExamination({
               </button>
               <button type="button" onClick={() => handleRoute('referral')} disabled={saving || !active} className="inline-flex items-center gap-2 rounded-lg border border-violet-300 px-3 py-2.5 text-xs font-black text-violet-800 hover:bg-violet-50 disabled:opacity-50">
                 <Share2 size={14} /> Send to Referral
+              </button>
+              <button type="button" onClick={() => handleRoute('injection-dressing')} disabled={saving || !active} className="inline-flex items-center gap-2 rounded-lg border border-pink-300 px-3 py-2.5 text-xs font-black text-pink-800 hover:bg-pink-50 disabled:opacity-50">
+                <Syringe size={14} /> Send to Injection &amp; Dressing
               </button>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-3">

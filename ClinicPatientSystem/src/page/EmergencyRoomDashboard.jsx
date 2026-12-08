@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Navigate, useLocation } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { io } from 'socket.io-client';
 import {
   Activity,
   AlertCircle,
@@ -7,6 +8,7 @@ import {
   ClipboardList,
   FileClock,
   FlaskConical,
+  FolderOpen,
   HeartPulse,
   Hospital,
   LayoutDashboard,
@@ -20,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../components/context/AuthContext.jsx';
+import StudentFolderCardModal from '../components/StudentFolderCardModal.jsx';
 
 const navigation = [
   { label: 'Dashboard', icon: LayoutDashboard },
@@ -32,6 +35,7 @@ const navigation = [
   { label: 'Medication & Prescription', icon: Pill },
   { label: 'Emergency Procedures', icon: Bandage },
   { label: 'Emergency Referral', icon: Hospital },
+  { label: 'Folder & Card Return', icon: FolderOpen },
   { label: 'Emergency History', icon: FileClock },
   { label: 'Emergency Reports', icon: ClipboardList },
 ];
@@ -41,16 +45,36 @@ const triagePriorities = ['Immediate', 'Very Urgent', 'Urgent', 'Standard', 'Non
 export default function EmergencyRoomDashboard() {
   const { user, token, logout, expireSession } = useAuth();
   const location = useLocation();
-  const [activePage, setActivePage] = useState('Dashboard');
+  const navigate = useNavigate();
+  const section = new URLSearchParams(location.search).get('section') || '';
+  const pathSection = location.pathname.split('/').pop() || '';
+  const [activePage, setActivePage] = useState(() => (
+    ['folder-return', 'folders-return', 'Folder & Card Return', 'Folders & Room Returns'].includes(section)
+      || ['folder-return', 'folders-return'].includes(pathSection)
+      ? 'Folder & Card Return'
+      : 'Dashboard'
+  ));
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [summary, setSummary] = useState(null);
   const [queue, setQueue] = useState([]);
   const [history, setHistory] = useState([]);
   const [selected, setSelected] = useState(null);
+  const [folderPatient, setFolderPatient] = useState(null);
+  const [folderVisitId, setFolderVisitId] = useState('');
+  const [folderHistory, setFolderHistory] = useState(null);
+  const [folderHistoryLoading, setFolderHistoryLoading] = useState(false);
+  const [folderHistoryError, setFolderHistoryError] = useState('');
+  const [folderReturnRecord, setFolderReturnRecord] = useState(
+    () => location.state?.folderReturnRecord || null,
+  );
+  const [folderReturnCardOpen, setFolderReturnCardOpen] = useState(
+    () => Boolean(location.state?.folderReturnRecord),
+  );
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [handoverIssueAlert, setHandoverIssueAlert] = useState('');
   const [form, setForm] = useState({});
   const roles = [user?.activeRole, user?.role, ...(user?.roles || []), user?.position, user?.department]
     .filter(Boolean)
@@ -106,6 +130,27 @@ export default function EmergencyRoomDashboard() {
   }, [loadWorkspace]);
 
   useEffect(() => {
+    if (!token) return undefined;
+    const socket = io('/', { path: '/socket.io', auth: { token } });
+    const refresh = () => { void loadWorkspace(); };
+    const handleHandoverIssue = (payload = {}) => {
+      if (payload.originatingRoom !== 'Emergency Room') return;
+      const student = payload.patientName || payload.patientId || 'A student';
+      setHandoverIssueAlert(
+        `Card Room reported a folder issue for ${student}: ${payload.handoverIssueNote || 'Review the returned folder.'}`
+      );
+      refresh();
+    };
+    socket.on('clinic:queue-updated', refresh);
+    socket.on('incoming:issue_flagged', handleHandoverIssue);
+    return () => {
+      socket.off('clinic:queue-updated', refresh);
+      socket.off('incoming:issue_flagged', handleHandoverIssue);
+      socket.disconnect();
+    };
+  }, [loadWorkspace, token]);
+
+  useEffect(() => {
     if (!['Emergency History', 'Emergency Reports'].includes(activePage)) return;
     let active = true;
     request('/history')
@@ -124,6 +169,92 @@ export default function EmergencyRoomDashboard() {
   const visit = selected?.visitId || selected;
   const visitId = visit?._id;
   const patient = visit?.patientRecordId;
+
+  const openFolder = async () => {
+    const recordId = typeof patient === 'object'
+      ? patient?.id || patient?._id
+      : patient;
+    if (!recordId) return;
+
+    setFolderPatient(typeof patient === 'object' ? patient : { id: recordId });
+    setFolderVisitId(String(visitId || ''));
+    setFolderHistory(null);
+    setFolderHistoryError('');
+    setFolderHistoryLoading(true);
+    try {
+      const result = await request(`/patients/${encodeURIComponent(recordId)}/history`);
+      setFolderHistory(result.data);
+    } catch (loadError) {
+      setFolderHistoryError(loadError.message || 'Unable to load the Individual Folder and Patient Card.');
+    } finally {
+      setFolderHistoryLoading(false);
+    }
+  };
+
+  const closeFolder = () => {
+    setFolderPatient(null);
+    setFolderVisitId('');
+    setFolderHistory(null);
+    setFolderHistoryLoading(false);
+    setFolderHistoryError('');
+  };
+
+  const handleFolderNoteSaved = ({ visitId: savedVisitId, note, noteDate }) => {
+    const sourceHistory = folderHistory;
+    const sourceVisits = Array.isArray(sourceHistory?.visits) ? sourceHistory.visits : [];
+    const matchingVisit = sourceVisits.some((visit) => (
+      String(visit.id || visit._id || visit.visitId || '') === String(savedVisitId)
+    ));
+    const savedVisits = sourceVisits.map((visit) => {
+      if (String(visit.id || visit._id || visit.visitId || '') !== String(savedVisitId)) return visit;
+      const examination = visit.examination && typeof visit.examination === 'object'
+        ? visit.examination
+        : {};
+      return {
+        ...visit,
+        examination: {
+          ...examination,
+          encounterNotes: [examination.encounterNotes, note?.note].filter(Boolean).join('\n'),
+          encounterNoteDate: noteDate,
+          folderNotes: [
+            ...(Array.isArray(examination.folderNotes) ? examination.folderNotes : []),
+            note,
+          ],
+        },
+      };
+    });
+    if (!matchingVisit && savedVisitId) {
+      savedVisits.push({
+        id: savedVisitId,
+        visitDate: new Date().toISOString(),
+        examination: {
+          encounterNotes: note?.note || '',
+          encounterNoteDate: noteDate,
+          folderNotes: note ? [note] : [],
+        },
+      });
+    }
+    const savedHistory = sourceHistory
+      ? { ...sourceHistory, visits: savedVisits }
+      : sourceHistory;
+    const savedFolder = {
+      patient: savedHistory?.patient || folderPatient,
+      history: savedHistory,
+      visitId: savedVisitId,
+      note,
+      noteDate,
+    };
+    setFolderReturnRecord(savedFolder);
+    setFolderReturnCardOpen(true);
+    closeFolder();
+    setActivePage('Folder & Card Return');
+    setError('');
+    setSidebarOpen(false);
+    setNotice('Patient Card note saved. The saved folder and card are open in Folder & Card Return.');
+    navigate('/emergency-room/staff/folder-return', {
+      state: { folderReturnRecord: savedFolder },
+    });
+  };
 
   const submit = async (path, method, payload, successMessage, nextPage = '') => {
     setSubmitting(true);
@@ -172,6 +303,11 @@ export default function EmergencyRoomDashboard() {
     setError('');
     setNotice('');
     setSidebarOpen(false);
+    if (page === 'Folder & Card Return') {
+      navigate('/emergency-room/staff/folder-return');
+    } else if (['/emergency-room/staff/folder-return', '/emergency-room/staff/folders-return'].includes(location.pathname)) {
+      navigate('/emergency-room/staff');
+    }
   };
 
   const renderQueue = () => (
@@ -224,6 +360,14 @@ export default function EmergencyRoomDashboard() {
         <div><dt className="text-xs font-semibold text-slate-500">Visit status</dt><dd className="mt-1 font-medium text-slate-800">{visit.status || 'Waiting'}</dd></div>
       </dl>
       {patient?.allergies?.length > 0 && <p className="mt-3 rounded-lg bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900">Recorded allergies: {patient.allergies.join(', ')}</p>}
+      <button
+        type="button"
+        onClick={() => { void openFolder(); }}
+        disabled={!patient || !(patient.id || patient._id)}
+        className="mt-4 rounded-lg bg-teal-700 px-4 py-2 text-sm font-bold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        Save Folder &amp; Patient Card
+      </button>
     </section>
   );
 
@@ -478,6 +622,14 @@ export default function EmergencyRoomDashboard() {
         <main className="mx-auto max-w-[1500px] space-y-6 p-4 sm:p-6 lg:p-8">
           {error && <div role="alert" className="flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900"><AlertCircle size={18} className="mt-0.5 shrink-0" aria-hidden="true" /><span>{error}</span></div>}
           {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-medium text-emerald-900">{notice}</div>}
+          {handoverIssueAlert && (
+            <div role="alert" className="flex items-start justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+              <span>{handoverIssueAlert}</span>
+              <button type="button" onClick={() => setHandoverIssueAlert('')} aria-label="Dismiss folder issue alert" className="shrink-0 rounded p-1 hover:bg-amber-100">
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {activePage === 'Dashboard' && (
             <>
               <div className="rounded-2xl bg-gradient-to-r from-[#102f5e] to-blue-800 p-6 text-white sm:p-8">
@@ -517,7 +669,88 @@ export default function EmergencyRoomDashboard() {
             </Panel>
           )}
 
-          {!['Dashboard', 'Emergency Patient Queue', 'Emergency Patient Registration'].includes(activePage) && !historySection && (
+          {activePage === 'Folder & Card Return' && (
+            <section className="space-y-4">
+              <header className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                <p className="text-[10px] font-bold uppercase tracking-wide text-teal-700">Emergency Room</p>
+                <h2 className="mt-1 text-lg font-black text-[#081b33]">Folder &amp; Card Return</h2>
+                <p className="mt-1 text-sm text-slate-500">The saved Patient Card entry and its Individual Folder are shown here.</p>
+                {folderReturnRecord && (
+                  <button
+                    type="button"
+                    onClick={() => setFolderReturnCardOpen(true)}
+                    className="mt-3 inline-flex items-center gap-2 rounded-lg bg-teal-700 px-3 py-2 text-xs font-bold text-white hover:bg-teal-800"
+                  >
+                    <FolderOpen size={14} aria-hidden="true" />
+                    Open full Individual Folder &amp; Patient Card
+                  </button>
+                )}
+              </header>
+              {folderReturnRecord ? (
+                <article className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                  <header className="border-b border-slate-200 bg-[#081b33] px-5 py-4 text-white">
+                    <p className="text-xs font-bold uppercase tracking-wide text-teal-300">INDIVIDUAL FOLDER · FMHO ver 02/02</p>
+                    <h3 className="mt-1 text-lg font-black">{folderReturnRecord.patient?.fullName || folderReturnRecord.patient?.patientName || 'Student'}</h3>
+                    <p className="mt-1 text-xs text-slate-300">MRN {folderReturnRecord.patient?.patientId || folderReturnRecord.patient?.medicalRecordNumber || '—'}</p>
+                  </header>
+                  <div className="space-y-4 p-5">
+                    <section className="rounded-lg border border-slate-200 p-4">
+                      <h4 className="font-bold text-slate-900">Patient Card · FMOH Ver 02/02 Federal</h4>
+                      <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-3">
+                        <div><dt className="text-xs font-bold uppercase text-slate-500">Name</dt><dd className="mt-1 text-slate-900">{folderReturnRecord.patient?.fullName || folderReturnRecord.patient?.patientName || '—'}</dd></div>
+                        <div><dt className="text-xs font-bold uppercase text-slate-500">Age</dt><dd className="mt-1 text-slate-900">{folderReturnRecord.patient?.age ?? '—'}</dd></div>
+                        <div><dt className="text-xs font-bold uppercase text-slate-500">Sex</dt><dd className="mt-1 text-slate-900">{folderReturnRecord.patient?.sex || '—'}</dd></div>
+                      </dl>
+                    </section>
+                    <section className="overflow-hidden rounded-lg border border-teal-200">
+                      <div className="grid grid-cols-[minmax(110px,20%)_1fr] bg-teal-50 text-xs font-bold text-slate-800">
+                        <div className="border-r border-teal-200 px-3 py-2">Date (DD/MM/YY)</div>
+                        <div className="px-3 py-2">Clinical / Encounter Notes</div>
+                      </div>
+                      <div className="grid grid-cols-[minmax(110px,20%)_1fr] text-sm">
+                        <div className="border-r border-t border-slate-200 px-3 py-3">{folderReturnRecord.noteDate || folderReturnRecord.note?.date || '—'}</div>
+                        <div className="whitespace-pre-wrap border-t border-slate-200 px-3 py-3">{folderReturnRecord.note?.note || 'Saved note'}</div>
+                      </div>
+                    </section>
+                    {(folderReturnRecord.history?.visits || []).length > 0 && (
+                      <section>
+                        <h4 className="mb-2 font-bold text-slate-900">Existing encounter history</h4>
+                        <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
+                          {folderReturnRecord.history.visits.map((encounter) => (
+                            <article key={encounter.id || encounter._id} className="p-3 text-sm">
+                              <p className="font-semibold text-slate-800">{encounter.visitDate ? new Date(encounter.visitDate).toLocaleDateString('en-GB') : '—'} · {encounter.diagnosis || 'Diagnosis not recorded'}</p>
+                              {encounter.examination?.encounterNotes && <p className="mt-1 whitespace-pre-wrap text-slate-600">{encounter.examination.encounterNotes}</p>}
+                              {encounter.examination?.treatmentPlan && <p className="mt-1 whitespace-pre-wrap text-slate-600"><strong>Treatment:</strong> {encounter.examination.treatmentPlan}</p>}
+                            </article>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+                  </div>
+                </article>
+              ) : (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+                  Save a dated note from the selected patient&apos;s Individual Folder and Patient Card to view it here.
+                </div>
+              )}
+            </section>
+          )}
+
+          {activePage === 'Folder & Card Return' && folderReturnRecord && folderReturnCardOpen && (
+            <StudentFolderCardModal
+              key={folderReturnRecord.visitId}
+              patient={folderReturnRecord.history?.patient || folderReturnRecord.patient}
+              history={folderReturnRecord.history}
+              historyLoading={false}
+              historyError=""
+              currentVisitId={folderReturnRecord.visitId}
+              apiBase="/api/emergency"
+              canAddNotes={false}
+              onClose={() => setFolderReturnCardOpen(false)}
+            />
+          )}
+
+          {!['Dashboard', 'Emergency Patient Queue', 'Emergency Patient Registration', 'Folder & Card Return'].includes(activePage) && !historySection && (
             <div className="space-y-5">
               {renderPatientSummary()}
               <Panel title={activePage} description={activePage === 'Triage & Vital Signs' ? 'Record priority and vital signs at first contact.' : 'Clinical entries are saved to the selected patient and emergency visit.'}>
@@ -573,6 +806,20 @@ export default function EmergencyRoomDashboard() {
           )}
         </main>
       </div>
+      {folderPatient && (
+        <StudentFolderCardModal
+          key={folderPatient.id || folderPatient._id || folderVisitId}
+          patient={folderPatient}
+          history={folderHistory}
+          historyLoading={folderHistoryLoading}
+          historyError={folderHistoryError}
+          currentVisitId={folderVisitId}
+          apiBase="/api/emergency"
+          canAddNotes={Boolean(folderHistory?.canAddClinicalNotes)}
+          onClose={closeFolder}
+          onNoteSaved={handleFolderNoteSaved}
+        />
+      )}
     </div>
   );
 }

@@ -1,11 +1,20 @@
 import crypto from 'node:crypto';
 import prisma from '../db/db.js';
 import { writeAuditEvent } from '../utils/auditLogger.js';
+import { getActiveRolePermissions } from './cardRoomController.js';
 
 const clinicTimeZone = 'Africa/Addis_Ababa';
 const activeQueueStatuses = ['sent_to_examination', 'called', 'in_progress'];
 const activeQueueStatusSet = new Set(activeQueueStatuses);
 const priorityOrder = { Emergency: 0, Urgent: 1, Normal: 2 };
+const injectionDressingOrderTypes = ['Injection', 'Dressing', 'Other'];
+const visitStatusByQueueAction = {
+  call: 'Called',
+  start: 'InService',
+  skip: 'NoShow',
+  recall: 'SentToExamination',
+  escalate: 'Routed',
+};
 
 const isValidRecordId = (value) =>
   typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 128;
@@ -152,6 +161,18 @@ const getExaminationData = (body = {}, user = {}, enforceUppercaseHmisDx = true)
     treatmentPlan: trimString(body.treatmentPlan, 3000),
     injectionDressingOrders: Array.isArray(body.injectionDressingOrders)
       ? body.injectionDressingOrders.map((value) => trimString(value, 120)).filter(Boolean).slice(0, 20)
+      : [],
+    injectionDressingOrderEntries: Array.isArray(body.injectionDressingOrderEntries)
+      ? body.injectionDressingOrderEntries
+        .slice(0, 20)
+        .map((order) => ({
+          type: choice(trimString(order?.type, 30), injectionDressingOrderTypes),
+          description: trimString(order?.description, 300),
+          dose: trimString(order?.dose, 120),
+          site: trimString(order?.site, 120),
+          instructions: trimString(order?.instructions, 500),
+        }))
+        .filter((order) => order.type && order.description)
       : [],
     diagnosis: trimString(body.diagnosis, 2000),
     otherDiagnosis: trimString(body.otherDiagnosis, 500),
@@ -1043,15 +1064,7 @@ export const updateExaminationQueue = async (req, res) => {
         await transaction.clinicVisit.updateMany({
           where: { id: String(existing.visitId) },
           data: {
-            status: action === 'call'
-              ? 'Called'
-              : action === 'start'
-                ? 'In Service'
-              : action === 'skip'
-                ? 'No-show'
-                : action === 'escalate'
-                  ? 'Routed'
-                  : 'Sent to Examination',
+            status: visitStatusByQueueAction[action],
             ...(action === 'escalate'
               ? { department: 'Emergency Room', emergency: true, priority: 'Emergency' }
               : {}),
@@ -1203,6 +1216,11 @@ export const getExaminationPatientHistory = async (req, res) => {
         houseNumber: true,
         allergies: true,
         chronicConditions: true,
+        patientType: true,
+        campus: true,
+        emergencyContactName: true,
+        emergencyContactPhone: true,
+        updatedAt: true,
       },
     });
 
@@ -1220,7 +1238,6 @@ export const getExaminationPatientHistory = async (req, res) => {
           ],
         },
         orderBy: { visitDate: 'desc' },
-        take: 100,
         select: {
           id: true,
           visitId: true,
@@ -1233,12 +1250,13 @@ export const getExaminationPatientHistory = async (req, res) => {
           status: true,
           diagnosis: true,
           examination: true,
+          emergencyCare: true,
+          emergency: true,
         },
       }),
       prisma.patientRecord.findMany({
         where: { patientId: patient.patientId },
         orderBy: { createdAt: 'desc' },
-        take: 100,
         select: {
           id: true,
           patientId: true,
@@ -1251,12 +1269,14 @@ export const getExaminationPatientHistory = async (req, res) => {
       }),
     ]);
 
+    const permissions = await getActiveRolePermissions(req.user?.activeRole || req.user?.role);
     return res.status(200).json({
       success: true,
       data: {
         patient,
         visits: visits.map(attachIdAliases),
         legacy: legacy.map(attachIdAliases),
+        canAddClinicalNotes: permissions.includes('clinical_records:create'),
       },
     });
   } catch (error) {
@@ -1343,7 +1363,7 @@ const returnVisitToExaminationQueue = async (
 
   await client.clinicVisit.update({
     where: { id: visitIdStr },
-    data: { status: 'Sent to Examination' },
+    data: { status: visitStatusByQueueAction.recall },
   });
 
   if (recordAudit) {
@@ -1557,11 +1577,30 @@ const buildExaminationRecord = (visit, body, user, enforceUppercaseHmisDx = true
     ? visit.examination
     : {};
   const examinationData = getExaminationData(body, user, enforceUppercaseHmisDx);
+  const previousInjectionDressingOrders = Array.isArray(previous.injectionDressingOrders)
+    ? previous.injectionDressingOrders
+    : [];
+  const previousOrderEntries = Array.isArray(previous.injectionDressingOrderEntries)
+    ? previous.injectionDressingOrderEntries
+    : [];
+  const savedOrderHistory = previousOrderEntries.filter((order) => (
+    order?.queueId || order?.status === 'Completed'
+  ));
+  const savedPendingOrders = previousOrderEntries.filter((order) => (
+    !order?.queueId && order?.status !== 'Completed'
+  ));
   return {
     ...previous,
     ...examinationData,
     ...preserveLabWorkflow(visit, examinationData, user),
     ...preservePrescriptionWorkflow(visit, examinationData, user),
+    injectionDressingOrders: previousInjectionDressingOrders,
+    injectionDressingOrderEntries: [
+      ...savedOrderHistory,
+      ...(examinationData.injectionDressingOrderEntries.length
+        ? examinationData.injectionDressingOrderEntries
+        : savedPendingOrders),
+    ],
   };
 };
 
@@ -1750,6 +1789,362 @@ export const saveExaminationDraft = async (req, res) => {
     });
   } catch (error) {
     return sendControllerError(res, error, 'Unable to save the examination draft.');
+  }
+};
+
+export const sendInjectionDressingOrders = async (req, res) => {
+  const reference = trimString(req.params?.visitId, 128);
+  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+    ? req.body
+    : {};
+  const rawOrders = Array.isArray(body.injectionDressingOrderEntries)
+    ? body.injectionDressingOrderEntries
+    : [];
+
+  if (!isValidRecordId(reference)) {
+    return res.status(400).json({ success: false, message: 'Visit reference is invalid.' });
+  }
+  if (!rawOrders.length || rawOrders.length > 20) {
+    return res.status(400).json({
+      success: false,
+      message: 'Enter between 1 and 20 Injection & Dressing orders.',
+    });
+  }
+
+  const orders = rawOrders.map((order) => ({
+    type: choice(trimString(order?.type, 30), injectionDressingOrderTypes),
+    description: trimString(order?.description, 300),
+    dose: trimString(order?.dose, 120),
+    site: trimString(order?.site, 120),
+    instructions: trimString(order?.instructions, 500),
+  }));
+  if (orders.some((order) => !order.type || !order.description)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Each order needs a valid service type and ordered service description.',
+    });
+  }
+
+  try {
+    const examinationDepartment = await getExaminationDepartment(req);
+    const clinicDate = getClinicDateKey();
+    const actorId = String(req.user?.id || req.user?._id || '');
+    const actorName = trimString(req.user?.name || req.user?.username, 120);
+    const result = await prisma.$transaction(async (tx) => {
+      const visit = await getVisitByReference(tx, reference);
+      if (!visit) {
+        const error = new Error('Examination visit not found.');
+        error.statusCode = 404;
+        throw error;
+      }
+
+      const examinationQueue = await getInProgressExaminationQueue(tx, visit, examinationDepartment);
+      if (!examinationQueue) {
+        const error = new Error('Call this patient into consultation before sending an Injection & Dressing order.');
+        error.statusCode = 409;
+        throw error;
+      }
+
+      const injectionDepartment = 'Injection & Dressing Room';
+      let injectionQueue = await tx.queue.findFirst({
+        where: {
+          visitId: String(visit.id),
+          clinicDate,
+          department: injectionDepartment,
+          status: { in: ['waiting', 'called', 'in_progress'] },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      if (!injectionQueue) {
+        const sequence = await incrementQueueCounter(`department-queue-INJ-${clinicDate}`, tx);
+        injectionQueue = await tx.queue.create({
+          data: {
+            patientId: visit.patientId,
+            patientName: visit.patientName,
+            visitId: String(visit.id),
+            queueNumber: `INJ-${String(sequence).padStart(3, '0')}`,
+            clinicDate,
+            visitType: visit.visitType,
+            priority: visit.priority,
+            department: injectionDepartment,
+            status: 'waiting',
+            arrivedAt: new Date(),
+            handoverStatus: 'With Room',
+            folderHandoverStatus: 'With Injection & Dressing',
+            isEmergency: Boolean(visit.emergency || visit.priority === 'Emergency'),
+            ...(actorId ? { createdBy: actorId } : {}),
+          },
+        });
+      }
+
+      const settings = await tx.$queryRaw`
+        SELECT "enforce_uppercase_hmis_dx"
+        FROM "card_room_settings"
+        WHERE "id" = 1
+      `;
+      const savedExamination = buildExaminationRecord(
+        visit,
+        body,
+        req.user,
+        settings[0]?.enforce_uppercase_hmis_dx !== false
+      );
+      const previous = visit.examination && typeof visit.examination === 'object'
+        ? visit.examination
+        : {};
+      const previousEntries = Array.isArray(previous.injectionDressingOrderEntries)
+        ? previous.injectionDressingOrderEntries
+        : [];
+      const previousOrderHistory = previousEntries.filter((order) => (
+        order?.queueId || order?.status === 'Completed'
+      ));
+      const previousOrders = Array.isArray(previous.injectionDressingOrders)
+        ? previous.injectionDressingOrders
+        : [];
+      const orderedAt = new Date().toISOString();
+      const savedOrders = orders.map((order) => ({
+        ...order,
+        id: crypto.randomUUID(),
+        queueId: String(injectionQueue.id),
+        status: 'Pending',
+        orderedBy: actorName,
+        orderedAt,
+      }));
+
+      await tx.clinicVisit.update({
+        where: { id: String(visit.id) },
+        data: {
+          ...(typeof body.diagnosis === 'string'
+            ? { diagnosis: trimString(body.diagnosis, 2000) }
+            : {}),
+          examination: {
+            ...savedExamination,
+            injectionDressingOrders: [
+              ...previousOrders,
+              ...orders.map((order) => `${order.type}: ${order.description}`),
+            ],
+            injectionDressingOrderEntries: [...previousOrderHistory, ...savedOrders],
+          },
+        },
+      });
+
+      return { visitId: String(visit.id), queue: injectionQueue };
+    });
+
+    await writeAuditEvent({
+      req,
+      action: 'INJECTION_DRESSING_ORDERS_SENT',
+      entityType: 'queue',
+      entityId: String(result.queue.id),
+      details: `Sent Injection & Dressing orders for visit ${reference}.`,
+    });
+    const io = req.app?.get?.('io');
+    io?.emit('treatment:order-created', {
+      visitId: result.visitId,
+      queueId: String(result.queue.id),
+      department: 'Injection & Dressing Room',
+    });
+    io?.emit('clinic:queue-updated');
+    return res.status(201).json({
+      success: true,
+      message: `Injection & Dressing orders sent to queue ${result.queue.queueNumber}.`,
+      data: {
+        visitId: result.visitId,
+        queue: attachIdAliases(result.queue),
+      },
+    });
+  } catch (error) {
+    return sendControllerError(res, error, 'Unable to send Injection & Dressing orders.');
+  }
+};
+
+export const getInjectionDressingQueue = async (req, res) => {
+  try {
+    const clinicDate = getClinicDateKey();
+    const queues = await prisma.queue.findMany({
+      where: {
+        department: 'Injection & Dressing Room',
+        clinicDate,
+        status: { in: ['waiting', 'called', 'in_progress', 'completed'] },
+      },
+      orderBy: [{ status: 'asc' }, { arrivedAt: 'asc' }],
+      include: {
+        visit: {
+          select: {
+            id: true,
+            patientId: true,
+            patientName: true,
+            visitDate: true,
+            examination: true,
+            patient: {
+              select: {
+                patientId: true,
+                cardNumber: true,
+                fullName: true,
+                age: true,
+                sex: true,
+                universityIdNumber: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const data = queues.map((queue) => {
+      const visit = queue.visit;
+      const examination = visit?.examination && typeof visit.examination === 'object'
+        ? visit.examination
+        : {};
+      const patient = visit?.patient;
+      const orders = Array.isArray(examination.injectionDressingOrderEntries)
+        ? examination.injectionDressingOrderEntries
+          .filter((order) => String(order?.queueId || '') === String(queue.id))
+          .map((order) => ({
+            id: String(order.id || ''),
+            type: trimString(order.type, 30),
+            description: trimString(order.description, 300),
+            dose: trimString(order.dose, 120),
+            site: trimString(order.site, 120),
+            instructions: trimString(order.instructions, 500),
+            status: trimString(order.status, 30),
+            orderedBy: trimString(order.orderedBy, 120),
+            orderedAt: order.orderedAt || null,
+            processedBy: trimString(order.processedBy, 120),
+            processedAt: order.processedAt || null,
+            completionNotes: trimString(order.completionNotes, 1000),
+          }))
+        : [];
+      return {
+        id: String(queue.id),
+        queueNumber: queue.queueNumber || '',
+        status: queue.status,
+        priority: queue.priority,
+        arrivedAt: queue.arrivedAt,
+        visitId: String(visit?.id || queue.visitId || ''),
+        patient: {
+          medicalRecordNumber: patient?.cardNumber || patient?.patientId || queue.patientId,
+          studentId: patient?.universityIdNumber || '',
+          fullName: patient?.fullName || queue.patientName,
+          age: patient?.age ?? null,
+          sex: patient?.sex || '',
+        },
+        orders,
+      };
+    });
+
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    console.error('Unable to load Injection & Dressing queue:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to load the Injection & Dressing queue.',
+    });
+  }
+};
+
+export const updateInjectionDressingQueue = async (req, res) => {
+  const id = trimString(req.params?.id, 128);
+  const action = trimString(req.body?.action, 20);
+  const completionNotes = trimString(req.body?.completionNotes, 1000);
+  if (!isValidRecordId(id) || !['call', 'start', 'complete'].includes(action)) {
+    return res.status(400).json({ success: false, message: 'Choose a valid Injection & Dressing queue action.' });
+  }
+
+  try {
+    const allowedStatuses = action === 'call'
+      ? ['waiting']
+      : action === 'start'
+        ? ['waiting', 'called']
+        : ['in_progress'];
+    const now = new Date();
+    const actorName = trimString(req.user?.name || req.user?.username, 120);
+    const result = await prisma.$transaction(async (tx) => {
+      const queue = await tx.queue.findFirst({
+        where: {
+          id,
+          department: 'Injection & Dressing Room',
+          clinicDate: getClinicDateKey(),
+        },
+      });
+      if (!queue || !allowedStatuses.includes(queue.status)) {
+        const error = new Error('This Injection & Dressing queue entry has changed. Refresh and try again.');
+        error.statusCode = 409;
+        throw error;
+      }
+
+      const queueUpdate = await tx.queue.updateMany({
+        where: { id, status: { in: allowedStatuses } },
+        data: action === 'call'
+          ? { status: 'called', calledAt: now }
+          : action === 'start'
+            ? { status: 'in_progress', calledAt: queue.calledAt || now, inProgressAt: now }
+            : { status: 'completed', completedAt: now },
+      });
+      if (queueUpdate.count !== 1) {
+        const error = new Error('This Injection & Dressing queue entry has changed. Refresh and try again.');
+        error.statusCode = 409;
+        throw error;
+      }
+
+      if (action !== 'call' && queue.visitId) {
+        const visit = await tx.clinicVisit.findUnique({
+          where: { id: String(queue.visitId) },
+          select: { id: true, examination: true },
+        });
+        const examination = visit?.examination && typeof visit.examination === 'object'
+          ? visit.examination
+          : {};
+        const entries = Array.isArray(examination.injectionDressingOrderEntries)
+          ? examination.injectionDressingOrderEntries
+          : [];
+        await tx.clinicVisit.update({
+          where: { id: String(queue.visitId) },
+          data: {
+            examination: {
+              ...examination,
+              injectionDressingOrderEntries: entries.map((order) => (
+                String(order?.queueId || '') !== id
+                  ? order
+                  : action === 'start'
+                    ? { ...order, status: 'In Progress' }
+                    : {
+                        ...order,
+                        status: 'Completed',
+                        processedBy: actorName,
+                        processedAt: now.toISOString(),
+                        completionNotes,
+                      }
+              )),
+            },
+          },
+        });
+      }
+
+      return tx.queue.findUnique({ where: { id } });
+    });
+
+    await writeAuditEvent({
+      req,
+      action: `INJECTION_DRESSING_QUEUE_${action.toUpperCase()}`,
+      entityType: 'queue',
+      entityId: String(result.id),
+      details: `Updated Injection & Dressing queue ${result.queueNumber || result.id}: ${action}.`,
+    });
+    const io = req.app?.get?.('io');
+    io?.emit('treatment:order-updated', {
+      queueId: String(result.id),
+      visitId: String(result.visitId || ''),
+      status: result.status,
+    });
+    io?.emit('clinic:queue-updated');
+    return res.status(200).json({
+      success: true,
+      message: action === 'complete' ? 'Injection & Dressing orders completed.' : 'Injection & Dressing queue updated.',
+      data: attachIdAliases(result),
+    });
+  } catch (error) {
+    return sendControllerError(res, error, 'Unable to update the Injection & Dressing queue.');
   }
 };
 

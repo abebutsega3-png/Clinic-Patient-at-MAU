@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import {
   Activity,
@@ -114,6 +115,16 @@ const getConsultationPayload = (form) => {
     .filter(([, value]) => value)
     .map(([label, value]) => `${label}: ${value}`)
     .join('\n');
+  const injectionDressingOrderEntries = formData
+    .getAll('injectionDressingOrderDescription')
+    .map((description, index) => ({
+      type: String(formData.getAll('injectionDressingOrderType')[index] || 'Injection').trim(),
+      description: String(description || '').trim(),
+      dose: String(formData.getAll('injectionDressingOrderDose')[index] || '').trim(),
+      site: String(formData.getAll('injectionDressingOrderSite')[index] || '').trim(),
+      instructions: String(formData.getAll('injectionDressingOrderInstructions')[index] || '').trim(),
+    }))
+    .filter((order) => order.description);
   return {
     chiefComplaint: formData.get('chiefComplaint'),
     duration,
@@ -164,7 +175,8 @@ const getConsultationPayload = (form) => {
       clinicalNote: formData.get('labClinicalNote') || request.clinicalNote || '',
     })),
     prescriptions: parseFormList(formData, 'prescriptions'),
-    injectionDressingOrders: formData.getAll('injectionDressingOrder').filter(Boolean),
+    injectionDressingOrders: injectionDressingOrderEntries.map((order) => `${order.type}: ${order.description}`),
+    injectionDressingOrderEntries,
     opd: {
       rtaType: formData.get('rtaType') || 'None',
       roadTrafficAccident: Boolean(formData.get('rtaType') && formData.get('rtaType') !== 'None'),
@@ -213,6 +225,7 @@ function PanelTitle({ icon: Icon, children, action }) {
 
 function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQueueSummaryChange }) {
   const { token, user, expireSession } = useAuth();
+  const navigate = useNavigate();
   const [dashboard, setDashboard] = useState(null);
   const [labVisits, setLabVisits] = useState([]);
   const [referralRecords, setReferralRecords] = useState([]);
@@ -339,6 +352,9 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
   const activePatientHistory = activePatientHistoryState.patientId === activePatientRecordId
     ? activePatientHistoryState.data
     : null;
+  const activePatientHistoryError = activePatientHistoryState.patientId === activePatientRecordId
+    ? activePatientHistoryState.error || ''
+    : '';
 
   useEffect(() => {
     const refresh = () => void refreshDashboard();
@@ -386,7 +402,9 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       const result = await request(`/patients/${patientRecordId}/history`);
       setActivePatientHistory({ patientId: patientRecordId, data: result });
     } catch (historyError) {
-      setError(historyError.message || 'Unable to load the active patient history.');
+      const message = historyError.message || 'Unable to load the active patient history.';
+      setActivePatientHistory({ patientId: patientRecordId, data: null, error: message });
+      setError(message);
     }
   });
 
@@ -685,6 +703,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       lab: 'Laboratory Requests',
       prescription: 'Prescription & Orders',
       referral: 'Department Routing & Referrals',
+      'injection-dressing': 'Injection & Dressing Room',
     };
     if (!visit || !form || !routeTargets[routeAction]) {
       setError('Unable to route this consultation. Refresh the patient queue and try again.');
@@ -695,13 +714,22 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     setError('');
     setNotice('');
     try {
-      await request(`/visits/${visit.visitId}/examination/draft`, {
-        method: 'PATCH',
-        body: JSON.stringify({ ...getConsultationPayload(form), routeAction }),
-      });
+      await request(
+        routeAction === 'injection-dressing'
+          ? `/visits/${visit.visitId}/injection-dressing-orders`
+          : `/visits/${visit.visitId}/examination/draft`,
+        {
+          method: routeAction === 'injection-dressing' ? 'POST' : 'PATCH',
+          body: JSON.stringify({ ...getConsultationPayload(form), routeAction }),
+        }
+      );
       setNotice(`Examination progress saved. Opening ${routeTargets[routeAction]}.`);
       await loadDashboard();
-      onNavigate?.(routeTargets[routeAction]);
+      if (routeAction === 'injection-dressing') {
+        navigate('/injection-dressing');
+      } else {
+        onNavigate?.(routeTargets[routeAction]);
+      }
       return true;
     } catch (routeError) {
       setError(routeError.message || 'Unable to route the consultation.');
@@ -1015,6 +1043,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
         key={currentVisit?.visitId || currentVisit?.id || 'no-active-consultation'}
         patient={consultationPatient}
         history={activePatientHistory}
+        historyError={activePatientHistoryError}
         onRefresh={() => void loadDashboard()}
         alerts={alerts}
         onSave={handleSaveExamination}

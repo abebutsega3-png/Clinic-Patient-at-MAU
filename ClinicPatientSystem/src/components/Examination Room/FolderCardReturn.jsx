@@ -4,15 +4,14 @@ import {
   CheckCircle2,
   Clock3,
   Eye,
-  FileText,
   FolderCheck,
   FolderOpen,
   RefreshCw,
   Search,
   Send,
-  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
+import StudentFolderCardModal from '../StudentFolderCardModal.jsx';
 
 const readResponse = async (response, fallback) => {
   const result = await response.json().catch(() => ({}));
@@ -49,7 +48,10 @@ const getQueueRow = (entry, transfer = null) => {
       || '',
   );
   const examination = entry.examination || entry.visit?.examination || {};
-  const returnedAt = transfer?.returnedAt || transfer?.sentAt || transfer?.createdAt || '';
+  const isCompleted = String(entry.status || '').toLowerCase() === 'completed';
+  const returnedAt = isCompleted && transfer
+    ? transfer.returnedAt || transfer.sentAt || transfer.createdAt || ''
+    : '';
 
   return {
     key: visitId ? `visit:${visitId}` : `queue:${entry.id || entry._id || patientRecordId}`,
@@ -65,7 +67,7 @@ const getQueueRow = (entry, transfer = null) => {
     visitDate: entry.visitDate || entry.completedAt || entry.clinicalCompletedAt || '',
     disposition: getDisposition(examination),
     examination,
-    returnStatus: transfer ? 'returned' : 'ready',
+    returnStatus: isCompleted ? (transfer ? 'returned' : 'ready') : 'saved',
     returnedAt,
     transfer,
   };
@@ -110,7 +112,7 @@ const upsertTransfer = (transfers, incoming) => {
   ];
 };
 
-const mergeRows = (queue, transfers, eventRows, optimisticTransfers) => {
+const mergeRows = (queue, transfers, eventRows, optimisticTransfers, focusVisitId) => {
   const validTransfers = [...optimisticTransfers, ...transfers].filter(hasFolderAndCard);
   const transferByVisit = new Map();
   const transferByPatient = new Map();
@@ -128,7 +130,13 @@ const mergeRows = (queue, transfers, eventRows, optimisticTransfers) => {
   eventRows.forEach((row) => rowsByKey.set(row.key, row));
 
   queue
-    .filter((entry) => String(entry.status || '').toLowerCase() === 'completed')
+    .filter((entry) => (
+      String(entry.status || '').toLowerCase() === 'completed'
+      || (
+        focusVisitId
+        && String(entry.visitId || entry.visit?.id || '') === focusVisitId
+      )
+    ))
     .forEach((entry) => {
       const visitId = String(entry.visitId || entry.visit?.id || '');
       const patientRecordId = String(
@@ -148,7 +156,9 @@ const mergeRows = (queue, transfers, eventRows, optimisticTransfers) => {
     const row = getTransferRow(transfer);
     const existing = rowsByKey.get(row.key);
     rowsByKey.set(row.key, existing
-      ? {
+      ? existing.returnStatus === 'saved'
+        ? { ...existing, transfer: existing.transfer || transfer }
+        : {
           ...existing,
           returnStatus: 'returned',
           returnedAt: row.returnedAt,
@@ -186,6 +196,13 @@ function PatientCardBadge() {
 }
 
 function ReturnState({ row }) {
+  if (row.returnStatus === 'saved') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-1 text-[10px] font-bold text-sky-800">
+        <Clock3 size={12} /> Saved · consultation in progress
+      </span>
+    );
+  }
   return row.returnStatus === 'returned' ? (
     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-800">
       <CheckCircle2 size={12} /> Returned
@@ -197,165 +214,86 @@ function ReturnState({ row }) {
   );
 }
 
-function CardDetail({ label, value, className = '' }) {
-  const displayValue = Array.isArray(value)
-    ? value.filter(Boolean).join(', ')
-    : value && typeof value === 'object'
-      ? Object.values(value).filter(Boolean).join(', ')
-      : value;
-
-  return (
-    <div className={`rounded-lg border border-slate-100 bg-slate-50 p-3 ${className}`}>
-      <dt className="text-[10px] font-bold uppercase tracking-wide text-slate-500">{label}</dt>
-      <dd className="mt-1 whitespace-pre-wrap break-words text-sm text-slate-800">
-        {displayValue === null || displayValue === undefined || displayValue === ''
-          ? 'Not documented'
-          : String(displayValue)}
-      </dd>
-    </div>
-  );
-}
-
 function FolderCardModal({ row, onClose, onReturn, returning }) {
-  const snapshot = row.transfer?.snapshot || {};
-  const folder = snapshot.individualFolder || {};
-  const card = snapshot.patientCard || {};
-  const examination = { ...(card.examination || {}), ...(row.examination || {}) };
-  const hpi = examination.historyOfPresentIllnessDetails || {};
-  const physical = examination.physicalExaminationDetails || {};
-  const vitals = examination.vitals || {};
-  const bloodPressure = vitals.bloodPressure
-    || (vitals.systolic || vitals.diastolic
-      ? `${vitals.systolic || '—'}/${vitals.diastolic || '—'} mmHg`
-      : '');
-  const treatment = examination.treatmentPlan
-    || card.treatmentPlan
-    || card.encounterNotes
-    || (Array.isArray(card.treatment)
-      ? card.treatment.map((item) => [item.medicine, item.strength, item.dose, item.frequency].filter(Boolean).join(' · ')).filter(Boolean).join('\n')
-      : '');
-  const medicalRest = [
-    (examination.sickLeaveDays || card.sickLeaveDays) ? `${examination.sickLeaveDays || card.sickLeaveDays} day(s)` : '',
-    (examination.sickLeaveStartDate || card.sickLeaveStartDate) && `Start: ${examination.sickLeaveStartDate || card.sickLeaveStartDate}`,
-    (examination.sickLeaveEndDate || card.sickLeaveEndDate) && `End: ${examination.sickLeaveEndDate || card.sickLeaveEndDate}`,
-    (examination.sickLeaveReason || card.sickLeaveReason) && `Reason: ${examination.sickLeaveReason || card.sickLeaveReason}`,
-  ].filter(Boolean).join('\n');
+  const { token, expireSession } = useAuth();
+  const fallbackPatient = {
+    id: row.patientRecordId,
+    patientId: row.mrn,
+    medicalRecordNumber: row.mrn,
+    cardNumber: row.mrn,
+    fullName: row.fullName,
+    age: row.age === '—' ? null : row.age,
+    sex: row.gender === '—' ? '' : row.gender,
+    universityIdNumber: row.studentId === '—' ? '' : row.studentId,
+    academicDepartment: row.department === '—' ? '' : row.department,
+  };
+  const [historyState, setHistoryState] = useState({
+    loading: true,
+    data: null,
+    error: '',
+  });
 
   useEffect(() => {
-    const handleKeyDown = (event) => {
-      if (event.key === 'Escape') onClose();
+    let active = true;
+    const loadHistory = async () => {
+      try {
+        if (!row.patientRecordId) throw new Error('Student folder reference is unavailable.');
+        const response = await fetch(
+          `/api/examination/patients/${encodeURIComponent(row.patientRecordId)}/history`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        if (response.status === 401) expireSession();
+        const data = await readResponse(response, 'Unable to load the saved Individual Folder and Patient Card.');
+        if (active) setHistoryState({ loading: false, data, error: '' });
+      } catch (loadError) {
+        if (active) {
+          setHistoryState({
+            loading: false,
+            data: null,
+            error: loadError.message || 'Unable to load the saved Individual Folder and Patient Card.',
+          });
+        }
+      }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+    void Promise.resolve().then(loadHistory);
+    return () => {
+      active = false;
+    };
+  }, [expireSession, row.patientRecordId, token]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-6">
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="folder-card-modal-title"
-        className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
-      >
-        <header className="flex items-start justify-between gap-3 border-b border-slate-200 bg-[#081b33] px-4 py-4 text-white sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-white/10 text-teal-300">
-              <FileText size={20} />
-            </span>
-            <div className="min-w-0">
-              <p className="text-[10px] font-bold uppercase tracking-[0.15em] text-teal-300">Folder &amp; Card Verification</p>
-              <h2 id="folder-card-modal-title" className="truncate text-base font-black sm:text-lg">Individual Folder · Patient Card Ver 02/02</h2>
-            </div>
-          </div>
-          <button type="button" onClick={onClose} aria-label="Close folder and card" className="rounded-lg p-2 text-slate-300 hover:bg-white/10 hover:text-white">
-            <X size={18} />
-          </button>
-        </header>
-
-        <div className="overflow-y-auto p-4 sm:p-6">
-          <section className="mb-4 rounded-xl border border-teal-100 bg-teal-50/70 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-wide text-teal-800">Individual Folder (FMOH Ver 02/02)</p>
-                <p className="mt-1 text-base font-black text-[#081b33]">{row.fullName}</p>
-              </div>
-              <PatientCardBadge />
-            </div>
-            <dl className="mt-3 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
-              <CardDetail label="MRN" value={row.mrn || folder.mrn} />
-              <CardDetail label="Student ID" value={row.studentId || folder.universityIdNumber} />
-              <CardDetail label="Full Name" value={row.fullName || folder.name} />
-              <CardDetail label="Gender / Age" value={`${row.gender || folder.sex || '—'} / ${row.age ?? folder.age ?? '—'}`} />
-            </dl>
-          </section>
-
-          <section className="space-y-3">
-            <div>
-              <h3 className="text-sm font-black text-[#081b33]">Patient Card (FMOH Ver 02/02)</h3>
-              <p className="mt-1 text-xs text-slate-500">Completed examination record stored in the Individual Folder.</p>
-            </div>
-            <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              <CardDetail label="Chief Complaint & Duration" value={[
-                examination.chiefComplaint || card.chiefComplaint,
-                examination.duration || [examination.durationValue, examination.durationUnit].filter(Boolean).join(' '),
-              ].filter(Boolean).join('\n')} className="sm:col-span-2 lg:col-span-3" />
-              <CardDetail label="Vital Signs — BP" value={bloodPressure} />
-              <CardDetail label="Vital Signs — PR" value={vitals.pulse && `${vitals.pulse} bpm`} />
-              <CardDetail label="Vital Signs — Temperature" value={vitals.temperature && `${vitals.temperature} °C`} />
-              <CardDetail label="Vital Signs — RR" value={vitals.respiratoryRate && `${vitals.respiratoryRate} breaths/min`} />
-              <CardDetail label="Vital Signs — Weight" value={vitals.weight && `${vitals.weight} kg`} />
-              <CardDetail label="Vital Signs — Height" value={vitals.height && `${vitals.height} cm`} />
-              <CardDetail label="Vital Signs — SpO2" value={vitals.spo2 && `${vitals.spo2}%`} />
-              <CardDetail label="Physical Exam — General Appearance" value={examination.generalAppearance || physical.generalAppearance} />
-              <CardDetail label="Physical Exam — HEENT" value={physical.heent} />
-              <CardDetail label="Physical Exam — Chest / Lungs" value={physical.chestLungs} />
-              <CardDetail label="Physical Exam — CVS" value={physical.cvs} />
-              <CardDetail label="Physical Exam — Abdomen" value={physical.abdomen} />
-              <CardDetail label="Physical Exam — Skin / Extremities / CNS" value={physical.skinExtremitiesCns} />
-              <CardDetail label="Other Physical Exam Findings" value={physical.additionalFindings || examination.physicalExamination || card.physicalExamination} className="sm:col-span-2" />
-              <CardDetail label="Clinical Impression" value={examination.clinicalImpression || examination.workingDiagnosis || card.clinicalImpression} className="sm:col-span-2 lg:col-span-3" />
-              <CardDetail label="Main Diagnosis" value={examination.diagnosis || examination.otherDiagnosis || card.diagnosis} />
-              <CardDetail label="HMIS Morbidity Code / Category" value={[examination.hmisDiagnosis || card.hmisDiagnosis, examination.hmisCategory || card.hmisCategory].filter(Boolean).join(' · ')} />
-              <CardDetail label="Treatment / Management Notes" value={treatment} className="sm:col-span-2 lg:col-span-3" />
-              <CardDetail label="Disposition" value={examination.disposition || card.disposition || row.disposition} />
-              <CardDetail label="Follow-Up Date & Instructions" value={[
-                examination.followUpDate || card.followUpDate,
-                examination.followUpInstructions || card.followUpInstructions,
-              ].filter(Boolean).join('\n')} />
-              <CardDetail label="Medical Rest" value={medicalRest} />
-              <CardDetail label="HPI — Onset, Progression, Location & Severity" value={[
-                hpi.onset && `Onset: ${hpi.onset}`,
-                hpi.progression && `Progression: ${hpi.progression}`,
-                hpi.location && `Location: ${hpi.location}`,
-                hpi.severity && `Severity: ${hpi.severity}`,
-                hpi.associatedSymptoms && `Associated symptoms: ${hpi.associatedSymptoms}`,
-                hpi.priorActions && `Prior actions: ${hpi.priorActions}`,
-              ].filter(Boolean).join('\n')} className="sm:col-span-2 lg:col-span-3" />
-            </dl>
-          </section>
-        </div>
-
-        <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-6">
-          <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-white">Close</button>
-          <button
-            type="button"
-            onClick={onReturn}
-            disabled={row.returnStatus === 'returned' || returning}
-            className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2.5 text-xs font-black text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-emerald-700"
-          >
-            {returning ? <RefreshCw size={14} className="animate-spin" /> : row.returnStatus === 'returned' ? <CheckCircle2 size={14} /> : <Send size={14} />}
-            {returning ? 'Returning…' : row.returnStatus === 'returned' ? 'Returned to Card Room' : 'Return to Card Room'}
-          </button>
-        </footer>
-      </section>
-    </div>
+    <StudentFolderCardModal
+      patient={historyState.data?.patient || fallbackPatient}
+      history={historyState.data}
+      historyLoading={historyState.loading}
+      historyError={historyState.error}
+      currentVisitId={row.visitId}
+      apiBase="/api/examination"
+      canAddNotes={false}
+      onClose={onClose}
+      onAction={onReturn}
+      actionLabel={returning
+        ? 'Returning…'
+        : row.returnStatus === 'returned'
+          ? 'Returned to Card Room'
+          : row.returnStatus === 'saved'
+            ? 'Consultation in Progress'
+            : 'Return Folder & Card to Card Room'}
+      actionDisabled={row.returnStatus !== 'ready' || returning}
+    />
   );
 }
 
 export default function FolderCardReturn() {
   const { token } = useAuth();
+  const [focusVisitId] = useState(() => {
+    const visitId = sessionStorage.getItem('folder-card-return-focus-visit') || '';
+    if (visitId) sessionStorage.removeItem('folder-card-return-focus-visit');
+    return visitId;
+  });
+  const [focusFolderOpened, setFocusFolderOpened] = useState(false);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('ready');
+  const [statusFilter, setStatusFilter] = useState(() => (focusVisitId ? 'all' : 'ready'));
   const [queue, setQueue] = useState([]);
   const [transfers, setTransfers] = useState([]);
   const [eventRows, setEventRows] = useState([]);
@@ -477,11 +415,12 @@ export default function FolderCardReturn() {
   }, [toast]);
 
   const rows = useMemo(
-    () => mergeRows(queue, transfers, eventRows, optimisticTransfers),
-    [queue, transfers, eventRows, optimisticTransfers],
+    () => mergeRows(queue, transfers, eventRows, optimisticTransfers, focusVisitId),
+    [queue, transfers, eventRows, optimisticTransfers, focusVisitId],
   );
   const counts = useMemo(() => ({
     ready: rows.filter((row) => row.returnStatus === 'ready').length,
+    saved: rows.filter((row) => row.returnStatus === 'saved').length,
     returned: rows.filter((row) => row.returnStatus === 'returned').length,
     all: rows.length,
   }), [rows]);
@@ -492,6 +431,7 @@ export default function FolderCardReturn() {
         .some((value) => String(value || '').toLocaleLowerCase().includes(needle));
       const matchesStatus = statusFilter === 'all'
         || (statusFilter === 'ready' && row.returnStatus === 'ready')
+        || (statusFilter === 'saved' && row.returnStatus === 'saved')
         || (statusFilter === 'returned' && row.returnStatus === 'returned');
       return matchesSearch && matchesStatus;
     });
@@ -499,6 +439,16 @@ export default function FolderCardReturn() {
   const selectedRow = selectedFolder
     ? rows.find((row) => row.key === selectedFolder.key) || selectedFolder
     : null;
+
+  useEffect(() => {
+    if (!focusVisitId || focusFolderOpened) return;
+    const focusedRow = rows.find((row) => row.visitId === focusVisitId);
+    if (!focusedRow) return;
+    void Promise.resolve().then(() => {
+      setSelectedFolder(focusedRow);
+      setFocusFolderOpened(true);
+    });
+  }, [focusFolderOpened, focusVisitId, rows]);
 
   const returnToCardRoom = async (row) => {
     if (row.returnStatus !== 'ready' || !row.visitId || !row.patientRecordId || !token) {
@@ -570,6 +520,7 @@ export default function FolderCardReturn() {
 
   const filterTabs = [
     ['ready', 'Ready to Return', counts.ready],
+    ...(counts.saved ? [['saved', 'Saved / In Consultation', counts.saved]] : []),
     ['returned', 'Returned', counts.returned],
     ['all', 'All', counts.all],
   ];
@@ -672,11 +623,11 @@ export default function FolderCardReturn() {
                       <button
                         type="button"
                         onClick={() => void returnToCardRoom(row)}
-                        disabled={row.returnStatus === 'returned' || returningKeys.has(row.key)}
+                        disabled={row.returnStatus !== 'ready' || returningKeys.has(row.key)}
                         className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-2.5 py-2 text-[10px] font-black leading-4 text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-emerald-700"
                       >
                         {returningKeys.has(row.key) ? <RefreshCw size={13} className="animate-spin" /> : row.returnStatus === 'returned' ? <CheckCircle2 size={13} /> : <Send size={13} />}
-                        {returningKeys.has(row.key) ? 'Returning…' : row.returnStatus === 'returned' ? 'Returned to Card Room' : 'Return to Card Room'}
+                        {returningKeys.has(row.key) ? 'Returning…' : row.returnStatus === 'returned' ? 'Returned to Card Room' : row.returnStatus === 'saved' ? 'Consultation in Progress' : 'Return Folder & Card to Card Room'}
                       </button>
                     </div>
                   </td>
@@ -723,11 +674,11 @@ export default function FolderCardReturn() {
                 <button
                   type="button"
                   onClick={() => void returnToCardRoom(row)}
-                  disabled={row.returnStatus === 'returned' || returningKeys.has(row.key)}
+                  disabled={row.returnStatus !== 'ready' || returningKeys.has(row.key)}
                   className="inline-flex items-center justify-center gap-2 rounded-lg bg-teal-700 px-3 py-2.5 text-xs font-black text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-emerald-700"
                 >
                   {returningKeys.has(row.key) ? <RefreshCw size={14} className="animate-spin" /> : row.returnStatus === 'returned' ? <CheckCircle2 size={14} /> : <Send size={14} />}
-                  {returningKeys.has(row.key) ? 'Returning…' : row.returnStatus === 'returned' ? 'Returned to Card Room' : 'Return to Card Room'}
+                  {returningKeys.has(row.key) ? 'Returning…' : row.returnStatus === 'returned' ? 'Returned to Card Room' : row.returnStatus === 'saved' ? 'Consultation in Progress' : 'Return Folder & Card to Card Room'}
                 </button>
               </div>
             </article>
@@ -755,6 +706,7 @@ export default function FolderCardReturn() {
       )}
       {selectedRow && (
         <FolderCardModal
+          key={selectedRow.key}
           row={selectedRow}
           onClose={() => setSelectedFolder(null)}
           onReturn={() => void returnToCardRoom(selectedRow)}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { ChevronDown, Mail, Menu, Phone, ShieldPlus, UserRound, X } from 'lucide-react';
+import { ChevronDown, Mail, Menu, Phone, UserRound, X } from 'lucide-react';
+import MauClinicLogo from '../MauClinicLogo.jsx';
 
 const departments = [
   { label: 'Card Room', id: 'department-card-room', href: '/departments/card-room' },
@@ -87,9 +88,7 @@ export default function Navbar() {
             className="flex min-w-0 items-center gap-3"
             aria-label="Mekdela Amba University Clinic home"
           >
-            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-blue-700 text-white">
-              <ShieldPlus size={27} aria-hidden="true" />
-            </span>
+            <MauClinicLogo className="h-12 w-12 rounded-xl border border-slate-200 bg-white p-1" />
             <span className="min-w-0 leading-tight">
               <span className="block truncate text-sm font-bold text-[#102f5e] sm:text-base">
                 Mekdela Amba University

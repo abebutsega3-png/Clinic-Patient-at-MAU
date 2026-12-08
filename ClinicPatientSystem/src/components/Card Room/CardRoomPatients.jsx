@@ -12,7 +12,8 @@ import {
 import { io } from 'socket.io-client';
 import { useAuth } from '../context/AuthContext.jsx';
 import { fetchCardRoomSettings } from '../../services/cardRoomSettingsApi.js';
-import mauLogo from '../../assets/image8.png';
+import IndividualFolderPaper from '../IndividualFolderPaper.jsx';
+import { getPatientCardNoteRows } from '../../utils/patientCardNotes.js';
 
 const dateLabel = (value) => {
   if (!value) return 'Not recorded';
@@ -24,6 +25,18 @@ const dateLabel = (value) => {
     year: '2-digit',
     timeZone: 'Africa/Addis_Ababa',
   }).format(date);
+};
+
+const isValidPatientCardDate = (value) => {
+  const match = /^(\d{2})\/(\d{2})\/(\d{2})$/.exec(value);
+  if (!match) return false;
+  const day = Number(match[1]);
+  const month = Number(match[2]);
+  const year = 2000 + Number(match[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return parsed.getUTCFullYear() === year
+    && parsed.getUTCMonth() === month - 1
+    && parsed.getUTCDate() === day;
 };
 
 const errorMessage = async (response) => {
@@ -55,25 +68,12 @@ const isFolderRoutable = (status) =>
     'With Emergency Room',
   ].includes(status);
 
-function FolderDocumentLogo() {
-  const [logoError, setLogoError] = useState(false);
-
-  return logoError ? (
-    <span className="inline-flex h-20 w-20 items-center justify-center rounded-full border border-slate-400 text-sm font-black text-slate-700">MAU</span>
-  ) : (
-    <img
-      src={mauLogo}
-      alt="Mekdela Amba University Logo"
-      onError={() => setLogoError(true)}
-      className="h-20 w-20 object-contain"
-    />
-  );
-}
-
 function ReturningFolderCardModal({
   patient,
   history,
+  token,
   clinicalRecordsRestricted,
+  canAddClinicalNotes,
   onClose,
   onPrint,
   onRoute,
@@ -82,6 +82,12 @@ function ReturningFolderCardModal({
   routing,
   routeError,
 }) {
+  const [encounterHistory, setEncounterHistory] = useState(history);
+  const [clinicalNote, setClinicalNote] = useState('');
+  const [clinicalNoteDate, setClinicalNoteDate] = useState(() => dateLabel(new Date()));
+  const [clinicalNoteSaving, setClinicalNoteSaving] = useState(false);
+  const [clinicalNoteError, setClinicalNoteError] = useState('');
+  const [clinicalNoteNotice, setClinicalNoteNotice] = useState('');
   const fullName = titleCase(patient.fullName || [
     patient.firstName,
     patient.fatherName,
@@ -98,28 +104,56 @@ function ReturningFolderCardModal({
           year: 'numeric',
           timeZone: 'Africa/Addis_Ababa',
         }).format(new Date(patient.dateOfBirth))} E.C.`
-      : 'Not recorded';
-  const coverDetails = [
-    ['Name of Facility', patient.facilityName || 'MAU Campus Student Clinic'],
-    ['Medical Record Number', patient.patientId],
-    ['Date of Registration', dateLabel(patient.dateOfRegistration || patient.createdAt)],
-    ['Name', titleCase(patient.firstName)],
-    ["Father's Name", titleCase(patient.fatherName)],
-    ["Grand Father's Name", titleCase(patient.grandfatherName)],
-    ['Sex', titleCase(patient.sex)],
-    ['Date of Birth E.C.', dateOfBirth],
-    ['Age', patient.age == null ? '' : `${patient.age} years`],
-    ['Region', patient.region],
-    ['Woreda / Subcity', patient.woredaSubcity || patient.woreda],
-    ['Kebele', patient.kebele],
-    ['Department', departmentLabel(patient.academicDepartment)],
-    ['ID.no.', patient.universityIdNumber],
-    ['Phone Number', patient.phoneNumber],
-  ];
-  const chronologicalHistory = [...history].sort(
+      : '';
+  const chronologicalHistory = [...encounterHistory].sort(
     (first, second) => new Date(first.visitDate || first.encounterDate || 0)
       - new Date(second.visitDate || second.encounterDate || 0)
   );
+  const latestEncounter = [...chronologicalHistory].reverse().find((visit) =>
+    visit.id && !String(visit.id).startsWith('legacy-')
+  );
+  const saveClinicalNote = async (event) => {
+    event.preventDefault();
+    const note = clinicalNote.trim();
+    if (!note || !latestEncounter?.id || clinicalNoteSaving) return;
+    if (!isValidPatientCardDate(clinicalNoteDate)) {
+      setClinicalNoteError('Enter the date in DD/MM/YY format.');
+      return;
+    }
+
+    setClinicalNoteSaving(true);
+    setClinicalNoteError('');
+    setClinicalNoteNotice('');
+    try {
+      const response = await fetch(`/api/card-room/patients/${encodeURIComponent(patient.id)}/clinical-notes`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ note, noteDate: clinicalNoteDate, visitId: latestEncounter.id }),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result?.success || !result.data?.visitId || !result.data?.note) {
+        throw new Error(result?.message || `Unable to save the clinical note (${response.status}).`);
+      }
+
+      setEncounterHistory((existingHistory) => existingHistory.map((visit) =>
+        String(visit.id) === String(result.data.visitId)
+          ? {
+              ...visit,
+              folderNotes: [...(Array.isArray(visit.folderNotes) ? visit.folderNotes : []), result.data.note],
+            }
+          : visit
+      ));
+      setClinicalNote('');
+      setClinicalNoteNotice(result.message || 'Clinical note saved to the Patient Card.');
+    } catch (saveError) {
+      setClinicalNoteError(saveError.message || 'Unable to save the clinical note.');
+    } finally {
+      setClinicalNoteSaving(false);
+    }
+  };
   const folderRoutable = isFolderRoutable(patient.folderStatus);
   const activeVisit = patient.activeVisit || patient.activeQueue;
 
@@ -149,25 +183,28 @@ function ReturningFolderCardModal({
         </header>
 
         <div className="space-y-4">
-          <section className="returning-modal-print-folder mx-auto w-full max-w-3xl border-2 border-slate-700 bg-[#fffdf7] p-4 text-slate-950 shadow-sm sm:p-7">
-            <header className="border-b border-slate-500 pb-4 text-center">
-              <div className="mb-1 flex justify-center">
-                <FolderDocumentLogo />
-              </div>
-              <h3 className="text-sm font-extrabold tracking-wide sm:text-base">MEKDELA AMBA UNIVERSITY</h3>
-              <p className="mt-2 text-lg font-black tracking-wide text-slate-900">INDIVIDUAL FOLDER</p>
-              <p className="mt-1 text-[10px] font-semibold text-slate-600">FMOH ver 02/02</p>
-            </header>
-            <dl className="mt-3 grid gap-x-8 sm:grid-cols-2">
-              {coverDetails.map(([label, value]) => (
-                <div key={label} className="flex min-h-11 min-w-0 items-end gap-2 border-b border-slate-500 py-2">
-                  <dt className="shrink-0 text-[9px] font-semibold uppercase text-slate-700 sm:text-[10px]">{label}</dt>
-                  <dd className="min-w-0 flex-1 break-words text-xs font-semibold text-slate-950 sm:text-sm">{value || ''}</dd>
-                </div>
-              ))}
-            </dl>
-            <p className="mt-5 text-right text-[9px] font-bold tracking-wide">FMOH ver 02/02</p>
-          </section>
+          <IndividualFolderPaper
+            className="returning-modal-print-folder mx-auto w-full max-w-3xl"
+            facilityName={patient.facilityName || 'MAU Campus Student Clinic'}
+            registrationDate={patient.dateOfRegistration || patient.createdAt ? dateLabel(patient.dateOfRegistration || patient.createdAt) : ''}
+            medicalRecordNumber={patient.patientId}
+            firstName={titleCase(patient.firstName) || fullName}
+            fatherName={titleCase(patient.fatherName)}
+            grandfatherName={titleCase(patient.grandfatherName)}
+            sex={titleCase(patient.sex)}
+            dobDay={patient.dobDay}
+            dobMonth={patient.dobMonth}
+            dobYear={patient.dobYear}
+            dateOfBirth={dateOfBirth}
+            age={patient.age == null ? '' : `${patient.age} years`}
+            address={patient.address}
+            region={patient.region}
+            woredaSubcity={patient.woredaSubcity || patient.woreda}
+            department={departmentLabel(patient.academicDepartment)}
+            kebele={patient.kebele}
+            studentIdNumber={patient.universityIdNumber}
+            phoneNumber={patient.phoneNumber}
+          />
 
           <section className="returning-modal-print-card mx-auto w-full max-w-3xl border border-slate-700 bg-[#fffdf7] p-3 text-slate-950 shadow-sm sm:p-5">
             <header className="border-b border-slate-600 pb-2 text-center">
@@ -189,13 +226,8 @@ function ReturningFolderCardModal({
               ))}
             </dl>
 
-            {clinicalRecordsRestricted && (
-              <p className="returning-no-print mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-                Encounter dates remain visible. Clinical notes, diagnoses, and treatment details require clinical-record access.
-              </p>
-            )}
             <div className="mt-3 overflow-x-auto">
-              <table className="w-full min-w-[480px] border-collapse text-left">
+              <table className="w-full table-fixed border-collapse text-left">
                 <thead>
                   <tr>
                     <th className="w-[20%] border border-slate-600 px-2 py-1.5 text-[9px] font-bold text-slate-800">Date<br />(DD/MM/YY)</th>
@@ -203,51 +235,90 @@ function ReturningFolderCardModal({
                   </tr>
                 </thead>
                 <tbody>
-                  {chronologicalHistory.length ? chronologicalHistory.map((visit) => (
-                    <tr key={visit.id} className="break-inside-avoid align-top">
-                      <td className="whitespace-nowrap border border-slate-500 px-2 py-2 text-[10px] font-semibold">
-                        {dateLabel(visit.visitDate || visit.encounterDate)}
-                      </td>
-                      <td className="border border-slate-500 px-2 py-2">
-                        {clinicalRecordsRestricted ? (
-                          <span className="text-[10px] text-slate-500">Clinical details restricted</span>
-                        ) : (
-                          <dl className="space-y-1">
-                            {[
-                              ['Main Dx', visit.mainDx || visit.diagnosis],
-                              ['Other Dx', visit.otherDiagnosis],
-                              ['Treatment', visit.treatment],
-                              ['HMIS Dx', visit.hmisDx || visit.hmisDiagnosis],
-                            ].map(([label, value]) => (
-                              <div key={label} className="min-w-0">
-                                <dt className="inline text-[8px] font-bold text-slate-600">{label}: </dt>
-                                <dd className="inline whitespace-pre-wrap break-words text-[9px] font-semibold uppercase text-slate-900">{value || '—'}</dd>
-                              </div>
-                            ))}
-                            {(visit.chiefComplaint || visit.encounterNotes) && (
-                              <div>
-                                <dt className="inline text-[8px] font-bold text-slate-600">Clinical Notes: </dt>
-                                <dd className="inline whitespace-pre-wrap break-words text-[9px] font-medium uppercase text-slate-900">{visit.encounterNotes || visit.chiefComplaint}</dd>
-                              </div>
-                            )}
-                          </dl>
-                        )}
-                      </td>
-                    </tr>
-                  )) : (
+                  {chronologicalHistory.length ? chronologicalHistory.flatMap((visit) => {
+                    const noteRows = getPatientCardNoteRows(visit)
+                      .filter((row) => !clinicalRecordsRestricted || row.kind === 'folder');
+                    const rows = noteRows.length
+                      ? noteRows
+                      : [{ id: `${visit.id}-empty-note`, date: visit.visitDate || visit.encounterDate, note: '' }];
+                    return rows.map((row) => (
+                      <tr key={row.id} className="break-inside-avoid align-top">
+                        <td className="whitespace-nowrap border border-slate-500 px-2 py-2 text-[10px] font-semibold">
+                          {dateLabel(row.date)}
+                        </td>
+                        <td className="border border-slate-500 px-2 py-2">
+                          <p className="whitespace-pre-wrap break-words text-[10px] text-slate-900">{row.note}</p>
+                        </td>
+                      </tr>
+                    ));
+                  }) : (
                     <tr>
                       <td className="border border-slate-500 px-2 py-2 text-[10px] text-slate-600" />
                       <td className="border border-slate-500 px-2 py-2 text-[9px] text-slate-500">
-                        {clinicalRecordsRestricted ? 'Clinical details restricted.' : 'No Patient Card encounters have been recorded in this folder.'}
+                        {!clinicalRecordsRestricted && 'No Patient Card encounters have been recorded in this folder.'}
                       </td>
                     </tr>
                   )}
-                  {Array.from({ length: Math.max(0, 7 - chronologicalHistory.length) }, (_, index) => (
-                    <tr key={`blank-note-${index}`}>
-                      <td className="h-7 border border-slate-500 px-2" aria-label="Blank encounter date line" />
-                      <td className="h-7 border border-slate-500 px-2" aria-label="Blank encounter note line" />
+                  {canAddClinicalNotes && (
+                    <tr className="align-top">
+                      <td className="border border-slate-500 px-2 py-2">
+                        <label htmlFor="returning-patient-card-note-date" className="sr-only">Date (DD/MM/YY)</label>
+                        <input
+                          id="returning-patient-card-note-date"
+                          value={clinicalNoteDate}
+                          onChange={(event) => {
+                            setClinicalNoteDate(event.target.value);
+                            setClinicalNoteError('');
+                          }}
+                          inputMode="numeric"
+                          maxLength={8}
+                          placeholder="DD/MM/YY"
+                          aria-label="Date (DD/MM/YY)"
+                          className="w-full min-w-0 border-0 bg-transparent px-0 py-1 text-[10px] font-semibold text-slate-900 outline-none focus:ring-0"
+                        />
+                      </td>
+                      <td className="border border-slate-500 p-0">
+                        <form onSubmit={saveClinicalNote} className="p-2">
+                          <label htmlFor="returning-patient-card-note" className="sr-only">Clinical / Encounter Notes</label>
+                          <textarea
+                            id="returning-patient-card-note"
+                            value={clinicalNote}
+                            onChange={(event) => {
+                              setClinicalNote(event.target.value);
+                              setClinicalNoteError('');
+                              setClinicalNoteNotice('');
+                            }}
+                            rows={7}
+                            maxLength={5000}
+                            placeholder="Type clinical / encounter notes here..."
+                            style={{
+                              lineHeight: '1.65rem',
+                              backgroundImage: 'linear-gradient(to bottom, transparent calc(100% - 1px), #cbd5e1 1px)',
+                              backgroundSize: '100% 1.65rem',
+                            }}
+                            className="w-full resize-y border-0 bg-transparent px-2 py-0 text-[10px] text-slate-900 outline-none focus:ring-0"
+                          />
+                          <div className="returning-no-print flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-2 pt-2">
+                            <div className="min-w-0">
+                              {clinicalNoteError && <p role="alert" className="text-[10px] text-rose-700">{clinicalNoteError}</p>}
+                              {clinicalNote.trim() && !isValidPatientCardDate(clinicalNoteDate) && !clinicalNoteError && (
+                                <p role="alert" className="text-[10px] text-rose-700">Enter the date in DD/MM/YY format.</p>
+                              )}
+                              {clinicalNoteNotice && <p role="status" className="text-[10px] text-teal-800">{clinicalNoteNotice}</p>}
+                              {!latestEncounter?.id && <p className="text-[10px] text-amber-800">Save this note with Check In &amp; Route.</p>}
+                            </div>
+                            <button
+                              type="submit"
+                              disabled={!clinicalNote.trim() || !latestEncounter?.id || clinicalNoteSaving}
+                              className="rounded bg-teal-700 px-3 py-1.5 text-[10px] font-bold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {clinicalNoteSaving ? 'Saving…' : 'Save note'}
+                            </button>
+                          </div>
+                        </form>
+                      </td>
                     </tr>
-                  ))}
+                  )}
                 </tbody>
               </table>
             </div>
@@ -280,7 +351,14 @@ function ReturningFolderCardModal({
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
-                  void onRoute();
+                  if (clinicalNote.trim() && !isValidPatientCardDate(clinicalNoteDate)) {
+                    setClinicalNoteError('Enter the date in DD/MM/YY format.');
+                    return;
+                  }
+                  void onRoute({
+                    patientCardNote: clinicalNote.trim(),
+                    patientCardNoteDate: clinicalNoteDate,
+                  });
                 }}
                 className="grid flex-1 gap-3 sm:grid-cols-[minmax(0,1fr)_auto]"
               >
@@ -291,7 +369,7 @@ function ReturningFolderCardModal({
                     <option>Emergency Room</option>
                   </select>
                 </label>
-                <button type="submit" disabled={routing} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50">
+                <button type="submit" disabled={routing || clinicalNoteSaving || Boolean(clinicalNote.trim() && !isValidPatientCardDate(clinicalNoteDate))} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50">
                   {routing ? <RefreshCw size={15} className="animate-spin" aria-hidden="true" /> : <ArrowRight size={15} aria-hidden="true" />}
                   {routing ? 'Routing…' : 'Check In & Route'}
                 </button>
@@ -466,7 +544,7 @@ export default function CardRoomPatients() {
     setRouteError('');
   };
 
-  const routePatient = async () => {
+  const routePatient = async ({ patientCardNote = '', patientCardNoteDate = '' } = {}) => {
     if (!selectedPatient || routing) return;
     const patientId = selectedPatient.id;
     const studentName = titleCase(selectedPatient.fullName || [
@@ -485,7 +563,10 @@ export default function CardRoomPatients() {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ destinationRoom: destination }),
+        body: JSON.stringify({
+          destinationRoom: destination,
+          ...(patientCardNote ? { patientCardNote, patientCardNoteDate } : {}),
+        }),
       });
       const result = await response.json().catch(() => ({}));
       if (response.status === 409 && (result.hasActiveVisit || result.activeQueue || result.activeVisit || result.folderStatus)) {
@@ -551,6 +632,12 @@ export default function CardRoomPatients() {
   return (
     <div className="mx-auto max-w-7xl space-y-4" data-print-target={printTarget}>
       <style>{`
+        .returning-modal-print-card,
+        .returning-modal-print-card * {
+          font-family: "Times New Roman", Times, serif !important;
+          font-size: 12pt !important;
+        }
+
         @media print {
           @page { size: A4 portrait; margin: 10mm; }
           body * { visibility: hidden !important; }
@@ -731,7 +818,9 @@ export default function CardRoomPatients() {
         <ReturningFolderCardModal
           patient={selectedPatient}
           history={history}
+          token={token}
           clinicalRecordsRestricted={Boolean(selectedPatient.clinicalRecordsRestricted)}
+          canAddClinicalNotes={Boolean(selectedPatient.canAddClinicalNotes)}
           onClose={() => setFolderModalOpen(false)}
           onPrint={() => printSection('folder-card')}
           onRoute={routePatient}
