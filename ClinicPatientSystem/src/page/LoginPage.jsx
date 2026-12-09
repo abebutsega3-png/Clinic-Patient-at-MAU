@@ -61,6 +61,9 @@ export default function LoginPage() {
       const hasRole = (...roleNames) => userRoles.some((userRole) => (
         roleNames.some((roleName) => userRole.includes(roleName))
       ));
+      const isLaboratoryUser = userRoles.some((userRole) => (
+        userRole.includes('lab') || userRole.includes('laboratory')
+      ));
       const activeRole = String(result.user.activeRole || result.user.role || '')
         .trim()
         .toLowerCase()
@@ -80,6 +83,8 @@ export default function LoginPage() {
         navigate('/clinic-head/store-requisitions', { replace: true });
       } else if (hasRole('pharmacist', 'drug store manager', 'dispensary room')) {
         navigate('/dispensary', { replace: true });
+      } else if (isLaboratoryUser) {
+        navigate('/laboratory-room', { replace: true });
       } else if (hasRole('emergency staff', 'emergency room')) {
         navigate('/emergency-room/staff', { replace: true });
       } else if (

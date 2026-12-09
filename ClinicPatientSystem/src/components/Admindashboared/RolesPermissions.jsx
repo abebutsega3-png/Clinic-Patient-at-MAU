@@ -1394,6 +1394,24 @@ const RolesPermissions = () => {
                           </button>
                         );
                       })}
+                      {newRoleForm.displayName.trim() && (
+                        <button
+                          type="button"
+                          aria-pressed={newRoleTemplate === '__custom_role__'}
+                          aria-label={`Configure ${newRoleForm.displayName.trim()} with manual permissions`}
+                          onClick={() => {
+                            setNewRolePermissions([]);
+                            setNewRoleTemplate('__custom_role__');
+                          }}
+                          className={`relative flex min-h-14 flex-col items-center justify-center gap-1 rounded-md border px-1.5 py-2 text-center transition hover:-translate-y-0.5 hover:shadow-sm ${newRoleTemplate === '__custom_role__' ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-200' : 'border-slate-200 bg-white hover:border-slate-300'}`}
+                          title={`Configure ${newRoleForm.displayName.trim()} permissions manually`}
+                        >
+                          <span className="flex h-6 w-6 items-center justify-center rounded bg-blue-600 text-white">
+                            <UserRound size={14} aria-hidden="true" />
+                          </span>
+                          <span className="text-[9px] font-semibold leading-tight text-slate-700">{newRoleForm.displayName.trim()}</span>
+                        </button>
+                      )}
                     </div>
                     <p className="mt-2 text-[10px] text-slate-500">
                       No template selected? Permissions start unchecked. System Admin is a separate privileged role and is not available as a template.

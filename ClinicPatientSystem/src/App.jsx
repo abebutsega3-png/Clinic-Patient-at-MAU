@@ -69,6 +69,7 @@ import CardRoomVisits from './components/Card Room/CardRoomVisits.jsx';
 import RequestsAndProcurement from './components/Card Room/RequestsAndProcurement.jsx';
 import DispensaryRoomSidebar from './components/Dispensary Room/Dispensary Room Sidebar.jsx';
 import DispensaryNavbar from './components/Dispensary Room/Dispensary Navbar.jsx';
+import LaboratoryRoom from './components/Laboratory Room/LaboratoryRoom.jsx';
 import DispensaryDashboard from './components/Dispensary Room/Dispensary Dashboard.jsx';
 import DispensaryInventory from './components/Dispensary Room/DispensaryInventory.jsx';
 import PrescriptionsDispensing from './components/Dispensary Room/Prescriptions & Dispensing.jsx';
@@ -110,6 +111,32 @@ function DispensaryLayout() {
       </div>
     </div>
   );
+}
+
+function LaboratoryLayout() {
+  const { user, token } = useAuth();
+  const location = useLocation();
+  const roles = [
+    user?.activeRole,
+    user?.role,
+    ...(Array.isArray(user?.roles) ? user.roles : []),
+    user?.position,
+    user?.department,
+  ]
+    .filter(Boolean)
+    .map((role) => String(role).trim().toLowerCase().replace(/[_-]+/g, ' '));
+
+  if (!user || !token) {
+    return <Navigate to="/login" replace state={{ from: location }} />;
+  }
+  if (user.mustChangePassword) {
+    return <Navigate to="/change-password" replace />;
+  }
+  if (!roles.some((role) => role.includes('lab') || role.includes('laboratory'))) {
+    return <Navigate to="/" replace />;
+  }
+
+  return <Outlet />;
 }
 
 function MyAttendancePage() {
@@ -246,6 +273,14 @@ function App() {
         <Route path="/examination-room/folder-return" element={<ExaminationRoom />} />
         <Route path="/examination-room/folders-return" element={<ExaminationRoom />} />
         <Route path="/injection-dressing" element={<InjectionDressingRoom />} />
+        <Route path="/laboratory-room" element={<LaboratoryLayout />}>
+          <Route index element={<LaboratoryRoom key="laboratory-dashboard" initialPage="Dashboard" />} />
+          <Route path="requests" element={<LaboratoryRoom key="laboratory-requests" initialPage="Lab Requests" />} />
+          <Route path="results" element={<LaboratoryRoom key="laboratory-results" initialPage="In Progress" />} />
+          <Route path="logbook" element={<LaboratoryRoom key="laboratory-logbook" initialPage="Completed Results" />} />
+          <Route path="report" element={<LaboratoryRoom key="laboratory-report" initialPage="Lab Report" />} />
+        </Route>
+        <Route path="/laboratory" element={<Navigate to="/laboratory-room" replace />} />
         <Route path="/admin" element={<AdminLayout />}>
           <Route index element={<AdminDashboard />} />
           <Route path="users" element={<UserManagement />} />

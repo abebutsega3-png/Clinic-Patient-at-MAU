@@ -816,6 +816,8 @@ export const getExaminationLabRequests = async (req, res) => {
       req.user?.activeRole,
       req.user?.role,
       ...(Array.isArray(req.user?.roles) ? req.user.roles : []),
+      req.user?.position,
+      req.user?.department,
     ].map((role) => String(role || '').toLowerCase());
     const isLabStaff = roles.some((role) => role.includes('lab'));
     const { start, end } = getClinicDayBounds();
@@ -826,10 +828,122 @@ export const getExaminationLabRequests = async (req, res) => {
       'Results Ready',
     ]);
 
-    const rawVisits = await prisma.clinicVisit.findMany({
-      orderBy: { visitDate: 'desc' },
-      take: 300,
-    });
+    if (req.query?.history === 'true') {
+      const fromValue = trimString(req.query?.from, 10);
+      const toValue = trimString(req.query?.to, 10);
+      const isClinicDate = (value) => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+        const parsed = new Date(`${value}T00:00:00+03:00`);
+        return !Number.isNaN(parsed.getTime()) && getClinicDateKey(parsed) === value;
+      };
+      if (!isClinicDate(fromValue) || !isClinicDate(toValue)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Provide valid from and to dates for the laboratory history.',
+        });
+      }
+
+      const historyStart = new Date(`${fromValue}T00:00:00+03:00`);
+      const historyEnd = new Date(`${toValue}T00:00:00+03:00`);
+      if (historyEnd < historyStart) {
+        return res.status(400).json({
+          success: false,
+          message: 'The laboratory history end date must be on or after the start date.',
+        });
+      }
+      historyEnd.setTime(historyEnd.getTime() + 24 * 60 * 60 * 1000);
+
+      const historicalVisits = await prisma.clinicVisit.findMany({
+        where: {
+          visitDate: { gte: historyStart, lt: historyEnd },
+          ...(department && !isLabStaff ? { department } : {}),
+        },
+        orderBy: { visitDate: 'desc' },
+        select: {
+          id: true,
+          visitId: true,
+          patientId: true,
+          patientName: true,
+          visitDate: true,
+          department: true,
+          emergency: true,
+          priority: true,
+          examination: true,
+          patient: {
+            select: {
+              cardNumber: true,
+              fullName: true,
+              age: true,
+              sex: true,
+            },
+          },
+        },
+      });
+
+      const shapedHistory = historicalVisits.flatMap((visit) => {
+        const examination = visit.examination && typeof visit.examination === 'object'
+          ? visit.examination
+          : {};
+        const labRequests = Array.isArray(examination.labRequests)
+          ? examination.labRequests
+          : [];
+        if (!labRequests.length) return [];
+
+        const patientRecordId = visit.patient
+          ? {
+              cardNumber: visit.patient.cardNumber || '',
+              fullName: visit.patient.fullName || '',
+              age: visit.patient.age ?? null,
+              sex: visit.patient.sex || '',
+            }
+          : null;
+        return [{
+          id: String(visit.id),
+          _id: String(visit.id),
+          visitId: visit.visitId || String(visit.id),
+          patientId: visit.patientId,
+          patientName: patientRecordId?.fullName || visit.patientName,
+          patientRecordId,
+          visitDate: visit.visitDate,
+          department: visit.department,
+          emergency: visit.emergency,
+          priority: visit.priority,
+          examination: {
+            labRequests,
+            labRequestNumber: examination.labRequestNumber || '',
+            labStatus: examination.labStatus || '',
+            labRequestedBy: examination.labRequestedBy || '',
+            labRequestedAt: examination.labRequestedAt || null,
+            labTestedBy: examination.labTestedBy || '',
+            labTechnicianSignature: examination.labTechnicianSignature || '',
+            labEnteredAt: examination.labEnteredAt || null,
+            labTechnicianNotes: examination.labTechnicianNotes || '',
+            labDateOfReport: examination.labDateOfReport || null,
+            labResultReadyAt: examination.labResultReadyAt || null,
+            labApprovedBy: examination.labApprovedBy || '',
+            labReviewedAt: examination.labReviewedAt || null,
+            labApprovedAt: examination.labApprovedAt || null,
+          },
+        }];
+      });
+
+      return res.status(200).json({ success: true, data: shapedHistory });
+    }
+
+    const [recentVisits, todayUpdatedVisits] = await Promise.all([
+      prisma.clinicVisit.findMany({
+        orderBy: { visitDate: 'desc' },
+        take: 300,
+      }),
+      prisma.clinicVisit.findMany({
+        where: { updatedAt: { gte: start, lt: end } },
+        orderBy: { updatedAt: 'desc' },
+        take: 300,
+      }),
+    ]);
+    const rawVisits = [...new Map(
+      [...recentVisits, ...todayUpdatedVisits].map((visit) => [String(visit.id), visit]),
+    ).values()];
 
     const matchingVisits = rawVisits.filter((v) => {
       if (department && !isLabStaff && v.department !== department) return false;
@@ -841,7 +955,11 @@ export const getExaminationLabRequests = async (req, res) => {
       const isToday = vDate >= start && vDate < end;
       const hasActiveHeaderStatus = activeLabStatuses.has(exam.labStatus);
       const hasActiveItemStatus = labRequests.some((item) => activeLabStatuses.has(item?.status));
-      return hasActiveHeaderStatus || hasActiveItemStatus || isToday;
+      const approvedAt = new Date(exam.labApprovedAt || exam.labReviewedAt || '');
+      const completedToday = exam.labStatus === 'Reviewed'
+        && approvedAt >= start
+        && approvedAt < end;
+      return hasActiveHeaderStatus || hasActiveItemStatus || isToday || completedToday;
     });
 
     const { hydratedVisits } = await hydrateQueueAndVisits(
@@ -1767,12 +1885,14 @@ export const saveExaminationDraft = async (req, res) => {
       });
     }
     if (Array.isArray(savedVisit.examination?.labRequests) && savedVisit.examination.labRequests.length) {
-      req.app?.get?.('io')?.emit('lab:order-created', {
+      const labRequestPayload = {
         visitId: String(savedVisit.id),
         queueId: String(savedVisit.queueEntry || ''),
         patientId: String(savedVisit.patientId || ''),
         labRequests: savedVisit.examination.labRequests,
-      });
+      };
+      io?.emit('lab:order-created', labRequestPayload);
+      io?.emit('lab:request:created', labRequestPayload);
     }
     if (Array.isArray(savedVisit.examination?.injectionDressingOrders) &&
       savedVisit.examination.injectionDressingOrders.length) {
@@ -2493,7 +2613,10 @@ export const updateLabProcessingStatus = async (req, res) => {
       entityId: String(savedVisit.id),
       details: `${transition.message} Visit ${savedVisit.visitId || savedVisit.patientId}.`,
     });
-    req.app?.get?.('io')?.emit('clinic:lab-updated', { visitId: String(savedVisit.id) });
+    const io = req.app?.get?.('io');
+    const payload = { visitId: String(savedVisit.id) };
+    io?.emit('clinic:lab-updated', payload);
+    io?.emit('lab:request:updated', payload);
     return res.status(200).json({
       success: true,
       message: transition.message,
@@ -2592,11 +2715,14 @@ export const saveLabResults = async (req, res) => {
       entityId: String(savedVisit.id),
       details: `Saved laboratory results for visit ${savedVisit.visitId || savedVisit.patientId}.`,
     });
-    req.app?.get?.('io')?.emit('clinic:lab-updated', { visitId: String(savedVisit.id) });
-    req.app?.get?.('io')?.emit('lab:result-ready', {
+    const io = req.app?.get?.('io');
+    const payload = {
       visitId: String(savedVisit.id),
       patientId: String(savedVisit.patientId || ''),
-    });
+    };
+    io?.emit('clinic:lab-updated', payload);
+    io?.emit('lab:request:updated', payload);
+    io?.emit('lab:result-ready', payload);
     return res.status(200).json({
       success: true,
       message: 'Laboratory results saved.',
@@ -2678,12 +2804,15 @@ export const approveLabResults = async (req, res) => {
         savedVisit.visitId || savedVisit.patientId
       } to the Examination queue.`,
     });
-    req.app?.get?.('io')?.emit('clinic:lab-updated', { visitId: String(savedVisit.id) });
-    req.app?.get?.('io')?.emit('clinic:queue-updated');
-    req.app?.get?.('io')?.emit('lab:result-ready', {
+    const io = req.app?.get?.('io');
+    const payload = {
       visitId: String(savedVisit.id),
       queueId: String(returnedQueue?.id || ''),
-    });
+    };
+    io?.emit('clinic:lab-updated', payload);
+    io?.emit('lab:request:updated', payload);
+    io?.emit('clinic:queue-updated');
+    io?.emit('lab:result-ready', payload);
     return res.status(200).json({
       success: true,
       message: 'Laboratory results approved and returned to the Examination queue.',

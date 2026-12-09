@@ -882,6 +882,11 @@ export const createEmergencyLabRequest = async (req, res) => {
       updatedVisit,
       'Created an Emergency Room laboratory request linked to the visit.'
     );
+    req.app?.get?.('io')?.emit('lab:request:created', {
+      visitId: String(updatedVisit.id),
+      patientId: String(updatedVisit.patientId || ''),
+      labRequests: updatedVisit.examination?.labRequests || [],
+    });
 
     return res.status(201).json({
       success: true,

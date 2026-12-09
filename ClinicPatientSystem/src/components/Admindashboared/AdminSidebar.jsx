@@ -37,12 +37,6 @@ const navigationGroups = [
     items: [
       { label: 'Departments / Units', path: '/admin/departments', icon: Building2 },
       { label: 'Queue & Routing Settings', path: '/admin/queue', icon: ListOrdered },
-      {
-        label: 'Master Data',
-        detail: 'Medicines · Lab Tests · Services',
-        path: '/admin/master-data',
-        icon: Database,
-      },
     ],
   },
   {
