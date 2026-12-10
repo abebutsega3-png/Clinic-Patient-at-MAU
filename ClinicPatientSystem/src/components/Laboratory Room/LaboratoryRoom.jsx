@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  ArrowLeft,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
   FlaskConical,
   Printer,
   RefreshCw,
   Search,
-  TestTube2,
-  X,
 } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -20,7 +23,7 @@ const pageTitles = {
   Dashboard: ['Laboratory Dashboard', 'Live overview of laboratory requests and sample processing.'],
   'Lab Requests': ['Lab Requests (Queue)', 'Incoming test orders from Examination and Emergency Rooms.'],
   'In Progress': ['In Progress / Sample Processing', 'Track collected samples and enter test results.'],
-  'Completed Results': ['Completed Results / Lab Logbook', 'Search verified results and print the laboratory record.'],
+  'Completed Results': ['Completed Results / Lab Logbook', 'Search submitted results and print the laboratory record.'],
   'Lab Report': ['Lab Report', 'Summarize laboratory test volume by date and test type.'],
 };
 
@@ -127,6 +130,42 @@ const displayDate = (value) => {
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString();
 };
 
+const displayTime = (value) => {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? '—'
+    : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+};
+
+const labQueueTabs = [
+  { value: 'all', label: 'All Requests' },
+  { value: 'Pending', label: 'Pending Receipt' },
+  { value: 'Received', label: 'Received' },
+  { value: 'Sample Collected', label: 'Sample Collected' },
+  { value: 'In Progress', label: 'Testing' },
+  { value: 'Results Ready', label: 'Results Ready' },
+  { value: 'Reviewed', label: 'Completed' },
+];
+
+const labStatusStyles = {
+  Pending: 'bg-amber-100 text-amber-800',
+  Received: 'bg-blue-100 text-blue-800',
+  'Sample Collected': 'bg-cyan-100 text-cyan-800',
+  'In Progress': 'bg-blue-100 text-blue-800',
+  'Results Ready': 'bg-violet-100 text-violet-800',
+  Reviewed: 'bg-emerald-100 text-emerald-800',
+};
+
+const labStatusLabels = {
+  Pending: 'Pending',
+  Received: 'Received',
+  'Sample Collected': 'Sample Collected',
+  'In Progress': 'Testing',
+  'Results Ready': 'Awaiting Verification',
+  Reviewed: 'Completed',
+};
+
 const displayFlag = (test) => {
   const savedFlag = String(test.flag || '').toUpperCase();
   if (savedFlag && savedFlag !== '—') return savedFlag;
@@ -189,23 +228,12 @@ export default function LaboratoryRoom({ initialPage = 'Dashboard' }) {
   const [historyError, setHistoryError] = useState('');
   const [notice, setNotice] = useState('');
   const [search, setSearch] = useState('');
+  const [queueStatusFilter, setQueueStatusFilter] = useState('all');
+  const [queueDateFilter, setQueueDateFilter] = useState('');
+  const [queuePage, setQueuePage] = useState(1);
   const [historySearch, setHistorySearch] = useState('');
   const [selectedHistoryId, setSelectedHistoryId] = useState('');
   const [dateRange, setDateRange] = useState(defaultHistoryRange);
-
-  useEffect(() => {
-    if (!queueFormRequest) return undefined;
-    const previousOverflow = document.body.style.overflow;
-    const closeOnEscape = (event) => {
-      if (event.key === 'Escape') setQueueFormRequest(null);
-    };
-    document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', closeOnEscape);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener('keydown', closeOnEscape);
-    };
-  }, [queueFormRequest]);
 
   const apiRequest = useCallback(async (path, options = {}) => {
     const response = await fetch(`/api/examination${path}`, {
@@ -304,7 +332,7 @@ export default function LaboratoryRoom({ initialPage = 'Dashboard' }) {
     [visits],
   );
   const processingVisits = useMemo(
-    () => visits.filter((visit) => ['Sample Collected', 'In Progress', 'Results Ready'].includes(visitStatus(visit))),
+    () => visits.filter((visit) => ['Received', 'Sample Collected', 'In Progress', 'Results Ready'].includes(visitStatus(visit))),
     [visits],
   );
   const pendingCount = pendingVisits.length;
@@ -375,7 +403,11 @@ export default function LaboratoryRoom({ initialPage = 'Dashboard' }) {
       clearRoutedRequest();
       setQueueFormRequest((current) => {
         if (!current || current.visitId !== visitId) return current;
-        const status = action === 'collect-sample' ? 'Sample Collected' : 'In Progress';
+        const status = {
+          'receive-request': 'Received',
+          'collect-sample': 'Sample Collected',
+          'start-processing': 'In Progress',
+        }[action] || current.status;
         return {
           ...current,
           status,
@@ -428,11 +460,27 @@ export default function LaboratoryRoom({ initialPage = 'Dashboard' }) {
     }
   };
 
-  const filteredPendingVisits = pendingVisits.filter((visit) => (
-    flattenLabRequests([visit]).some((request) => requestMatches(request, search))
-  ));
+  const queueVisits = useMemo(() => visits
+    .filter((visit) => flattenLabRequests([visit]).length > 0)
+    .sort((left, right) => new Date(right.examination?.labRequestedAt || right.visitDate || 0)
+      - new Date(left.examination?.labRequestedAt || left.visitDate || 0)), [visits]);
+  const queueCounts = useMemo(() => queueVisits.reduce((counts, visit) => {
+    const status = visitStatus(visit);
+    counts.all += 1;
+    counts[status] = (counts[status] || 0) + 1;
+    return counts;
+  }, { all: 0 }), [queueVisits]);
+  const filteredQueueVisits = queueVisits.filter((visit) => {
+    if (queueStatusFilter !== 'all' && visitStatus(visit) !== queueStatusFilter) return false;
+    const requestedAt = visit.examination?.labRequestedAt || visit.visitDate;
+    if (queueDateFilter && (!requestedAt || clinicDate(requestedAt) !== queueDateFilter)) return false;
+    return flattenLabRequests([visit]).some((request) => requestMatches(request, search));
+  });
+  const queuePageCount = Math.max(1, Math.ceil(filteredQueueVisits.length / 10));
+  const currentQueuePage = Math.min(queuePage, queuePageCount);
+  const paginatedQueueVisits = filteredQueueVisits.slice((currentQueuePage - 1) * 10, currentQueuePage * 10);
   const historyRequests = useMemo(() => flattenLabRequests(historyVisits), [historyVisits]);
-  const completedVisits = historyVisits.filter((visit) => visitStatus(visit) === 'Reviewed');
+  const completedVisits = historyVisits.filter((visit) => ['Results Ready', 'Reviewed'].includes(visitStatus(visit)));
   const filteredCompletedVisits = completedVisits.filter((visit) => (
     flattenLabRequests([visit]).some((request) => requestMatches(request, historySearch))
   ));
@@ -528,7 +576,10 @@ export default function LaboratoryRoom({ initialPage = 'Dashboard' }) {
             <>
               <header className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h1 className="text-2xl font-extrabold text-slate-900">{pageTitle[0]}</h1>
+                  <h1 className={`flex items-center gap-2 font-extrabold text-slate-900 ${activePage === 'Lab Requests' ? 'text-xl' : 'text-2xl'}`}>
+                    {activePage === 'Lab Requests' && <FlaskConical size={26} className="text-blue-700" aria-hidden="true" />}
+                    {pageTitle[0]}
+                  </h1>
                   <p className="mt-1 text-sm text-slate-500">{pageTitle[1]}</p>
                   <p className="mt-1 text-xs text-slate-500">
                     {user?.name || user?.username || 'Laboratory staff'} · MAU Student Clinic
@@ -569,69 +620,211 @@ export default function LaboratoryRoom({ initialPage = 'Dashboard' }) {
           {activePage === 'Dashboard' && <LaboratoryDashboard onNavigate={navigateTo} />}
 
           {activePage === 'Lab Requests' && (
-            <section className="space-y-4">
-              <label className="relative block max-w-xl">
-                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-                <input
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search MRN, student, room, test, or request number"
-                  className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-100"
-                />
-              </label>
-              {loading ? (
-                <p className="rounded-lg bg-white p-8 text-center text-sm text-slate-500">Loading requests…</p>
-              ) : filteredPendingVisits.length ? (
-                <div className="grid gap-4 xl:grid-cols-2">
-                  {filteredPendingVisits.map((visit) => {
-                    const visitRequests = flattenLabRequests([visit]);
-                    const first = visitRequests[0];
-                    const urgent = visitRequests.some((request) => request.priority === 'urgent');
+            queueFormRequest ? (
+              <section className="space-y-4">
+                <button
+                  type="button"
+                  onClick={() => setQueueFormRequest(null)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <ArrowLeft size={16} aria-hidden="true" />
+                  Back to Lab Queue
+                </button>
+                <div className="mx-auto w-full max-w-4xl rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+                  <LabRequestForm
+                    key={`queue-form-${queueFormRequest.visitId}`}
+                    requestBy={queueFormRequest.requestedBy || queueFormRequest.requestingRoom || ''}
+                    patient={{
+                      name: queueFormRequest.patientName,
+                      patientId: queueFormRequest.patientId,
+                      cardNumber: queueFormRequest.mrn,
+                      age: queueFormRequest.age,
+                      sex: queueFormRequest.gender,
+                      telephone: queueFormRequest.telephone,
+                      poBox: queueFormRequest.poBox,
+                      visitDate: queueFormRequest.requestedAt || queueFormRequest.visitDate,
+                    }}
+                    technicianName={user?.name || user?.username || ''}
+                    requests={queueFormRequest.tests}
+                    initialTab="request-preview"
+                    collectSampleLabel="Accept / Collect Sample"
+                    onUpdateProcessing={updateProcessingStatus}
+                    onSaveResults={saveResults}
+                    onApproveResults={approveResults}
+                    canProcessResults
+                    submitting={saving}
+                    error={error}
+                    notice={notice}
+                  />
+                </div>
+              </section>
+            ) : (
+              <section className="space-y-3">
+                <div role="tablist" aria-label="Filter laboratory requests" className="flex gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+                  {labQueueTabs.map((tab) => {
+                    const selected = queueStatusFilter === tab.value;
                     return (
-                      <article key={visitKey(visit)} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div>
-                            <h2 className="font-bold text-slate-900">{first?.patientName || 'Student'}</h2>
-                            <p className="mt-1 text-xs text-slate-500">MRN: {first?.mrn || '—'}</p>
-                          </div>
-                          <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${urgent ? 'bg-rose-100 text-rose-800' : 'bg-blue-50 text-blue-800'}`}>
-                            {urgent ? 'Urgent / STAT' : 'Routine'}
-                          </span>
-                        </div>
-                        <dl className="mt-4 grid gap-3 text-xs sm:grid-cols-2">
-                          <div><dt className="font-semibold text-slate-500">Requesting room</dt><dd className="mt-1 font-semibold text-slate-800">{getRequestingRoom(visit)}</dd></div>
-                          <div><dt className="font-semibold text-slate-500">Requested</dt><dd className="mt-1 text-slate-800">{displayDate(visit.examination?.labRequestedAt || visit.visitDate)}</dd></div>
-                          <div className="sm:col-span-2"><dt className="font-semibold text-slate-500">Ordered tests</dt><dd className="mt-1 text-slate-800">{visitRequests.map((request) => request.testName).filter(Boolean).join(', ') || 'No test names recorded'}</dd></div>
-                          <div><dt className="font-semibold text-slate-500">Request number</dt><dd className="mt-1 text-slate-800">{first?.labRequestNumber || '—'}</dd></div>
-                          <div><dt className="font-semibold text-slate-500">Requested by</dt><dd className="mt-1 text-slate-800">{first?.labRequestedBy || 'Examination Room'}</dd></div>
-                        </dl>
-                        <div className="mt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
-                          <button
-                            type="button"
-                            onClick={() => openLabRequest(visit, visitRequests)}
-                            className="inline-flex items-center gap-2 rounded-lg border border-teal-700 bg-white px-3 py-2 text-xs font-bold text-teal-800 transition hover:bg-teal-50"
-                          >
-                            <FlaskConical size={14} aria-hidden="true" />
-                            Open Official Form
-                          </button>
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => void updateProcessingStatus({ visitId: visitKey(visit), action: 'collect-sample' })}
-                            className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-xs font-bold text-white transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-60"
-                          >
-                            <TestTube2 size={15} aria-hidden="true" />
-                            {saving ? 'Updating…' : 'Accept / Collect Sample'}
-                          </button>
-                        </div>
-                      </article>
+                      <button
+                        key={tab.value}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => {
+                          setQueueStatusFilter(tab.value);
+                          setQueuePage(1);
+                        }}
+                        className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition ${selected ? 'bg-blue-700 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100'}`}
+                      >
+                        {tab.label}
+                        <span className={`rounded-full px-1.5 py-0.5 text-[10px] ${selected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'}`}>
+                          {queueCounts[tab.value] || 0}
+                        </span>
+                      </button>
                     );
                   })}
                 </div>
-              ) : (
-                <EmptyState>No pending requests match this search.</EmptyState>
-              )}
-            </section>
+
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <label className="relative min-w-0 flex-1">
+                    <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+                    <input
+                      value={search}
+                      onChange={(event) => {
+                        setSearch(event.target.value);
+                        setQueuePage(1);
+                      }}
+                      placeholder="Search MRN, student ID, name, or request ID..."
+                      className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2">
+                    <CalendarDays size={15} className="shrink-0 text-blue-700" aria-hidden="true" />
+                    <span className="whitespace-nowrap text-xs font-semibold text-slate-600">Select Date</span>
+                    <input
+                      type="date"
+                      aria-label="Filter laboratory requests by date"
+                      value={queueDateFilter}
+                      onChange={(event) => {
+                        setQueueDateFilter(event.target.value);
+                        setQueuePage(1);
+                      }}
+                      className="min-w-0 border-0 bg-transparent text-xs text-slate-700 outline-none"
+                    />
+                  </label>
+                </div>
+
+                <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                  <header className="flex items-center justify-between gap-3 bg-[#0b4e9a] px-4 py-3 text-white">
+                    <h2 className="flex items-center gap-2 text-sm font-bold">
+                      <FlaskConical size={17} aria-hidden="true" />
+                      Incoming Laboratory Requests
+                    </h2>
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[10px] font-bold text-emerald-100">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-300" />
+                      {liveConnected ? 'Live' : 'Auto-refresh'}
+                    </span>
+                  </header>
+
+                  {loading ? (
+                    <p className="p-8 text-center text-sm text-slate-500">Loading requests…</p>
+                  ) : filteredQueueVisits.length ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[900px] table-fixed text-left text-xs">
+                        <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                          <tr>
+                            <th className="w-10 px-3 py-3">#</th>
+                            <th className="w-36 px-3 py-3">Request No.</th>
+                            <th className="w-44 px-3 py-3">Patient Name</th>
+                            <th className="px-3 py-3">Tests</th>
+                            <th className="w-24 px-3 py-3">Priority</th>
+                            <th className="w-36 px-3 py-3">Status</th>
+                            <th className="w-24 px-3 py-3">Time</th>
+                            <th className="w-20 px-3 py-3 text-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {paginatedQueueVisits.map((visit, index) => {
+                            const visitRequests = flattenLabRequests([visit]);
+                            const first = visitRequests[0];
+                            const urgent = visitRequests.some((request) => request.priority === 'urgent');
+                            const status = visitStatus(visit);
+                            const statusClass = labStatusStyles[status] || 'bg-slate-100 text-slate-700';
+                            const tests = visitRequests
+                              .map((request) => request.testName || request.testCode)
+                              .filter(Boolean)
+                              .join(', ');
+                            const requestedAt = visit.examination?.labRequestedAt || visit.visitDate;
+
+                            return (
+                              <tr key={visitKey(visit)} className="text-slate-700 transition hover:bg-blue-50/60">
+                                <td className="px-3 py-3 font-semibold text-slate-500">{(currentQueuePage - 1) * 10 + index + 1}</td>
+                                <td className="px-3 py-3 font-bold text-slate-800">{first?.labRequestNumber || '—'}</td>
+                                <td className="px-3 py-3">
+                                  <p className="truncate font-semibold text-slate-800">{first?.patientName || 'Student'}</p>
+                                  <p className="mt-0.5 truncate text-[10px] text-slate-500">MRN: {first?.mrn || '—'}</p>
+                                </td>
+                                <td className="px-3 py-3">
+                                  <p className="truncate" title={tests}>{tests || 'No test names recorded'}</p>
+                                </td>
+                                <td className="px-3 py-3">
+                                  <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${urgent ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-700'}`}>
+                                    {urgent ? 'STAT' : 'Normal'}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-3">
+                                  <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${statusClass}`}>{labStatusLabels[status] || status}</span>
+                                </td>
+                                <td className="px-3 py-3 text-slate-600">{displayTime(requestedAt)}</td>
+                                <td className="px-3 py-3 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => openLabRequest(visit, visitRequests)}
+                                    className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-2.5 py-1.5 text-[10px] font-bold text-white transition hover:bg-blue-800"
+                                  >
+                                    <Eye size={12} aria-hidden="true" />
+                                    View
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p className="p-8 text-center text-sm text-slate-500">No laboratory requests match these filters.</p>
+                  )}
+
+                  <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-[10px] text-slate-500">
+                    <span>
+                      Showing {filteredQueueVisits.length ? (currentQueuePage - 1) * 10 + 1 : 0}–
+                      {Math.min(currentQueuePage * 10, filteredQueueVisits.length)} of {filteredQueueVisits.length} requests
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label="Previous page"
+                        disabled={currentQueuePage <= 1}
+                        onClick={() => setQueuePage((page) => Math.max(1, page - 1))}
+                        className="rounded border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <ChevronLeft size={14} aria-hidden="true" />
+                      </button>
+                      <span className="min-w-7 rounded bg-blue-700 px-2 py-1.5 text-center font-bold text-white">{currentQueuePage}</span>
+                      <button
+                        type="button"
+                        aria-label="Next page"
+                        disabled={currentQueuePage >= queuePageCount}
+                        onClick={() => setQueuePage((page) => Math.min(queuePageCount, page + 1))}
+                        className="rounded border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <ChevronRight size={14} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </footer>
+                </section>
+              </section>
+            )
           )}
 
           {activePage === 'In Progress' && (
@@ -648,6 +841,7 @@ export default function LaboratoryRoom({ initialPage = 'Dashboard' }) {
                   requestBy={user?.name || user?.username || ''}
                   technicianName={user?.name || user?.username || ''}
                   initialTab="results"
+                  officialResultForm
                   onUpdateProcessing={readOnlyRoutedRequest ? undefined : updateProcessingStatus}
                   onSaveResults={readOnlyRoutedRequest ? undefined : saveResults}
                   onApproveResults={readOnlyRoutedRequest ? undefined : approveResults}
@@ -673,12 +867,12 @@ export default function LaboratoryRoom({ initialPage = 'Dashboard' }) {
                 <input
                   value={historySearch}
                   onChange={(event) => setHistorySearch(event.target.value)}
-                  placeholder="Search verified results by MRN, student, test, or request number"
+                  placeholder="Search submitted results by MRN, student, test, or request number"
                   className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-100"
                 />
               </label>
               {historyLoading ? (
-                <p className="rounded-lg bg-white p-8 text-center text-sm text-slate-500">Loading verified results…</p>
+                <p className="rounded-lg bg-white p-8 text-center text-sm text-slate-500">Loading submitted results…</p>
               ) : filteredCompletedVisits.length ? (
                 <div className="grid gap-4 xl:grid-cols-[minmax(280px,0.8fr)_minmax(0,1.5fr)]">
                   <div className="max-h-[70vh] divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white">
@@ -699,7 +893,10 @@ export default function LaboratoryRoom({ initialPage = 'Dashboard' }) {
                             <span className="font-bold text-slate-800">{first?.patientName || 'Student'}</span>
                             {abnormalCount > 0 && <span className="rounded bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">{abnormalCount} abnormal</span>}
                           </span>
-                          <span className="mt-1 block text-xs text-slate-500">MRN {first?.mrn || '—'} · {displayDate(visit.examination?.labApprovedAt || visit.visitDate)}</span>
+                          <span className="mt-1 block text-xs text-slate-500">MRN {first?.mrn || '—'} · {displayDate(visit.examination?.labApprovedAt || visit.examination?.labResultReadyAt || visit.visitDate)}</span>
+                          <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${visitStatus(visit) === 'Reviewed' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}`}>
+                            {visitStatus(visit) === 'Reviewed' ? 'Verified' : 'Pending approval'}
+                          </span>
                           <span className="mt-1 block truncate text-xs text-slate-600">{visitRequests.map((request) => request.testName).filter(Boolean).join(', ')}</span>
                         </button>
                       );
@@ -707,7 +904,7 @@ export default function LaboratoryRoom({ initialPage = 'Dashboard' }) {
                   </div>
                   <section className="min-w-0">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-xs text-slate-500">Verified laboratory results are read-only in the logbook.</p>
+                      <p className="text-xs text-slate-500">Submitted results are read-only here. Pending reports still require approval in In Progress.</p>
                       <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-2 rounded-lg border border-teal-700 bg-white px-3 py-2 text-xs font-bold text-teal-800 hover:bg-teal-50">
                         <Printer size={15} aria-hidden="true" /> Print result
                       </button>
@@ -721,9 +918,9 @@ export default function LaboratoryRoom({ initialPage = 'Dashboard' }) {
                   </section>
                 </div>
               ) : (
-                <EmptyState>No verified results were found for this date range and search.</EmptyState>
+                <EmptyState>No submitted results were found for this date range and search.</EmptyState>
               )}
-              <p className="text-xs text-slate-500">Logbook entries: {filteredCompletedVisits.length} verified visit(s).</p>
+              <p className="text-xs text-slate-500">Logbook entries: {filteredCompletedVisits.length} submitted report(s).</p>
             </section>
           )}
 
@@ -789,50 +986,6 @@ export default function LaboratoryRoom({ initialPage = 'Dashboard' }) {
           )}
         </main>
       </div>
-      {queueFormRequest && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center p-2 sm:p-4">
-          <button
-            type="button"
-            aria-label="Close official laboratory request form"
-            onClick={() => setQueueFormRequest(null)}
-            className="absolute inset-0 bg-slate-950/60 backdrop-blur-[2px]"
-          />
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="queue-official-form-title"
-            className="relative z-10 flex max-h-[96vh] w-full max-w-[1500px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50 shadow-2xl"
-          >
-            <header className="flex items-center justify-between gap-3 border-b border-slate-200 bg-[#081b33] px-4 py-3 text-white">
-              <div>
-                <h2 id="queue-official-form-title" className="text-sm font-bold">Official MAU Laboratory Request Form</h2>
-                <p className="mt-0.5 text-[10px] text-slate-300">Review the ordered tests, collect the sample, and enter laboratory results.</p>
-              </div>
-              <button type="button" onClick={() => setQueueFormRequest(null)} aria-label="Close form" className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-slate-200 hover:bg-white/10 hover:text-white">
-                <X size={18} aria-hidden="true" />
-              </button>
-            </header>
-            <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
-              <LabRequestForm
-                key={`queue-form-${queueFormRequest.visitId}`}
-                requestBy={queueFormRequest.requestedBy || queueFormRequest.requestingRoom || ''}
-                technicianName={user?.name || user?.username || ''}
-                requests={queueFormRequest.tests}
-                initialTab="results"
-                hideResultsTabs
-                collectSampleLabel="Accept / Collect Sample"
-                onUpdateProcessing={updateProcessingStatus}
-                onSaveResults={saveResults}
-                onApproveResults={approveResults}
-                canProcessResults
-                submitting={saving}
-                error={error}
-                notice={notice}
-              />
-            </div>
-          </section>
-        </div>
-      )}
       <style>{`
         @media print {
           body * { visibility: hidden !important; }

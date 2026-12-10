@@ -70,6 +70,8 @@ import RequestsAndProcurement from './components/Card Room/RequestsAndProcuremen
 import DispensaryRoomSidebar from './components/Dispensary Room/Dispensary Room Sidebar.jsx';
 import DispensaryNavbar from './components/Dispensary Room/Dispensary Navbar.jsx';
 import LaboratoryRoom from './components/Laboratory Room/LaboratoryRoom.jsx';
+import LaboratoryInProgress from './components/Laboratory Room/LaboratoryInProgress.jsx';
+import LaboratoryLogbook from './components/Laboratory Room/LaboratoryLogbook.jsx';
 import DispensaryDashboard from './components/Dispensary Room/Dispensary Dashboard.jsx';
 import DispensaryInventory from './components/Dispensary Room/DispensaryInventory.jsx';
 import PrescriptionsDispensing from './components/Dispensary Room/Prescriptions & Dispensing.jsx';
@@ -276,8 +278,9 @@ function App() {
         <Route path="/laboratory-room" element={<LaboratoryLayout />}>
           <Route index element={<LaboratoryRoom key="laboratory-dashboard" initialPage="Dashboard" />} />
           <Route path="requests" element={<LaboratoryRoom key="laboratory-requests" initialPage="Lab Requests" />} />
-          <Route path="results" element={<LaboratoryRoom key="laboratory-results" initialPage="In Progress" />} />
-          <Route path="logbook" element={<LaboratoryRoom key="laboratory-logbook" initialPage="Completed Results" />} />
+          <Route path="in-progress" element={<LaboratoryInProgress />} />
+          <Route path="results" element={<Navigate to="/laboratory-room/in-progress" replace />} />
+          <Route path="logbook" element={<LaboratoryLogbook />} />
           <Route path="report" element={<LaboratoryRoom key="laboratory-report" initialPage="Lab Report" />} />
         </Route>
         <Route path="/laboratory" element={<Navigate to="/laboratory-room" replace />} />

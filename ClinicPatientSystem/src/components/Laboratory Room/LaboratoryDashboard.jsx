@@ -152,6 +152,7 @@ function KpiCard({ label, value, detail, icon: Icon, tone, onClick }) {
 function StatusBadge({ status }) {
   const className = {
     Pending: 'bg-amber-100 text-amber-800',
+    Received: 'bg-blue-100 text-blue-800',
     'Sample Collected': 'bg-blue-100 text-blue-800',
     'In Progress': 'bg-indigo-100 text-indigo-800',
     'Results Ready': 'bg-teal-100 text-teal-800',

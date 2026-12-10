@@ -358,6 +358,12 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
 
   useEffect(() => {
     const refresh = () => void refreshDashboard();
+    const handleLabResultReady = (payload = {}) => {
+      if (!payload.requestingRoom) refresh();
+    };
+    const handleLabResultSubmitted = (payload = {}) => {
+      if (payload.requestingRoom === 'Examination Room') refresh();
+    };
     refresh();
     const timer = window.setInterval(refresh, 30000);
     const socket = token ? io('/', { path: '/socket.io', auth: { token } }) : null;
@@ -371,7 +377,8 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     socket?.on('queue:updated', refresh);
     socket?.on('patient:routed', refresh);
     socket?.on('patient:routed-to-exam', refresh);
-    socket?.on('lab:result-ready', refresh);
+    socket?.on('lab:result-ready', handleLabResultReady);
+    socket?.on('lab:result:submitted', handleLabResultSubmitted);
       socket?.on('lab:order-created', refresh);
       socket?.on('consultation:completed', refresh);
       socket?.on('patient:referred', refresh);
@@ -387,7 +394,8 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       socket?.off('queue:updated', refresh);
       socket?.off('patient:routed', refresh);
       socket?.off('patient:routed-to-exam', refresh);
-      socket?.off('lab:result-ready', refresh);
+      socket?.off('lab:result-ready', handleLabResultReady);
+      socket?.off('lab:result:submitted', handleLabResultSubmitted);
       socket?.off('lab:order-created', refresh);
       socket?.off('consultation:completed', refresh);
       socket?.off('patient:referred', refresh);
@@ -458,6 +466,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     labDateOfReport: visit.examination?.labDateOfReport || null,
     labResultReadyAt: visit.examination?.labResultReadyAt || null,
     labApprovedBy: visit.examination?.labApprovedBy || '',
+    labApprovedByDraft: visit.examination?.labApprovedByDraft || '',
     labReviewedAt: visit.examination?.labReviewedAt || null,
     labApprovedAt: visit.examination?.labApprovedAt || null,
   })));
@@ -1118,6 +1127,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
   }
 
   if (['Lab Requests', 'Lab Results', 'Laboratory Requests', 'Laboratory Results'].includes(activeItem)) {
+    const isLabResultsPage = ['Lab Results', 'Laboratory Results'].includes(activeItem);
     const activeLabPatient = activeQueueVisit ? {
       ...activeQueueVisit,
       patientName: activeQueueVisit.name,
@@ -1129,7 +1139,9 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
         patient={activeLabPatient}
         requestBy={user?.name || ''}
         requests={labRequests}
-        initialTab={activeItem === 'Laboratory Results' ? 'results' : undefined}
+        initialTab={isLabResultsPage ? 'results' : undefined}
+        officialResultForm={isLabResultsPage}
+        readOnlyResults={isLabResultsPage}
         onSubmit={handleLabFormSubmit}
         onUpdateProcessing={handleLabProcessingUpdate}
         onSaveResults={handleSaveLabResults}

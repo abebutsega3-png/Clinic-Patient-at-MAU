@@ -167,7 +167,7 @@ export const getEmergencyDashboard = async (req, res) => {
     let highPriority = 0;
     let referralsToday = 0;
     let pendingLabRequests = 0;
-    const pendingLabStatuses = new Set(['Pending', 'Sample Collected', 'In Progress']);
+    const pendingLabStatuses = new Set(['Pending', 'Received', 'Sample Collected', 'In Progress']);
 
     for (const v of erVisitsToday) {
       const emCare = v.emergencyCare && typeof v.emergencyCare === 'object' ? v.emergencyCare : {};

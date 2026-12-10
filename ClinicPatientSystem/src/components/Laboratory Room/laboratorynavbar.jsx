@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { useNavigate } from 'react-router-dom';
-import MauClinicLogo from '../MauClinicLogo.jsx';
 import {
   dismissNotification,
   fetchMyNotifications,
@@ -157,7 +156,6 @@ const Navbar = ({ onToggleSidebar, onNavigate }) => {
         >
           <Menu size={21} aria-hidden="true" />
         </button>
-        <MauClinicLogo className="h-9 w-9 rounded-full bg-white p-1" />
         <div className="min-w-0">
           <p className="truncate text-sm font-semibold sm:text-base">
             {isAmharic ? `እንኳን ደህና መጡ፣ ${displayName}` : `Welcome, ${displayName}`}

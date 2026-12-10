@@ -141,11 +141,16 @@ export default function EmergencyRoomDashboard() {
       );
       refresh();
     };
+    const handleLabResultSubmitted = (payload = {}) => {
+      if (payload.requestingRoom === 'Emergency Room') refresh();
+    };
     socket.on('clinic:queue-updated', refresh);
     socket.on('incoming:issue_flagged', handleHandoverIssue);
+    socket.on('lab:result:submitted', handleLabResultSubmitted);
     return () => {
       socket.off('clinic:queue-updated', refresh);
       socket.off('incoming:issue_flagged', handleHandoverIssue);
+      socket.off('lab:result:submitted', handleLabResultSubmitted);
       socket.disconnect();
     };
   }, [loadWorkspace, token]);

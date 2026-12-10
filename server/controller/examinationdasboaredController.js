@@ -368,6 +368,7 @@ const preserveLabWorkflow = (visit, examinationData, user) => {
     labTechnicianNotes: workflow.labTechnicianNotes || '',
     labDateOfReport: workflow.labDateOfReport || null,
     labApprovedBy: workflow.labApprovedBy || '',
+    labApprovedByDraft: workflow.labApprovedByDraft || '',
     labApprovedAt: workflow.labApprovedAt || null,
   };
 };
@@ -823,6 +824,7 @@ export const getExaminationLabRequests = async (req, res) => {
     const { start, end } = getClinicDayBounds();
     const activeLabStatuses = new Set([
       'Pending',
+      'Received',
       'Sample Collected',
       'In Progress',
       'Results Ready',
@@ -921,6 +923,7 @@ export const getExaminationLabRequests = async (req, res) => {
             labDateOfReport: examination.labDateOfReport || null,
             labResultReadyAt: examination.labResultReadyAt || null,
             labApprovedBy: examination.labApprovedBy || '',
+            labApprovedByDraft: examination.labApprovedByDraft || '',
             labReviewedAt: examination.labReviewedAt || null,
             labApprovedAt: examination.labApprovedAt || null,
           },
@@ -984,6 +987,7 @@ export const getExaminationLabRequests = async (req, res) => {
           labDateOfReport: exam.labDateOfReport || null,
           labResultReadyAt: exam.labResultReadyAt || null,
           labApprovedBy: exam.labApprovedBy || '',
+          labApprovedByDraft: exam.labApprovedByDraft || '',
           labReviewedAt: exam.labReviewedAt || null,
           labApprovedAt: exam.labApprovedAt || null,
         },
@@ -2546,17 +2550,26 @@ export const updateLabProcessingStatus = async (req, res) => {
   const reference = trimString(req.params?.visitId, 128);
   const action = trimString(req.body?.action, 40);
   const transitions = {
+    'receive-request': {
+      from: ['Pending'],
+      to: 'Received',
+      timestamp: 'labRequestReceivedAt',
+      message: 'Laboratory request received.',
+      auditAction: 'LAB_REQUEST_RECEIVED',
+    },
     'collect-sample': {
-      from: 'Pending',
+      from: ['Pending', 'Received'],
       to: 'Sample Collected',
       timestamp: 'labSampleCollectedAt',
       message: 'Laboratory sample collected.',
+      auditAction: 'LAB_SAMPLE_COLLECTED',
     },
     'start-processing': {
-      from: 'Sample Collected',
+      from: ['Sample Collected'],
       to: 'In Progress',
       timestamp: 'labInProgressAt',
       message: 'Laboratory processing started.',
+      auditAction: 'LAB_PROCESSING_STARTED',
     },
   };
   const transition = transitions[action];
@@ -2580,9 +2593,10 @@ export const updateLabProcessingStatus = async (req, res) => {
         error.statusCode = 409;
         throw error;
       }
-      if ((examination.labStatus || 'Pending') !== transition.from) {
+      const currentStatus = examination.labStatus || 'Pending';
+      if (!transition.from.includes(currentStatus)) {
         const error = new Error(
-          `Laboratory request must be ${transition.from} before this action.`
+          `Laboratory request must be ${transition.from.join(' or ')} before this action.`
         );
         error.statusCode = 409;
         throw error;
@@ -2608,7 +2622,7 @@ export const updateLabProcessingStatus = async (req, res) => {
 
     await writeAuditEvent({
       req,
-      action: `LAB_${action === 'collect-sample' ? 'SAMPLE_COLLECTED' : 'PROCESSING_STARTED'}`,
+      action: transition.auditAction,
       entityType: 'clinic_visit',
       entityId: String(savedVisit.id),
       details: `${transition.message} Visit ${savedVisit.visitId || savedVisit.patientId}.`,
@@ -2636,6 +2650,24 @@ export const saveLabResults = async (req, res) => {
       message: 'Provide a valid visit reference and laboratory results list.',
     });
   }
+  const signatureInput = typeof body.technicianSignature === 'string'
+    ? body.technicianSignature.trim()
+    : '';
+  if (
+    signatureInput.startsWith('data:')
+    && (
+      signatureInput.length > 80000
+      || !/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(signatureInput)
+    )
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: 'Laboratory technician signature must be a valid PNG image under 80 KB.',
+    });
+  }
+  const technicianSignature = signatureInput.startsWith('data:image/png;base64,')
+    ? signatureInput
+    : trimString(signatureInput, 120);
 
   try {
     const savedVisit = await prisma.$transaction(async (tx) => {
@@ -2656,6 +2688,14 @@ export const saveLabResults = async (req, res) => {
         error.statusCode = 409;
         throw error;
       }
+      const testedBy = trimString(body.testedBy || req.user?.name || examination.labTestedBy, 120);
+      const savedSignature = technicianSignature
+        || trimString(examination.labTechnicianSignature, 120);
+      if (!testedBy || !savedSignature) {
+        const error = new Error('Provide Tested and a laboratory technician signature before submitting.');
+        error.statusCode = 400;
+        throw error;
+      }
 
       const resultsByCode = new Map(
         body.results.map((result) => [
@@ -2663,17 +2703,19 @@ export const saveLabResults = async (req, res) => {
           result && typeof result === 'object' ? result : {},
         ])
       );
+      const requestIdentities = new Set(
+        requests.flatMap((request) => [
+          trimString(request.testCode, 300),
+          trimString(request.testName, 300),
+        ].filter(Boolean))
+      );
       const updatedRequests = requests.map((request) => {
         const identity = trimString(request.testCode || request.testName, 300);
         const result = resultsByCode.get(identity);
-        if (!result || !trimString(result.result, 300)) {
-          const error = new Error(`Enter a result for ${request.testName || identity}.`);
-          error.statusCode = 400;
-          throw error;
-        }
+        if (!result || !trimString(result.result, 2000)) return request;
         return {
           ...request,
-          result: trimString(result.result, 300),
+          result: trimString(result.result, 2000),
           unit: trimString(result.unit, 80),
           referenceRange: trimString(result.referenceRange, 120),
           flag: trimString(result.flag, 30),
@@ -2681,6 +2723,40 @@ export const saveLabResults = async (req, res) => {
           dateOfReport: trimString(body.dateOfReport, 40),
         };
       });
+      const additionalResults = body.results
+        .filter((result) => result && typeof result === 'object' && result.addedByLab === true)
+        .filter((result) => (
+          !requestIdentities.has(trimString(result.testCode, 300))
+          && !requestIdentities.has(trimString(result.testName, 300))
+        ))
+        .map((result) => {
+          const testCode = trimString(result.testCode, 300);
+          const testName = trimString(result.testName, 300);
+          const value = trimString(result.result, 2000);
+          if (!testCode || !testName || !value) {
+            const error = new Error('Provide a test name and result for each additional laboratory test.');
+            error.statusCode = 400;
+            throw error;
+          }
+          return {
+            testCode,
+            testName,
+            category: trimString(result.category, 120),
+            result: value,
+            unit: trimString(result.unit, 80),
+            referenceRange: trimString(result.referenceRange, 120),
+            flag: trimString(result.flag, 30),
+            orderedByClinician: false,
+            addedByLab: true,
+            status: 'Results Ready',
+            dateOfReport: trimString(body.dateOfReport, 40),
+          };
+        });
+      if (!updatedRequests.some((request) => trimString(request.result, 2000)) && !additionalResults.length) {
+        const error = new Error('Enter at least one test result before submitting.');
+        error.statusCode = 400;
+        throw error;
+      }
       const dateOfReport = trimString(body.dateOfReport, 40);
       if (dateOfReport && Number.isNaN(new Date(dateOfReport).getTime())) {
         const error = new Error('Date of report must be valid.');
@@ -2690,16 +2766,16 @@ export const saveLabResults = async (req, res) => {
       const now = new Date().toISOString();
       const updatedExamination = {
         ...examination,
-        labRequests: updatedRequests,
+        labRequests: [...updatedRequests, ...additionalResults],
         labStatus: 'Results Ready',
         labResultReadyAt: now,
         labEnteredAt: now,
         labDateOfReport: dateOfReport || now.slice(0, 10),
-        labTestedBy: trimString(req.user?.name || examination.labTestedBy, 120),
-        labTechnicianSignature: trimString(
-          body.technicianSignature || req.user?.name || examination.labTechnicianSignature,
-          120
-        ),
+        labTestedBy: testedBy,
+        labTechnicianSignature: savedSignature,
+        labApprovedByDraft: body.approvedBy !== undefined
+          ? trimString(body.approvedBy, 120)
+          : examination.labApprovedByDraft || '',
         labTechnicianNotes: trimString(body.technicianNotes, 1000),
       };
       return tx.clinicVisit.update({
@@ -2716,12 +2792,18 @@ export const saveLabResults = async (req, res) => {
       details: `Saved laboratory results for visit ${savedVisit.visitId || savedVisit.patientId}.`,
     });
     const io = req.app?.get?.('io');
+    const requestingRoom = savedVisit.emergency
+      || /emergency/i.test(String(savedVisit.department || ''))
+      ? 'Emergency Room'
+      : 'Examination Room';
     const payload = {
       visitId: String(savedVisit.id),
       patientId: String(savedVisit.patientId || ''),
+      requestingRoom,
     };
     io?.emit('clinic:lab-updated', payload);
     io?.emit('lab:request:updated', payload);
+    io?.emit('lab:result:submitted', payload);
     io?.emit('lab:result-ready', payload);
     return res.status(200).json({
       success: true,
@@ -2772,6 +2854,7 @@ export const approveLabResults = async (req, res) => {
         labStatus: 'Reviewed',
         labReviewedAt: now,
         labApprovedBy: trimString(req.user?.name, 120),
+        labApprovedByDraft: '',
         labApprovedAt: now,
         labRequests: requests.map((item) => ({ ...item, status: 'Reviewed' })),
       };
