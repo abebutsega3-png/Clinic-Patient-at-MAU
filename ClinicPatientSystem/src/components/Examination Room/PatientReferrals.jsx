@@ -141,7 +141,7 @@ function ReferralSlip({ visit }) {
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[9px]">
           <p>OPD Referral Code: {examination.opd?.referredCode || ''}</p>
-          <p>Visit: {String(visit.visitType || '').startsWith('New') ? 'New' : 'Repeat'}</p>
+          <p>Visit: {String(visit.visitType || '').startsWith('New') ? 'New' : String(visit.visitType || '').startsWith('Repeat') ? 'Repeat' : '—'}</p>
         </div>
       </section>
 
@@ -197,6 +197,7 @@ export default function PatientReferrals({
   search,
   onSearchChange,
   activePatient,
+  referralContext = null,
   loading = false,
   error = '',
   notice = '',
@@ -215,13 +216,41 @@ export default function PatientReferrals({
   const selectedReferral = filteredReferrals.find((visit) => String(visit._id) === selectedId)
     || filteredReferrals[0]
     || null;
+  const labReferralDraft = referralContext ? {
+    _id: referralContext.visitId || `lab-${referralContext.labRequestNumber || 'result'}`,
+    status: 'Draft',
+    visitDate: referralContext.visitDate || referralContext.dateOfReport,
+    visitType: referralContext.visitType || '',
+    diagnosis: referralContext.diagnosis || '',
+    patientName: referralContext.patientName || '',
+    patientId: referralContext.mrn || '',
+    patientRecordId: {
+      fullName: referralContext.patientName || '',
+      cardNumber: referralContext.mrn || '',
+      universityIdNumber: referralContext.studentId || '',
+      age: referralContext.age,
+      sex: referralContext.sex || '',
+      address: referralContext.patientAddress || '',
+    },
+    examination: {
+      chiefComplaint: referralContext.chiefComplaint || '',
+      historyOfPresentIllness: referralContext.historyOfPresentIllness || '',
+      physicalExamination: referralContext.physicalExamination || '',
+      vitals: referralContext.vitals || {},
+      prescriptions: referralContext.prescriptions || [],
+      labRequests: (referralContext.tests || []).map((test) => ({ ...test })),
+      referral: {},
+    },
+  } : null;
 
   return (
     <section className="space-y-4 text-slate-900">
       <header className="flex flex-wrap items-end justify-between gap-3 print:hidden">
         <div>
           <h1 className="text-2xl font-bold">Patient Referrals</h1>
-          <p className="mt-1 text-sm text-slate-500">Issued referrals · MAU Student Clinic Referral Slip</p>
+          <p className="mt-1 text-sm text-slate-500">
+            {referralContext ? 'Draft referral slip · Review and complete referral details before issuing.' : 'Issued referrals · MAU Student Clinic Referral Slip'}
+          </p>
         </div>
         {activePatient && (
           <button type="button" onClick={onOpenConsultation} className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800">
@@ -232,6 +261,9 @@ export default function PatientReferrals({
       {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
       {notice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
 
+      {referralContext ? (
+        <ReferralSlip visit={labReferralDraft} />
+      ) : (
       <div className="grid gap-4 xl:grid-cols-[minmax(280px,0.75fr)_minmax(0,1.4fr)] print:block">
         <aside className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm print:hidden">
           <div className="border-b border-slate-200 p-3">
@@ -282,6 +314,7 @@ export default function PatientReferrals({
           <ReferralSlip visit={selectedReferral} />
         </div>
       </div>
+      )}
     </section>
   );
 }

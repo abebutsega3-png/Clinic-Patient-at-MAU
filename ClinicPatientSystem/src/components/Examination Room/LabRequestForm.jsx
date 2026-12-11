@@ -37,6 +37,10 @@ function LabRequestForm({
   onUpdateProcessing,
   onSaveResults,
   onApproveResults,
+  onAcknowledgeResults,
+  onSendToPrescription,
+  onSendToReferral,
+  onSendToFolderCard,
   canProcessResults = false,
   readOnlyResults = false,
   initialTab = 'form',
@@ -52,7 +56,11 @@ function LabRequestForm({
   const [urgent, setUrgent] = useState(false);
   const [selectedVisitId, setSelectedVisitId] = useState('');
   const [activeResultsTab, setActiveResultsTab] = useState(
-    initialTab === 'request-preview' ? 'request' : 'results',
+    initialTab === 'request-preview'
+      ? 'request'
+      : initialTab === 'results'
+        ? 'requests'
+        : 'results',
   );
   const [resultDraftsByVisit, setResultDraftsByVisit] = useState({});
   const [reportDatesByVisit, setReportDatesByVisit] = useState({});
@@ -664,7 +672,7 @@ function LabRequestForm({
             </article>
 
             {officialPaper && (
-              <div className="lab-request-screen-only flex flex-wrap justify-end gap-2">
+              <div className="lab-request-screen-only -mx-4 flex flex-wrap justify-end gap-2 border-t border-slate-200 bg-white px-4 py-3">
                 {!readOnlyResults && canProcessResults && selectedRequest && labStatus === 'Pending' && (
                   <button
                     type="button"
@@ -714,6 +722,69 @@ function LabRequestForm({
                 <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500 bg-white px-4 py-2 text-sm font-bold text-amber-900 transition hover:bg-amber-50">
                   <Printer size={14} /> Print Official Form
                 </button>
+                {readOnlyResults && resultEntryForm && selectedRequest && (
+                  <>
+                    {hasReturnedReport && (
+                      selectedRequest.labAcknowledgedAt ? (
+                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">
+                          <CheckCircle2 size={14} aria-hidden="true" />
+                          Acknowledged
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={submitting || !onAcknowledgeResults}
+                          onClick={() => onAcknowledgeResults?.(selectedRequest.visitId)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <ClipboardCheck size={14} aria-hidden="true" />
+                          {submitting ? 'Saving…' : 'Acknowledge'}
+                        </button>
+                      )
+                    )}
+                    {hasReturnedReport && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onSendToPrescription?.({
+                            ...selectedRequest,
+                            tests: (selectedRequest.tests || []).map((test) => ({ ...test })),
+                          })}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-violet-300 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-800 hover:bg-violet-100"
+                        >
+                          <Send size={14} aria-hidden="true" /> Send to Prescription Order
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onSendToReferral?.({
+                            ...selectedRequest,
+                            tests: (selectedRequest.tests || []).map((test) => ({ ...test })),
+                          })}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100"
+                        >
+                          <Send size={14} aria-hidden="true" /> Send to Referral
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onSendToFolderCard?.({
+                            ...selectedRequest,
+                            tests: (selectedRequest.tests || []).map((test) => ({ ...test })),
+                          })}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-400 bg-white px-3 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50"
+                        >
+                          <Send size={14} aria-hidden="true" /> Send to Folder and Card
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActiveResultsTab('requests')}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      Close Preview
+                    </button>
+                  </>
+                )}
               </div>
             )}
 
@@ -754,31 +825,81 @@ function LabRequestForm({
               <h2 className="flex items-center gap-2 text-base font-bold"><FlaskConical size={18} /> Current Requests</h2>
               <span className="rounded-full bg-white/15 px-2.5 py-1 text-xs font-semibold">{requestGroups.length}</span>
             </div>
-            <div className="max-h-64 divide-y divide-slate-100 overflow-y-auto">
-              {requestGroups.map((request) => {
-                const status = request.labStatus || request.status || 'Pending';
-                return (
-                  <button
-                    key={request.visitId || request.patientId}
-                    type="button"
-                    onClick={() => {
-                      setSelectedVisitId(request.visitId);
-                      setActiveResultsTab('results');
-                    }}
-                    aria-pressed={request.visitId === selectedRequest?.visitId}
-                    className={`w-full px-3 py-2.5 text-left hover:bg-blue-50 ${request.visitId === selectedRequest?.visitId ? 'bg-blue-50' : ''}`}
-                  >
-                    <span className="flex items-center justify-between gap-2">
-                      <strong className="truncate text-xs text-[#102b56]">{request.patientName || patientName || 'Patient'}</strong>
-                      <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${status === 'Reviewed' ? 'bg-emerald-100 text-emerald-800' : status === 'Results Ready' ? 'bg-teal-100 text-teal-800' : status === 'In Progress' ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-900'}`}>{status}</span>
-                    </span>
-                    <span className="mt-1 block text-[10px] text-slate-500">
-                      {request.labRequestNumber || 'Request'} · MRN {request.mrn || request.patientId || '—'} · {request.tests.length} test(s)
-                    </span>
-                  </button>
-                );
-              })}
-              {!requestGroups.length && <p className="p-5 text-center text-sm text-slate-500">No laboratory requests are recorded today.</p>}
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[920px] text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-600">
+                  <tr>
+                    <th className="w-12 px-3 py-3 text-center">#</th>
+                    <th className="px-3 py-3">MRN</th>
+                    <th className="px-3 py-3">Patient Name</th>
+                    <th className="px-3 py-3">Student ID</th>
+                    <th className="px-3 py-3">Result Date</th>
+                    <th className="px-3 py-3">Priority</th>
+                    <th className="px-3 py-3">Review Status</th>
+                    <th className="px-3 py-3 text-center">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {requestGroups.map((request, index) => {
+                    const status = request.labStatus || request.status || 'Pending';
+                    const reviewStatus = status === 'Reviewed'
+                      ? 'Reviewed'
+                      : status === 'Results Ready'
+                        ? 'Pending Review'
+                        : 'Pending';
+                    const priority = String(request.priority || 'normal').toLowerCase();
+                    return (
+                      <tr
+                        key={request.visitId || request.patientId}
+                        className={`hover:bg-blue-50/60 ${request.visitId === selectedRequest?.visitId ? 'bg-blue-50' : ''}`}
+                      >
+                        <td className="px-3 py-3 text-center font-semibold text-slate-500">{index + 1}</td>
+                        <td className="whitespace-nowrap px-3 py-3 font-mono font-semibold text-slate-800">
+                          {request.mrn || request.patientId || '—'}
+                        </td>
+                        <td className="px-3 py-3 font-semibold text-[#102b56]">
+                          {request.patientName || 'Patient'}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-slate-700">
+                          {request.studentId || '—'}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-slate-700">
+                          {formatFormDate(request.labDateOfReport || request.labResultReadyAt || request.visitDate)}
+                        </td>
+                        <td className="px-3 py-3">
+                          <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${priority === 'urgent' || priority === 'stat' ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-700'}`}>
+                            {priority === 'stat' ? 'STAT' : priority === 'urgent' ? 'Urgent' : 'Normal'}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3">
+                          <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${reviewStatus === 'Reviewed' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}`}>
+                            {reviewStatus}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedVisitId(request.visitId);
+                              setActiveResultsTab('results');
+                            }}
+                            className="inline-flex items-center justify-center rounded-md border border-blue-200 bg-white px-3 py-1.5 text-[11px] font-bold text-blue-700 hover:bg-blue-50"
+                          >
+                            View Result
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {!requestGroups.length && (
+                    <tr>
+                      <td colSpan="8" className="p-5 text-center text-sm text-slate-500">
+                        No laboratory requests are recorded today.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </section>}
         </div>
@@ -1155,9 +1276,11 @@ function LabRequestForm({
                     <div className="lab-result-screen-only flex flex-wrap items-center justify-between gap-2 sm:col-span-2 xl:col-span-4">
                       <p className="text-[10px] text-slate-500">Results return to {selectedRequest.requestingRoom || selectedRequest.department || 'the requesting room'}; clinical folder and patient card notes are not changed.</p>
                       <div className="flex flex-wrap gap-2">
-                        <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-1.5 rounded-md border border-teal-700 bg-white px-3 py-2 text-xs font-bold text-teal-800 hover:bg-teal-50">
-                          <Printer size={14} aria-hidden="true" /> Print Form
-                        </button>
+                        {!readOnlyResults && (
+                          <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-1.5 rounded-md border border-teal-700 bg-white px-3 py-2 text-xs font-bold text-teal-800 hover:bg-teal-50">
+                            <Printer size={14} aria-hidden="true" /> Print Form
+                          </button>
+                        )}
                         {!readOnlyResults && canProcessResults && ['Pending', 'Received'].includes(labStatus) && (
                           <button
                             type="button"

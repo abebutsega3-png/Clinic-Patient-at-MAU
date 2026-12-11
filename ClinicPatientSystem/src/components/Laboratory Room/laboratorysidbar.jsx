@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   LogOut,
   Microscope,
+  Settings,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -17,6 +18,7 @@ const navigationItems = [
   { name: 'In Progress', label: 'In Progress / Sample Processing', icon: Microscope },
   { name: 'Completed Results', label: 'Completed Results / Lab Logbook', icon: History },
   { name: 'Lab Report', label: 'Lab Report', icon: BarChart3 },
+  { name: 'Settings', label: 'Settings', icon: Settings },
 ];
 
 export default function LaboratorySidebar({

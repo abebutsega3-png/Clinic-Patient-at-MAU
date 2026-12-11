@@ -302,6 +302,87 @@ export const getEmergencyQueue = async (req, res) => {
   }
 };
 
+export const getEmergencyLabResults = async (_req, res) => {
+  try {
+    const visits = await prisma.clinicVisit.findMany({
+      where: { emergency: true },
+      orderBy: { visitDate: 'desc' },
+      take: 300,
+      select: {
+        id: true,
+        visitId: true,
+        patientId: true,
+        patientName: true,
+        visitDate: true,
+        department: true,
+        emergency: true,
+        examination: true,
+        patient: {
+          select: {
+            fullName: true,
+            cardNumber: true,
+            age: true,
+            sex: true,
+          },
+        },
+      },
+    });
+
+    const completedStatuses = new Set(['Results Ready', 'Reviewed', 'Approved', 'Completed']);
+    const data = visits.flatMap((visit) => {
+      const examination = visit.examination && typeof visit.examination === 'object'
+        ? visit.examination
+        : {};
+      const tests = Array.isArray(examination.labRequests) ? examination.labRequests : [];
+      const status = String(examination.labStatus || tests.find((test) => completedStatuses.has(test?.status))?.status || '');
+      if (!completedStatuses.has(status) || !tests.some((test) => String(test?.result || '').trim())) {
+        return [];
+      }
+
+      return [{
+        visitId: String(visit.id),
+        visitNumber: visit.visitId || String(visit.id),
+        patientName: visit.patient?.fullName || visit.patientName || 'Patient',
+        patientId: visit.patient?.cardNumber || visit.patientId || '',
+        age: visit.patient?.age ?? null,
+        sex: visit.patient?.sex || '',
+        visitDate: visit.visitDate,
+        requestingRoom: 'Emergency Room',
+        requestNumber: examination.labRequestNumber || '',
+        status,
+        tests: tests.map((test) => ({
+          testCode: test?.testCode || '',
+          testName: test?.testName || test?.testCode || 'Laboratory test',
+          category: test?.category || '',
+          result: test?.result ?? '',
+          unit: test?.unit || '',
+          referenceRange: test?.referenceRange || '',
+          flag: test?.flag || '',
+          species: test?.species || '',
+          stage: test?.stage || '',
+          parasiteCount: test?.parasiteCount ?? '',
+          remark: test?.remark || '',
+        })),
+        testedBy: examination.labTestedBy || '',
+        technicianSignature: examination.labTechnicianSignature || '',
+        dateOfReport: examination.labDateOfReport || examination.labResultReadyAt || null,
+        approvedBy: examination.labApprovedBy || examination.labApprovedByDraft || '',
+        technicianNotes: examination.labTechnicianNotes || '',
+        acknowledgedAt: examination.labAcknowledgedAt || null,
+        acknowledgedBy: examination.labAcknowledgedBy || '',
+      }];
+    });
+
+    return res.status(200).json({ success: true, count: data.length, data });
+  } catch (error) {
+    console.error('Failed to load Emergency Room laboratory results:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to load completed Emergency Room laboratory results.',
+    });
+  }
+};
+
 export const getEmergencyHistory = async (req, res) => {
   try {
     const emergencyVisits = await prisma.clinicVisit.findMany({

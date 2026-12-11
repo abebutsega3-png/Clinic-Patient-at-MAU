@@ -238,6 +238,13 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
   const [busyQueueId, setBusyQueueId] = useState('');
   const [selectedQueueId, setSelectedQueueId] = useState('');
   const [completedConsultationId, setCompletedConsultationId] = useState('');
+  const [labResultTransfer, setLabResultTransfer] = useState(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem('examination-lab-result-transfer') || 'null');
+    } catch {
+      return null;
+    }
+  });
   const [queueSearch, setQueueSearch] = useState('');
   const [queueStatus, setQueueStatus] = useState('all');
   const [queuePage, setQueuePage] = useState(1);
@@ -364,6 +371,9 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     const handleLabResultSubmitted = (payload = {}) => {
       if (payload.requestingRoom === 'Examination Room') refresh();
     };
+    const handleLabResultAcknowledged = (payload = {}) => {
+      if (payload.requestingRoom === 'Examination Room') refresh();
+    };
     refresh();
     const timer = window.setInterval(refresh, 30000);
     const socket = token ? io('/', { path: '/socket.io', auth: { token } }) : null;
@@ -379,6 +389,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     socket?.on('patient:routed-to-exam', refresh);
     socket?.on('lab:result-ready', handleLabResultReady);
     socket?.on('lab:result:submitted', handleLabResultSubmitted);
+    socket?.on('lab:result:acknowledged', handleLabResultAcknowledged);
       socket?.on('lab:order-created', refresh);
       socket?.on('consultation:completed', refresh);
       socket?.on('patient:referred', refresh);
@@ -396,6 +407,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       socket?.off('patient:routed-to-exam', refresh);
       socket?.off('lab:result-ready', handleLabResultReady);
       socket?.off('lab:result:submitted', handleLabResultSubmitted);
+      socket?.off('lab:result:acknowledged', handleLabResultAcknowledged);
       socket?.off('lab:order-created', refresh);
       socket?.off('consultation:completed', refresh);
       socket?.off('patient:referred', refresh);
@@ -450,8 +462,17 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     patientName: visit.patientRecordId?.fullName || visit.patientName,
     patientId: visit.patientId,
     mrn: visit.patientRecordId?.cardNumber || visit.patientId,
+    studentId: visit.patientRecordId?.universityIdNumber || visit.studentId || '',
     age: visit.patientRecordId?.age,
     gender: visit.patientRecordId?.sex,
+    visitType: visit.visitType || '',
+    diagnosis: visit.diagnosis || '',
+    chiefComplaint: visit.examination?.chiefComplaint || '',
+    historyOfPresentIllness: visit.examination?.historyOfPresentIllness || '',
+    physicalExamination: visit.examination?.physicalExamination || '',
+    vitals: visit.examination?.vitals || {},
+    prescriptions: visit.examination?.prescriptions || [],
+    patientAddress: visit.patientRecordId?.address || '',
     visitId: String(visit._id),
     visitDate: visit.visitDate,
     department: visit.department,
@@ -469,7 +490,46 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     labApprovedByDraft: visit.examination?.labApprovedByDraft || '',
     labReviewedAt: visit.examination?.labReviewedAt || null,
     labApprovedAt: visit.examination?.labApprovedAt || null,
+    labAcknowledgedAt: visit.examination?.labAcknowledgedAt || null,
+    labAcknowledgedBy: visit.examination?.labAcknowledgedBy || '',
   })));
+  const transferLabResultContext = (destination, request) => {
+    if (!request) return;
+    const snapshot = JSON.parse(JSON.stringify(request));
+    const transfer = {
+      destination,
+      visitId: snapshot.visitId || '',
+      mrn: snapshot.mrn || snapshot.patientId || '',
+      studentId: snapshot.studentId || '',
+      patientName: snapshot.patientName || '',
+      labRequestNumber: snapshot.labRequestNumber || '',
+      visitDate: snapshot.visitDate || '',
+      visitType: snapshot.visitType || '',
+      age: snapshot.age ?? '',
+      sex: snapshot.gender || '',
+      diagnosis: snapshot.diagnosis || '',
+      chiefComplaint: snapshot.chiefComplaint || '',
+      historyOfPresentIllness: snapshot.historyOfPresentIllness || '',
+      physicalExamination: snapshot.physicalExamination || '',
+      vitals: snapshot.vitals || {},
+      prescriptions: Array.isArray(snapshot.prescriptions) ? snapshot.prescriptions : [],
+      patientAddress: snapshot.patientAddress || '',
+      dateOfReport: snapshot.labDateOfReport || snapshot.labResultReadyAt || snapshot.visitDate || '',
+      priority: snapshot.priority || 'normal',
+      tests: Array.isArray(snapshot.tests) ? snapshot.tests : [],
+      transferredAt: new Date().toISOString(),
+    };
+    sessionStorage.setItem('examination-lab-result-transfer', JSON.stringify(transfer));
+    setLabResultTransfer(transfer);
+    if (destination === 'Prescription & Orders') {
+      onNavigate?.('Prescription & Orders');
+    } else if (destination === 'Department Routing & Referrals') {
+      onNavigate?.('Department Routing & Referrals');
+    } else if (destination === 'Folder & Card Return') {
+      if (snapshot.visitId) sessionStorage.setItem('folder-card-return-focus-visit', snapshot.visitId);
+      onNavigate?.('Folder & Card Return');
+    }
+  };
   const activeQueueVisit = getCurrentQueueVisit();
   const activeSavedVisit = activeQueueVisit
     ? visits.find((visit) => String(visit._id) === activeQueueVisit.visitId)
@@ -907,6 +967,23 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     }
   };
 
+  const handleAcknowledgeLabResults = async (visitId) => {
+    setSavingVisit(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await request(`/visits/${encodeURIComponent(visitId)}/lab-results/acknowledge`, {
+        method: 'POST',
+      });
+      setNotice(result?.message || 'Laboratory result acknowledged.');
+      await loadDashboard();
+    } catch (labError) {
+      setError(labError.message || 'Unable to acknowledge the laboratory result.');
+    } finally {
+      setSavingVisit(false);
+    }
+  };
+
   if (activeItem === 'OPD Register') {
     return <OpdRegister />;
   }
@@ -983,16 +1060,28 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
 
   if (['Patient Referrals', 'Department Routing & Referrals', 'Referrals'].includes(activeItem)) {
     return (
-      <PatientReferrals
-        referrals={referralRecords}
-        search={referralSearch}
-        onSearchChange={setReferralSearch}
-        activePatient={activeQueueVisit}
-        loading={loading}
-        error={error}
-        notice={notice}
-        onOpenConsultation={() => onNavigate?.('In Consultation')}
-      />
+      <div className="space-y-4">
+        {labResultTransfer?.destination === 'Department Routing & Referrals' && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
+            <div>
+              <p className="font-bold">Laboratory result context received</p>
+              <p className="mt-1 text-xs">{labResultTransfer.patientName || 'Patient'} · MRN {labResultTransfer.mrn || '—'} · Student ID {labResultTransfer.studentId || '—'}</p>
+            </div>
+            <span className="text-xs font-semibold">Read-only lab reference: {labResultTransfer.labRequestNumber || 'Lab Request'}</span>
+          </div>
+        )}
+        <PatientReferrals
+          referrals={referralRecords}
+          search={referralSearch}
+          onSearchChange={setReferralSearch}
+          activePatient={activeQueueVisit}
+          referralContext={labResultTransfer?.destination === 'Department Routing & Referrals' ? labResultTransfer : null}
+          loading={loading}
+          error={error}
+          notice={notice}
+          onOpenConsultation={() => onNavigate?.('In Consultation')}
+        />
+      </div>
     );
   }
 
@@ -1146,6 +1235,10 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
         onUpdateProcessing={handleLabProcessingUpdate}
         onSaveResults={handleSaveLabResults}
         onApproveResults={handleApproveLabResults}
+        onAcknowledgeResults={handleAcknowledgeLabResults}
+        onSendToPrescription={(request) => transferLabResultContext('Prescription & Orders', request)}
+        onSendToReferral={(request) => transferLabResultContext('Department Routing & Referrals', request)}
+        onSendToFolderCard={(request) => transferLabResultContext('Folder & Card Return', request)}
         canProcessResults={canProcessLabResults}
         onOpenQueue={() => onNavigate?.('Patient Queue')}
         submitting={savingVisit}
@@ -1160,6 +1253,15 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     if (['Prescriptions', 'Prescription & Orders'].includes(activeItem)) {
       return (
         <section className="space-y-4">
+          {labResultTransfer?.destination === 'Prescription & Orders' && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-violet-200 bg-violet-50 p-4 text-sm text-violet-950">
+              <div>
+                <p className="font-bold">Laboratory result context received</p>
+                <p className="mt-1 text-xs">{labResultTransfer.patientName || 'Patient'} · MRN {labResultTransfer.mrn || '—'} · Student ID {labResultTransfer.studentId || '—'}</p>
+              </div>
+              <span className="text-xs font-semibold">Read-only lab reference: {labResultTransfer.labRequestNumber || 'Lab Request'}</span>
+            </div>
+          )}
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <h1 className="text-2xl font-bold text-slate-900">Prescriptions &amp; Dispensing</h1>

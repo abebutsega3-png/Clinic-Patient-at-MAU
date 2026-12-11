@@ -51,3 +51,8 @@ export const requireLabProcessingAccess = () => requireRole(
   isLaboratoryRole,
   'Laboratory staff access is required to process lab results.',
 );
+
+export const requireLabSettingsAccess = () => requireRole(
+  (role) => isLaboratoryRole(role) || role.includes('admin'),
+  'Laboratory staff or system administrator access is required to manage laboratory settings.',
+);

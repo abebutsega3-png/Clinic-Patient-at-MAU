@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Eye,
   FlaskConical,
   Printer,
   RefreshCw,
   Search,
+  Send,
   X,
 } from 'lucide-react';
 import { io } from 'socket.io-client';
@@ -14,6 +18,8 @@ import { labTestCategories } from '../Examination Room/LabTestCatalog.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import LaboratoryNavbar from './laboratorynavbar.jsx';
 import LaboratorySidebar from './laboratorysidbar.jsx';
+import { loadLaboratorySettings } from './laboratorySettingsApi.js';
+import { readLaboratorySettings } from './laboratorySettingsStorage.js';
 
 const categoryColumns = [[0, 1], [2, 3], [4, 5]];
 const completedStatuses = ['Results Ready', 'Reviewed'];
@@ -241,10 +247,14 @@ export default function LaboratoryLogbook() {
   const location = useLocation();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [labSettings, setLabSettings] = useState(readLaboratorySettings);
+  const [settingsWarning, setSettingsWarning] = useState('');
   const [visits, setVisits] = useState([]);
   const [loading, setLoading] = useState(true);
   const [liveConnected, setLiveConnected] = useState(false);
   const [error, setError] = useState('');
+  const [resendNotice, setResendNotice] = useState('');
+  const [resendingRecordId, setResendingRecordId] = useState('');
   const [search, setSearch] = useState('');
   const [roomFilter, setRoomFilter] = useState('All');
   const [dateFilter, setDateFilter] = useState('');
@@ -254,9 +264,14 @@ export default function LaboratoryLogbook() {
   const printAfterSelectionRef = useRef(false);
   const defaultRange = useMemo(() => historyDateRange(), []);
 
-  const apiRequest = useCallback(async (path) => {
+  const apiRequest = useCallback(async (path, options = {}) => {
     const response = await fetch(`/api/examination${path}`, {
-      headers: { Authorization: `Bearer ${token}` },
+      ...options,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...options.headers,
+      },
     });
     const result = await response.json().catch(() => null);
     if (response.status === 401) expireSession();
@@ -265,6 +280,18 @@ export default function LaboratoryLogbook() {
     }
     return result.data;
   }, [expireSession, token]);
+
+  useEffect(() => {
+    let active = true;
+    void loadLaboratorySettings(token).then((result) => {
+      if (!active) return;
+      setLabSettings(result.settings);
+      setSettingsWarning(result.warning);
+    });
+    return () => {
+      active = false;
+    };
+  }, [token]);
 
   const loadLogbook = useCallback(async () => {
     if (!token) return;
@@ -276,7 +303,12 @@ export default function LaboratoryLogbook() {
         to: defaultRange.to,
       });
       const data = await apiRequest(`/lab-requests?${query.toString()}`);
-      setVisits(Array.isArray(data) ? data : []);
+      const nextVisits = Array.isArray(data) ? data : [];
+      const completedRecordIds = new Set(logbookRecords(nextVisits).map((record) => record.id));
+      setSelectedRecordId((currentId) => (
+        currentId && !completedRecordIds.has(currentId) ? '' : currentId
+      ));
+      setVisits(nextVisits);
       setError('');
     } catch (loadError) {
       setError(loadError.message || 'Unable to load the laboratory logbook.');
@@ -312,6 +344,29 @@ export default function LaboratoryLogbook() {
     };
   }, [loadLogbook, token]);
 
+  const resendCompletedRecord = async (record) => {
+    if (!labSettings.allowResendingCompletedResults) return;
+    if (
+      labSettings.requireConfirmationBeforeSending
+      && !window.confirm(`Resend the existing completed result to ${record.room}? The saved result will not be edited.`)
+    ) return;
+
+    setResendingRecordId(record.id);
+    setResendNotice('');
+    setError('');
+    try {
+      const result = await apiRequest(
+        `/visits/${encodeURIComponent(record.id)}/lab-results/resend`,
+        { method: 'POST' },
+      );
+      setResendNotice(`Previously submitted results resent to ${result?.requestingRoom || record.room}.`);
+    } catch (resendError) {
+      setError(resendError.message || 'Unable to resend completed results.');
+    } finally {
+      setResendingRecordId('');
+    }
+  };
+
   const records = useMemo(() => logbookRecords(visits), [visits]);
   const filteredRecords = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -335,6 +390,7 @@ export default function LaboratoryLogbook() {
   }), [records, today]);
 
   const selectedRecord = filteredRecords.find((record) => record.id === selectedRecordId) || null;
+  const selectedRecordIndex = filteredRecords.findIndex((record) => record.id === selectedRecordId);
 
   useEffect(() => {
     if (!selectedRecordId || !selectedRecord) return undefined;
@@ -355,6 +411,7 @@ export default function LaboratoryLogbook() {
       'In Progress': '/laboratory-room/in-progress',
       'Completed Results': '/laboratory-room/logbook',
       'Lab Report': '/laboratory-room/report',
+      Settings: '/laboratory-room/settings',
     };
     navigate(paths[page] || paths.Dashboard);
   };
@@ -362,6 +419,18 @@ export default function LaboratoryLogbook() {
   const viewForm = (record) => {
     printAfterSelectionRef.current = false;
     setSelectedRecordId(record.id);
+  };
+
+  const closeForm = () => {
+    printAfterSelectionRef.current = false;
+    setSelectedRecordId('');
+  };
+
+  const selectAdjacentRecord = (offset) => {
+    const adjacentRecord = filteredRecords[selectedRecordIndex + offset];
+    if (!adjacentRecord) return;
+    printAfterSelectionRef.current = false;
+    setSelectedRecordId(adjacentRecord.id);
   };
 
   const printForm = (record) => {
@@ -434,6 +503,8 @@ export default function LaboratoryLogbook() {
           )}
 
           {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
+          {settingsWarning && <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">{settingsWarning}</p>}
+          {resendNotice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{resendNotice}</p>}
 
           <section aria-label="Laboratory logbook summary" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <SummaryCard label="Completed Today" value={metrics.completedToday} tone="border-teal-200 bg-teal-50 text-teal-900" />
@@ -449,7 +520,10 @@ export default function LaboratoryLogbook() {
                 <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
                 <input
                   value={search}
-                  onChange={(event) => setSearch(event.target.value)}
+                  onChange={(event) => {
+                    closeForm();
+                    setSearch(event.target.value);
+                  }}
                   placeholder="Search patient, record no., or request no."
                   className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-100"
                 />
@@ -458,7 +532,10 @@ export default function LaboratoryLogbook() {
                 Requesting Room
                 <select
                   value={roomFilter}
-                  onChange={(event) => setRoomFilter(event.target.value)}
+                  onChange={(event) => {
+                    closeForm();
+                    setRoomFilter(event.target.value);
+                  }}
                   className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal text-slate-800 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-100"
                 >
                   <option>All</option>
@@ -471,7 +548,10 @@ export default function LaboratoryLogbook() {
                 <input
                   type="date"
                   value={dateFilter}
-                  onChange={(event) => setDateFilter(event.target.value)}
+                  onChange={(event) => {
+                    closeForm();
+                    setDateFilter(event.target.value);
+                  }}
                   className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal text-slate-800 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-100"
                 />
               </label>
@@ -533,6 +613,18 @@ export default function LaboratoryLogbook() {
                             >
                               <Printer size={13} aria-hidden="true" /> Print
                             </button>
+                            {labSettings.allowResendingCompletedResults && (
+                              <button
+                                type="button"
+                                onClick={() => void resendCompletedRecord(record)}
+                                disabled={resendingRecordId === record.id}
+                                aria-label={`Resend completed results to ${record.room}`}
+                                className="inline-flex items-center gap-1 rounded-md border border-blue-300 px-2 py-1.5 font-semibold text-blue-800 hover:bg-blue-50 disabled:cursor-wait disabled:opacity-50"
+                              >
+                                <Send size={13} aria-hidden="true" />
+                                {resendingRecordId === record.id ? 'Sending…' : 'Resend'}
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -550,12 +642,54 @@ export default function LaboratoryLogbook() {
           </section>
 
           {selectedRecord && (
-            <section ref={previewRef} className="space-y-3">
+            <section ref={previewRef} className="mx-auto w-full max-w-4xl space-y-3">
               <div className="lab-logbook-screen-only flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-lg font-bold text-slate-900">Read-only Form Preview</h2>
                   <p className="text-xs text-slate-500">{selectedRecord.requestNo || 'Lab Request'} · Sent to {selectedRecord.room}</p>
                 </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={closeForm}
+                    className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <ArrowLeft size={14} aria-hidden="true" /> Back to Logbook
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectAdjacentRecord(-1)}
+                    disabled={selectedRecordIndex <= 0}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ChevronLeft size={14} aria-hidden="true" /> Previous
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectAdjacentRecord(1)}
+                    disabled={selectedRecordIndex < 0 || selectedRecordIndex >= filteredRecords.length - 1}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    Next <ChevronRight size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-xs font-bold text-white hover:bg-teal-800"
+                  >
+                    <Printer size={14} aria-hidden="true" /> Print Form
+                  </button>
+                </div>
+              </div>
+              <ReadOnlyForm record={selectedRecord} />
+              <div className="lab-logbook-screen-only flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={closeForm}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <ArrowLeft size={14} aria-hidden="true" /> Back to Logbook
+                </button>
                 <button
                   type="button"
                   onClick={() => window.print()}
@@ -564,7 +698,6 @@ export default function LaboratoryLogbook() {
                   <Printer size={14} aria-hidden="true" /> Print Form
                 </button>
               </div>
-              <ReadOnlyForm record={selectedRecord} />
             </section>
           )}
         </main>

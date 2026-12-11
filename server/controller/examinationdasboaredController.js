@@ -370,6 +370,8 @@ const preserveLabWorkflow = (visit, examinationData, user) => {
     labApprovedBy: workflow.labApprovedBy || '',
     labApprovedByDraft: workflow.labApprovedByDraft || '',
     labApprovedAt: workflow.labApprovedAt || null,
+    labAcknowledgedAt: workflow.labAcknowledgedAt || null,
+    labAcknowledgedBy: workflow.labAcknowledgedBy || '',
   };
 };
 
@@ -990,6 +992,8 @@ export const getExaminationLabRequests = async (req, res) => {
           labApprovedByDraft: exam.labApprovedByDraft || '',
           labReviewedAt: exam.labReviewedAt || null,
           labApprovedAt: exam.labApprovedAt || null,
+          labAcknowledgedAt: exam.labAcknowledgedAt || null,
+          labAcknowledgedBy: exam.labAcknowledgedBy || '',
         },
       };
     });

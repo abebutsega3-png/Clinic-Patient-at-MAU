@@ -15,7 +15,6 @@ import {
   getPrescriptionMedicineAvailability,
   listExaminationQueue,
   approveLabResults,
-  saveLabResults,
   saveExaminationDraft,
   searchExaminationPatients,
   sendInjectionDressingOrders,
@@ -25,6 +24,14 @@ import {
   updateLabProcessingStatus,
   updateExaminationQueue,
 } from '../controller/examinationdasboaredController.js';
+import {
+  acknowledgeExaminationLabResult,
+  getAggregatedLabReport,
+  getCompletedLabLogbook,
+  resendCompletedLabResults,
+  saveLabRegisterEntries,
+  submitLabResults,
+} from '../controller/laboratoryController.js';
 import {
   getExaminationReports,
   sendExaminationReportToClinicHead,
@@ -37,9 +44,17 @@ import { addCardRoomClinicalNote } from '../controller/cardRoomController.js';
 
 const router = Router();
 
+const getLabRequests = (req, res, next) => (
+  req.query?.history === 'true'
+    ? getCompletedLabLogbook(req, res, next)
+    : getExaminationLabRequests(req, res, next)
+);
+
 router.use(verifyUser);
 router.get('/dashboard', requireExaminationRoomAccess(), getExaminationDashboard);
-router.get('/lab-requests', requireExaminationOrLabAccess(), getExaminationLabRequests);
+router.get('/lab-requests', requireExaminationOrLabAccess(), getLabRequests);
+router.get('/lab-logbook', requireExaminationOrLabAccess(), getCompletedLabLogbook);
+router.get('/lab-report', requireExaminationOrLabAccess(), getAggregatedLabReport);
 router.get('/referrals', requireExaminationRoomAccess(), getExaminationReferrals);
 router.get('/reports', requireExaminationRoomAccess(), getExaminationReports);
 router.post('/reports/send-to-clinic-head', requireExaminationRoomAccess(), sendExaminationReportToClinicHead);
@@ -67,7 +82,14 @@ router.patch(
 router.post('/visits/:visitId/prescriptions', requireExaminationRoomAccess(), submitPrescription);
 router.post('/visits/:visitId/examination', requireExaminationRoomAccess(), submitExamination);
 router.patch('/visits/:visitId/lab-status', requireLabProcessingAccess(), updateLabProcessingStatus);
-router.put('/visits/:visitId/lab-results', requireLabProcessingAccess(), saveLabResults);
+router.put('/visits/:visitId/lab-results', requireLabProcessingAccess(), submitLabResults);
 router.post('/visits/:visitId/lab-results/approve', requireLabProcessingAccess(), approveLabResults);
+router.post(
+  '/visits/:visitId/lab-results/acknowledge',
+  requireExaminationRoomAccess(),
+  acknowledgeExaminationLabResult,
+);
+router.post('/visits/:visitId/lab-results/resend', requireLabProcessingAccess(), resendCompletedLabResults);
+router.put('/lab-register', requireLabProcessingAccess(), saveLabRegisterEntries);
 
 export default router;

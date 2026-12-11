@@ -13,6 +13,8 @@ import { labTestCategories } from '../Examination Room/LabTestCatalog.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import LaboratoryNavbar from './laboratorynavbar.jsx';
 import LaboratorySidebar from './laboratorysidbar.jsx';
+import { loadLaboratorySettings } from './laboratorySettingsApi.js';
+import { readLaboratorySettings } from './laboratorySettingsStorage.js';
 
 const activeStatuses = ['Received', 'Sample Collected', 'In Progress', 'Results Ready'];
 const editableStatuses = activeStatuses;
@@ -261,12 +263,14 @@ const navigationPaths = {
   'In Progress': '/laboratory-room/in-progress',
   'Completed Results': '/laboratory-room/logbook',
   'Lab Report': '/laboratory-room/report',
+  Settings: '/laboratory-room/settings',
 };
 
 function LaboratoryInProgress() {
   const { token, user, expireSession } = useAuth();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [labSettings, setLabSettings] = useState(readLaboratorySettings);
   const [requests, setRequests] = useState([]);
   const [activeVisitId, setActiveVisitId] = useState('');
   const [resultDraftsByVisit, setResultDraftsByVisit] = useState({});
@@ -293,6 +297,16 @@ function LaboratoryInProgress() {
     }
     return result.data;
   }, [expireSession, token]);
+
+  useEffect(() => {
+    let active = true;
+    void loadLaboratorySettings(token).then((result) => {
+      if (active) setLabSettings(result.settings);
+    });
+    return () => {
+      active = false;
+    };
+  }, [token]);
 
   const loadRequests = useCallback(async (showLoading = false) => {
     if (!token) return;
@@ -362,7 +376,11 @@ function LaboratoryInProgress() {
   ]));
   const resultDrafts = resultDraftsByVisit[sampleKey] || savedResultDrafts;
   const savedFooter = {
-    testedBy: activeSample?.labTestedBy || user?.name || user?.username || '',
+    testedBy: activeSample?.labTestedBy
+      || (editableStatuses.includes(activeSample?.labStatus) ? labSettings.defaultTestedBy : '')
+      || user?.name
+      || user?.username
+      || '',
     technicianSignature: activeSample?.labTechnicianSignature || '',
     dateOfReport: activeSample?.labDateOfReport
       ? clinicDateInput(activeSample.labDateOfReport)
@@ -411,6 +429,10 @@ function LaboratoryInProgress() {
       setError('Complete Tested and Signature of Lab. Tech. before submitting.');
       return;
     }
+    if (
+      labSettings.requireConfirmationBeforeSending
+      && !window.confirm(`Submit these laboratory results to ${activeSample.requestingRoom || 'the requesting room'}? Submitted results will be read-only.`)
+    ) return;
 
     const results = activeSample.tests.map((test) => {
       const testCode = test.testCode || test.testName;
@@ -470,6 +492,11 @@ function LaboratoryInProgress() {
 
   const approveResults = async () => {
     if (!activeSample) return;
+    if (
+      labSettings.requireConfirmationBeforeSending
+      && !window.confirm('Approve and return these laboratory results to the requesting room?')
+    ) return;
+
     setSaving(true);
     setError('');
     setNotice('');
@@ -719,7 +746,7 @@ function LaboratoryInProgress() {
                           />
                         </label>
                         <label className="font-bold">
-                          Approved By
+                          {labSettings.approvedByLabel || 'Approved By'}
                           <input
                             value={footerDraft.approvedBy}
                             maxLength={120}

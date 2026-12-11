@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../components/context/AuthContext.jsx';
 import StudentFolderCardModal from '../components/StudentFolderCardModal.jsx';
+import EmergencyLabResults from '../components/Examination Room/EmergencyLabResults.jsx';
 
 const navigation = [
   { label: 'Dashboard', icon: LayoutDashboard },
@@ -32,6 +33,7 @@ const navigation = [
   { label: 'Emergency Examination', icon: Stethoscope },
   { label: 'Emergency Treatment', icon: Activity },
   { label: 'Laboratory Requests', icon: FlaskConical },
+  { label: 'Laboratory Results', icon: FlaskConical },
   { label: 'Medication & Prescription', icon: Pill },
   { label: 'Emergency Procedures', icon: Bandage },
   { label: 'Emergency Referral', icon: Hospital },
@@ -58,6 +60,16 @@ export default function EmergencyRoomDashboard() {
   const [summary, setSummary] = useState(null);
   const [queue, setQueue] = useState([]);
   const [history, setHistory] = useState([]);
+  const [labResults, setLabResults] = useState([]);
+  const [labResultsLoading, setLabResultsLoading] = useState(false);
+  const [labResultTransfer, setLabResultTransfer] = useState(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem('emergency-lab-result-transfer') || 'null');
+    } catch {
+      return null;
+    }
+  });
+  const [acknowledgingVisitId, setAcknowledgingVisitId] = useState('');
   const [selected, setSelected] = useState(null);
   const [folderPatient, setFolderPatient] = useState(null);
   const [folderVisitId, setFolderVisitId] = useState('');
@@ -125,6 +137,19 @@ export default function EmergencyRoomDashboard() {
     }
   }, [request]);
 
+  const loadEmergencyLabResults = useCallback(async () => {
+    setLabResultsLoading(true);
+    try {
+      const result = await request('/lab-results');
+      setLabResults(result.data || []);
+    } catch (loadError) {
+      console.error('Unable to load Emergency Room laboratory results:', loadError);
+      setError(loadError.message || 'Unable to load completed laboratory results.');
+    } finally {
+      setLabResultsLoading(false);
+    }
+  }, [request]);
+
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
@@ -142,18 +167,28 @@ export default function EmergencyRoomDashboard() {
       refresh();
     };
     const handleLabResultSubmitted = (payload = {}) => {
-      if (payload.requestingRoom === 'Emergency Room') refresh();
+      if (payload.requestingRoom === 'Emergency Room') {
+        refresh();
+        if (activePage === 'Laboratory Results') void loadEmergencyLabResults();
+      }
+    };
+    const handleLabResultAcknowledged = (payload = {}) => {
+      if (payload.requestingRoom === 'Emergency Room') {
+        void loadEmergencyLabResults();
+      }
     };
     socket.on('clinic:queue-updated', refresh);
     socket.on('incoming:issue_flagged', handleHandoverIssue);
     socket.on('lab:result:submitted', handleLabResultSubmitted);
+    socket.on('lab:result:acknowledged', handleLabResultAcknowledged);
     return () => {
       socket.off('clinic:queue-updated', refresh);
       socket.off('incoming:issue_flagged', handleHandoverIssue);
       socket.off('lab:result:submitted', handleLabResultSubmitted);
+      socket.off('lab:result:acknowledged', handleLabResultAcknowledged);
       socket.disconnect();
     };
-  }, [loadWorkspace, token]);
+  }, [activePage, loadEmergencyLabResults, loadWorkspace, token]);
 
   useEffect(() => {
     if (!['Emergency History', 'Emergency Reports'].includes(activePage)) return;
@@ -283,6 +318,25 @@ export default function EmergencyRoomDashboard() {
     }
   };
 
+  const acknowledgeEmergencyLabResult = async (visitReference) => {
+    setAcknowledgingVisitId(visitReference);
+    setError('');
+    setNotice('');
+    try {
+      const result = await request(
+        `/visits/${encodeURIComponent(visitReference)}/lab-results/acknowledge`,
+        { method: 'POST' },
+      );
+      setNotice(result.message || 'Laboratory result acknowledged.');
+      await loadEmergencyLabResults();
+    } catch (acknowledgementError) {
+      console.error('Unable to acknowledge Emergency Room laboratory result:', acknowledgementError);
+      setError(acknowledgementError.message || 'Unable to acknowledge the laboratory result.');
+    } finally {
+      setAcknowledgingVisitId('');
+    }
+  };
+
   const updateForm = (event) => {
     const { name, value } = event.target;
     setForm((current) => ({ ...current, [name]: value }));
@@ -303,8 +357,34 @@ export default function EmergencyRoomDashboard() {
   if (user.mustChangePassword) return <Navigate to="/change-password" replace />;
   if (!roles.some((role) => role.includes('emergency'))) return <Navigate to="/" replace />;
 
+  const transferEmergencyLabContext = (destination, record) => {
+    if (!record) return;
+    const snapshot = JSON.parse(JSON.stringify(record));
+    const transfer = {
+      destination,
+      visitId: snapshot.visitId || '',
+      mrn: snapshot.patientId || snapshot.mrn || '',
+      studentId: snapshot.studentId || '',
+      patientName: snapshot.patientName || '',
+      labRequestNumber: snapshot.requestNumber || snapshot.visitNumber || '',
+      dateOfReport: snapshot.dateOfReport || snapshot.visitDate || '',
+      priority: snapshot.priority || 'urgent',
+      tests: Array.isArray(snapshot.tests) ? snapshot.tests : [],
+      transferredAt: new Date().toISOString(),
+    };
+    sessionStorage.setItem('emergency-lab-result-transfer', JSON.stringify(transfer));
+    setLabResultTransfer(transfer);
+    if (destination === 'Medication & Prescription') changePage(destination);
+    else if (destination === 'Emergency Referral') changePage(destination);
+    else if (destination === 'Folder & Card Return') {
+      if (snapshot.visitId) sessionStorage.setItem('folder-card-return-focus-visit', snapshot.visitId);
+      changePage(destination);
+    }
+  };
+
   const changePage = (page) => {
     setActivePage(page);
+    if (page === 'Laboratory Results') void loadEmergencyLabResults();
     setError('');
     setNotice('');
     setSidebarOpen(false);
@@ -674,6 +754,18 @@ export default function EmergencyRoomDashboard() {
             </Panel>
           )}
 
+          {activePage === 'Laboratory Results' && (
+            <EmergencyLabResults
+              records={labResults}
+              loading={labResultsLoading}
+              acknowledgingVisitId={acknowledgingVisitId}
+              onAcknowledge={acknowledgeEmergencyLabResult}
+              onSendToPrescription={(record) => transferEmergencyLabContext('Medication & Prescription', record)}
+              onSendToReferral={(record) => transferEmergencyLabContext('Emergency Referral', record)}
+              onSendToFolderCard={(record) => transferEmergencyLabContext('Folder & Card Return', record)}
+            />
+          )}
+
           {activePage === 'Folder & Card Return' && (
             <section className="space-y-4">
               <header className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -755,9 +847,18 @@ export default function EmergencyRoomDashboard() {
             />
           )}
 
-          {!['Dashboard', 'Emergency Patient Queue', 'Emergency Patient Registration', 'Folder & Card Return'].includes(activePage) && !historySection && (
+          {!['Dashboard', 'Emergency Patient Queue', 'Emergency Patient Registration', 'Laboratory Results', 'Folder & Card Return'].includes(activePage) && !historySection && (
             <div className="space-y-5">
               {renderPatientSummary()}
+              {labResultTransfer && ['Medication & Prescription', 'Emergency Referral', 'Folder & Card Return'].includes(labResultTransfer.destination) && labResultTransfer.destination === activePage && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
+                  <div>
+                    <p className="font-bold">Laboratory result context received</p>
+                    <p className="mt-1 text-xs">{labResultTransfer.patientName || 'Patient'} · MRN {labResultTransfer.mrn || '—'} · Student ID {labResultTransfer.studentId || '—'}</p>
+                  </div>
+                  <span className="text-xs font-semibold">Read-only reference: {labResultTransfer.labRequestNumber || 'Lab Request'}</span>
+                </div>
+              )}
               <Panel title={activePage} description={activePage === 'Triage & Vital Signs' ? 'Record priority and vital signs at first contact.' : 'Clinical entries are saved to the selected patient and emergency visit.'}>
                 {renderForm()}
               </Panel>

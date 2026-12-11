@@ -1000,6 +1000,15 @@ model SystemSettings {
   @@map("system_settings")
 }
 
+model LaboratoryRoomSettings {
+  id        Int      @id @default(1)
+  settings  Json     @default("{}")
+  updatedBy String?  @map("updated_by") @db.VarChar(120)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamp(3)
+
+  @@map("laboratory_room_settings")
+}
+
 model MasterDataRecord {
   id                          String            @id @default(cuid())
   category                    String
