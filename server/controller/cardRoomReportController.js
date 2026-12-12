@@ -1,15 +1,12 @@
 import prisma from '../db/db.js';
-import { getActiveRolePermissions } from './cardRoomController.js';
+import { notifyClinicHeads } from '../utils/clinicHeadAlert.js';
+import {
+  getDefaultCardRoomReportPreferences,
+  loadCardRoomReportPreferences,
+} from './cardRoomSettingsController.js';
 
 const clinicTimeZone = 'Africa/Addis_Ababa';
-const rooms = ['Examination Room', 'Emergency Room'];
-const visitTypes = ['New', 'Returning'];
-const handoverStatuses = [
-  'Pending Card Room Receipt',
-  'Received & Archived',
-  'Discrepancy Reported',
-];
-const presets = ['today', 'week', 'month', 'custom'];
+const presets = ['today', 'week', 'month', 'three-months', 'six-months', 'year', 'custom'];
 
 const trim = (value, limit = 120) =>
   typeof value === 'string' ? value.trim().slice(0, limit) : '';
@@ -46,6 +43,36 @@ const clinicBoundary = (date) => {
   return utcDate.toISOString().replace('T', ' ').slice(0, 23);
 };
 
+const getCardRoomReportPreferences = async () => {
+  try {
+    return await loadCardRoomReportPreferences();
+  } catch (error) {
+    console.error('Unable to load Card Room report preferences; standard defaults will be used:', error);
+    return getDefaultCardRoomReportPreferences();
+  }
+};
+
+const applyReportPreferences = (reportData, preferences) => {
+  const records = reportData.records.filter((record) => (
+    (record.record_type === 'Registration' && preferences.includeNewRegistrations)
+    || (record.record_type === 'Returning Visit' && preferences.includeReturningVisits)
+  ));
+  const newRegistrations = preferences.includeNewRegistrations
+    ? reportData.summary.newRegistrations
+    : 0;
+  const returningStudentVisits = preferences.includeReturningVisits
+    ? reportData.summary.returningStudentVisits
+    : 0;
+  return {
+    summary: {
+      newRegistrations,
+      returningStudentVisits,
+      totalAttendance: newRegistrations + returningStudentVisits,
+    },
+    records,
+  };
+};
+
 const getPeriod = (req) => {
   const rawPreset = trim(req.query?.preset, 20);
   const preset = rawPreset || (req.query?.from || req.query?.to ? 'custom' : 'month');
@@ -61,6 +88,12 @@ const getPeriod = (req) => {
     from = shiftDate(today, -((weekday + 6) % 7));
   } else if (preset === 'month') {
     from = `${today.slice(0, 7)}-01`;
+  } else if (preset === 'three-months' || preset === 'six-months' || preset === 'year') {
+    const monthCount = preset === 'three-months' ? 3 : preset === 'six-months' ? 6 : 12;
+    const firstMonth = new Date(`${today}T12:00:00.000Z`);
+    firstMonth.setUTCDate(1);
+    firstMonth.setUTCMonth(firstMonth.getUTCMonth() - monthCount + 1);
+    from = firstMonth.toISOString().slice(0, 10);
   } else {
     from = trim(req.query?.from, 10);
     to = trim(req.query?.to, 10);
@@ -72,18 +105,7 @@ const getPeriod = (req) => {
   return { period: { from, to, preset } };
 };
 
-const buildBreakdown = (records, field) => {
-  const counts = new Map();
-  for (const record of records) {
-    const label = trim(record[field], 200).toLocaleUpperCase();
-    if (label) counts.set(label, (counts.get(label) || 0) + 1);
-  }
-  return [...counts.entries()]
-    .map(([label, count]) => ({ label, count }))
-    .sort((left, right) => right.count - left.count || left.label.localeCompare(right.label));
-};
-
-const reportQuery = async ({ period, room, visitType, department, handoverStatus, canViewClinicalRecords }) => {
+const reportQuery = async ({ period }) => {
   const start = clinicBoundary(period.from);
   const end = clinicBoundary(shiftDate(period.to, 1));
 
@@ -130,7 +152,6 @@ const reportQuery = async ({ period, room, visitType, department, handoverStatus
           ''
         ) AS full_name,
         COALESCE(NULLIF(p.data->>'sex', ''), NULLIF(p.data->>'gender', ''), '') AS sex,
-        NULLIF(COALESCE(p.data->>'age', p.data->>'age_years'), '')::integer AS age,
         COALESCE(
           NULLIF(p.data->>'academicDepartment', ''),
           NULLIF(p.data->>'academic_department', ''),
@@ -176,37 +197,13 @@ const reportQuery = async ({ period, room, visitType, department, handoverStatus
             ''
           )
         END AS room_name,
-        CASE WHEN ${canViewClinicalRecords} THEN upper(COALESCE(
-          NULLIF(v.data->'examination'->>'mainDx', ''),
-          NULLIF(v.data->'examination'->>'main_dx', ''),
-          NULLIF(v.data->'examination'->>'mainDiagnosis', ''),
-          NULLIF(v.data->'examination'->>'diagnosis', ''),
-          NULLIF(v.data->'emergencyCare'->>'mainDx', ''),
-          NULLIF(v.data->'emergencyCare'->>'diagnosis', ''),
-          NULLIF(v.data->>'diagnosis', ''),
+        COALESCE(
+          NULLIF(p.data->>'id', ''),
+          NULLIF(v.data->>'patientRecordId', ''),
+          NULLIF(v.data->>'patient_record_id', ''),
           ''
-        )) ELSE '' END AS main_dx,
-        CASE WHEN ${canViewClinicalRecords} THEN upper(COALESCE(
-          NULLIF(v.data->'examination'->>'hmisDx', ''),
-          NULLIF(v.data->'examination'->>'hmis_dx', ''),
-          NULLIF(v.data->'examination'->>'hmisDiagnosis', ''),
-          NULLIF(v.data->'emergencyCare'->>'hmisDx', ''),
-          NULLIF(v.data->'emergencyCare'->>'hmis_dx', ''),
-          NULLIF(v.data->'emergencyCare'->>'hmisDiagnosis', ''),
-          ''
-        )) ELSE '' END AS hmis_dx,
-        CASE
-          WHEN COALESCE(q.data->>'handover_status', q.data->>'handoverStatus', t.data->>'handover_status', t.data->>'handoverStatus') = 'Discrepancy Reported'
-            THEN 'Discrepancy Reported'
-          WHEN COALESCE(q.data->>'handover_status', q.data->>'handoverStatus', t.data->>'handover_status', t.data->>'handoverStatus') = 'Received & Archived'
-            OR q.data->>'status' = 'RECEIVED_BY_CARD_ROOM'
-            OR t.data->>'status' = 'RECEIVED_BY_CARD_ROOM'
-            THEN 'Received & Archived'
-          WHEN COALESCE(q.data->>'handover_status', q.data->>'handoverStatus') IS NOT NULL
-            THEN COALESCE(q.data->>'handover_status', q.data->>'handoverStatus')
-          WHEN t.data IS NOT NULL THEN 'Pending Card Room Receipt'
-          ELSE 'Not Applicable'
-        END AS handover_status
+        ) AS patient_record_id,
+        'Visit'::text AS record_type
       FROM visit_rows AS v
       LEFT JOIN patient_rows AS p
         ON NULLIF(p.data->>'id', '') = NULLIF(COALESCE(v.data->>'patientRecordId', v.data->>'patient_record_id'), '')
@@ -242,7 +239,6 @@ const reportQuery = async ({ period, room, visitType, department, handoverStatus
         COALESCE(NULLIF(p.data->>'universityIdNumber', ''), NULLIF(p.data->>'student_id_no', ''), NULLIF(p.data->>'patientId', ''), '') AS student_id_no,
         COALESCE(NULLIF(p.data->>'fullName', ''), NULLIF(q.data->>'patientName', ''), '') AS full_name,
         COALESCE(NULLIF(p.data->>'sex', ''), NULLIF(p.data->>'gender', ''), '') AS sex,
-        NULLIF(COALESCE(p.data->>'age', p.data->>'age_years'), '')::integer AS age,
         COALESCE(NULLIF(p.data->>'academicDepartment', ''), NULLIF(p.data->>'academic_department', ''), NULLIF(p.data->>'department', ''), '') AS department,
         CASE
           WHEN lower(COALESCE(q.data->>'visitType', q.data->>'visit_type', '')) IN ('new', 'new visit')
@@ -255,14 +251,8 @@ const reportQuery = async ({ period, room, visitType, department, handoverStatus
           WHEN lower(COALESCE(q.data->>'returned_from_room', q.data->>'returnedFromRoom', q.data->>'department', '')) LIKE '%exam%' THEN 'Examination Room'
           ELSE COALESCE(NULLIF(q.data->>'returned_from_room', ''), NULLIF(q.data->>'returnedFromRoom', ''), NULLIF(q.data->>'department', ''), '')
         END AS room_name,
-        ''::text AS main_dx,
-        ''::text AS hmis_dx,
-        CASE
-          WHEN COALESCE(q.data->>'handover_status', q.data->>'handoverStatus') = 'Discrepancy Reported' THEN 'Discrepancy Reported'
-          WHEN COALESCE(q.data->>'handover_status', q.data->>'handoverStatus') = 'Received & Archived' THEN 'Received & Archived'
-          WHEN COALESCE(q.data->>'handover_status', q.data->>'handoverStatus') IS NOT NULL THEN COALESCE(q.data->>'handover_status', q.data->>'handoverStatus')
-          ELSE 'Not Applicable'
-        END AS handover_status
+        COALESCE(NULLIF(p.data->>'id', ''), '') AS patient_record_id,
+        'Visit'::text AS record_type
       FROM queue_rows AS q
       LEFT JOIN patient_rows AS p
         ON NULLIF(COALESCE(p.data->>'patientId', p.data->>'patient_id'), '') = NULLIF(COALESCE(q.data->>'patientId', q.data->>'patient_id'), '')
@@ -283,7 +273,6 @@ const reportQuery = async ({ period, room, visitType, department, handoverStatus
         COALESCE(NULLIF(p.data->>'universityIdNumber', ''), NULLIF(p.data->>'student_id_no', ''), NULLIF(p.data->>'patientId', ''), '') AS student_id_no,
         COALESCE(NULLIF(p.data->>'fullName', ''), NULLIF(r.data->>'patientName', ''), '') AS full_name,
         COALESCE(NULLIF(p.data->>'sex', ''), NULLIF(p.data->>'gender', ''), '') AS sex,
-        NULLIF(COALESCE(p.data->>'age', p.data->>'age_years'), '')::integer AS age,
         COALESCE(NULLIF(p.data->>'academicDepartment', ''), NULLIF(p.data->>'academic_department', ''), NULLIF(p.data->>'department', ''), '') AS department,
         CASE
           WHEN lower(COALESCE(p.data->>'patientType', p.data->>'patient_type', '')) LIKE 'new%'
@@ -296,9 +285,8 @@ const reportQuery = async ({ period, room, visitType, department, handoverStatus
           WHEN lower(COALESCE(r.data->>'department', '')) LIKE '%exam%' THEN 'Examination Room'
           ELSE COALESCE(NULLIF(r.data->>'department', ''), '')
         END AS room_name,
-        CASE WHEN ${canViewClinicalRecords} THEN upper(COALESCE(NULLIF(r.data->>'diagnosis', ''), '')) ELSE '' END AS main_dx,
-        ''::text AS hmis_dx,
-        'Recorded'::text AS handover_status
+        COALESCE(NULLIF(p.data->>'id', ''), '') AS patient_record_id,
+        'Legacy'::text AS record_type
       FROM patient_record_rows AS r
       LEFT JOIN patient_rows AS p
         ON NULLIF(COALESCE(p.data->>'patientId', p.data->>'patient_id'), '') = NULLIF(COALESCE(r.data->>'patientId', r.data->>'patient_id'), '')
@@ -319,20 +307,82 @@ const reportQuery = async ({ period, room, visitType, department, handoverStatus
       student_id_no,
       full_name,
       sex,
-      age,
       department,
       visit_type,
       room_name,
-      main_dx,
-      hmis_dx,
-      handover_status
+      patient_record_id,
+      record_type
     FROM all_records
-    WHERE (${room} = 'all' OR room_name = ${room})
-      AND (${visitType} = 'all' OR visit_type = ${visitType})
-      AND (${department} = '' OR lower(department) = lower(${department}))
-      AND (${handoverStatus} = 'all' OR handover_status = ${handoverStatus})
     ORDER BY visit_date ASC NULLS LAST, full_name ASC
   `;
+};
+
+const buildCardRoomReportData = async (period) => {
+  const registrationStart = new Date(`${period.from}T00:00:00.000Z`);
+  const registrationEnd = new Date(`${shiftDate(period.to, 1)}T00:00:00.000Z`);
+  const [records, registrations] = await Promise.all([
+    reportQuery({ period }),
+    prisma.patient.findMany({
+      where: {
+        patientCategory: 'Student',
+        dateOfRegistration: { gte: registrationStart, lt: registrationEnd },
+      },
+      select: {
+        id: true,
+        patientId: true,
+        universityIdNumber: true,
+        fullName: true,
+        sex: true,
+        academicDepartment: true,
+        dateOfRegistration: true,
+      },
+      orderBy: [{ dateOfRegistration: 'asc' }, { id: 'asc' }],
+    }),
+  ]);
+
+  const routedRoomByPatient = new Map();
+  for (const record of records) {
+    if (record.patient_record_id && trim(record.room_name) && !routedRoomByPatient.has(record.patient_record_id)) {
+      routedRoomByPatient.set(record.patient_record_id, trim(record.room_name, 120));
+    }
+  }
+  const registrationRows = registrations.map((patient) => ({
+    visit_date: patient.dateOfRegistration,
+    mrn: patient.patientId,
+    student_id_no: patient.universityIdNumber || '',
+    full_name: patient.fullName,
+    sex: patient.sex || '',
+    department: patient.academicDepartment || '',
+    visit_type: 'New Registration',
+    room_name: routedRoomByPatient.get(patient.id) || 'Not recorded',
+    patient_record_id: patient.id,
+    record_type: 'Registration',
+  }));
+  const returningVisitRows = records
+    .filter((record) => record.visit_type === 'Returning')
+    .map((record) => ({
+      visit_date: record.visit_date,
+      mrn: record.mrn,
+      student_id_no: record.student_id_no,
+      full_name: record.full_name,
+      sex: record.sex,
+      department: record.department,
+      visit_type: 'Returning Visit',
+      room_name: record.room_name || 'Not recorded',
+      patient_record_id: record.patient_record_id,
+      record_type: 'Returning Visit',
+    }));
+  const reportRecords = [...registrationRows, ...returningVisitRows].sort(
+    (left, right) =>
+      new Date(left.visit_date || 0).getTime() - new Date(right.visit_date || 0).getTime()
+  );
+  const returningStudentVisits = returningVisitRows.length;
+  const summary = {
+    newRegistrations: registrationRows.length,
+    returningStudentVisits,
+    totalAttendance: registrationRows.length + returningStudentVisits,
+  };
+  return { summary, records: reportRecords };
 };
 
 export const getCardRoomReportData = async (req, res) => {
@@ -341,71 +391,117 @@ export const getCardRoomReportData = async (req, res) => {
     return res.status(400).json({ success: false, message: periodResult.error });
   }
 
-  const room = trim(req.query?.room, 60) || 'all';
-  const visitType = trim(req.query?.visit_type, 20) || 'all';
-  const department = trim(req.query?.department, 120);
-  const handoverStatus = trim(req.query?.handover_status, 60) || 'all';
-  if (
-    (room !== 'all' && !rooms.includes(room)) ||
-    (visitType !== 'all' && !visitTypes.includes(visitType)) ||
-    (handoverStatus !== 'all' && !handoverStatuses.includes(handoverStatus))
-  ) {
-    return res.status(400).json({ success: false, message: 'One or more Card Room report filters are invalid.' });
-  }
-
   try {
-    const rolePermissions = await getActiveRolePermissions(req.user?.activeRole || req.user?.role);
-    const canViewClinicalRecords = rolePermissions.includes('clinical_records:view');
-    const [records, departments] = await Promise.all([
-      reportQuery({
-        period: periodResult.period,
-        room,
-        visitType,
-        department,
-        handoverStatus,
-        canViewClinicalRecords,
-      }),
-      prisma.$queryRaw`
-        SELECT DISTINCT department
-        FROM (
-          SELECT COALESCE(
-            NULLIF(to_jsonb(p)->>'academicDepartment', ''),
-            NULLIF(to_jsonb(p)->>'academic_department', ''),
-            NULLIF(to_jsonb(p)->>'department', '')
-          ) AS department
-          FROM "patients" AS p
-          WHERE lower(COALESCE(to_jsonb(p)->>'patientCategory', to_jsonb(p)->>'patient_category', '')) = 'student'
-        ) AS student_departments
-        WHERE department IS NOT NULL AND department <> ''
-        ORDER BY department
-      `,
+    const activeRole = String(req.user?.activeRole || req.user?.role || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ');
+    const [reportData, preferenceResult] = await Promise.all([
+      buildCardRoomReportData(periodResult.period),
+      getCardRoomReportPreferences(),
     ]);
-
-    const summary = {
-      totalVisits: records.length,
-      examinationRoomCount: records.filter((record) => record.room_name === 'Examination Room').length,
-      emergencyRoomCount: records.filter((record) => record.room_name === 'Emergency Room').length,
-      newStudentVisits: records.filter((record) => record.visit_type === 'New').length,
-      returningStudentVisits: records.filter((record) => record.visit_type === 'Returning').length,
-      receivedAndArchivedCount: records.filter((record) => record.handover_status === 'Received & Archived').length,
-      pendingHandoverCount: records.filter((record) => record.handover_status === 'Pending Card Room Receipt').length,
-      discrepancyCount: records.filter((record) => record.handover_status === 'Discrepancy Reported').length,
-    };
-
+    const preferences = preferenceResult;
+    const configuredReport = applyReportPreferences(reportData, preferences);
     return res.status(200).json({
       success: true,
       data: {
         period: periodResult.period,
-        summary,
-        hmisBreakdown: buildBreakdown(records, 'hmis_dx'),
-        mainDxBreakdown: buildBreakdown(records, 'main_dx'),
-        departments: departments.map(({ department: name }) => name),
-        records,
-        clinicalRecordsRestricted: !canViewClinicalRecords,
+        summary: configuredReport.summary,
+        preferences,
+        ...(activeRole === 'card chief' ? { records: configuredReport.records } : {}),
       },
     });
   } catch (error) {
     console.error('Failed to generate Card Room Report:', error);
     return res.status(500).json({ success: false, message: 'Unable to generate Card Room Report.' });
+  }
+};
+
+export const submitCardRoomReportToClinicHead = async (req, res) => {
+  const periodResult = getPeriod(req);
+  if (periodResult.error) {
+    return res.status(400).json({ success: false, message: periodResult.error });
+  }
+
+  try {
+    const { from, to, preset } = periodResult.period;
+    const [reportData, preferenceResult] = await Promise.all([
+      buildCardRoomReportData(periodResult.period),
+      getCardRoomReportPreferences(),
+    ]);
+    const preferences = preferenceResult;
+    const { summary } = applyReportPreferences(reportData, preferences);
+    const submittedAt = new Date();
+    const actorId = String(req.user?.id ?? req.user?._id ?? '');
+    const actorName = trim(req.user?.name || req.user?.username, 120) || 'Card Room';
+    const periodType = preset === 'today'
+      ? 'daily'
+      : preset === 'week'
+        ? 'weekly'
+        : preset === 'month'
+          ? 'monthly'
+          : 'custom';
+    const report = await prisma.clinicDepartmentReport.create({
+      data: {
+        reportType: 'Card Room Attendance Report',
+        periodType,
+        reportDate: new Date(`${to}T12:00:00+03:00`),
+        periodStart: new Date(`${from}T00:00:00+03:00`),
+        periodEnd: new Date(new Date(`${shiftDate(to, 1)}T00:00:00+03:00`).getTime() - 1),
+        department: trim(req.user?.department, 120) || 'Card Room',
+        title: `New Registration & Returning Visit Report · ${from} to ${to}`,
+        content: `New registrations: ${summary.newRegistrations}; returning visits: ${summary.returningStudentVisits}; combined total: ${summary.totalAttendance}.`,
+        patientsServed: summary.totalAttendance,
+        completedServices: summary.totalAttendance,
+        ...(actorId ? { submittedBy: actorId } : {}),
+        submittedAt,
+        status: 'submitted',
+        deliveryStatus: 'SENT',
+        reportFilters: { preset, from, to },
+        reportSummary: summary,
+        reportRecords: {},
+        reviewHistory: [{
+          action: 'submitted',
+          status: 'submitted',
+          actorId,
+          actorName,
+          actedAt: submittedAt.toISOString(),
+        }],
+      },
+    });
+
+    let warning = '';
+    try {
+      await notifyClinicHeads({
+        batchId: `card-room-attendance-report-submitted:${report.id}`,
+        title: 'Card Room attendance report submitted',
+        message: `Card Room submitted its New Registration & Returning Visit Report for ${from} to ${to}.`,
+        targetPath: '/clinic-head/department-reports',
+        priority: 'normal',
+        notificationType: 'clinic_workflow',
+      });
+      req.app?.get?.('io')?.emit('clinic:department-report-submitted', { reportId: String(report.id) });
+    } catch (notificationError) {
+      console.error('Card Room attendance report was saved, but Clinic Head notification failed:', notificationError);
+      warning = 'The report was saved, but the Clinic Student Head notification could not be sent.';
+    }
+
+    return res.status(201).json({
+      success: true,
+      message: 'Report sent to the Clinic Student Head.',
+      ...(warning ? { warning } : {}),
+      data: {
+        id: report.id,
+        status: report.deliveryStatus,
+        submittedAt: report.submittedAt,
+      },
+    });
+  } catch (error) {
+    console.error('Failed to submit Card Room attendance report to Clinic Head:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to send the report to the Clinic Student Head.',
+    });
   }
 };

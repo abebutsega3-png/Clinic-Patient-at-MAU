@@ -110,7 +110,13 @@ const createTransferSnapshot = (patient, visit, visits, legacyHistory) => {
 };
 
 const sendToCardRoom = async (req, res) => {
-  const { patientRecordId, visitId, documents = {}, remarks = '' } = req.body || {};
+  const {
+    patientRecordId,
+    visitId,
+    documents = {},
+    remarks = '',
+    folderCardReturnRouteId,
+  } = req.body || {};
   const cleanPatientRecordId =
     typeof patientRecordId === 'string' ? patientRecordId.trim() : '';
 
@@ -137,6 +143,18 @@ const sendToCardRoom = async (req, res) => {
     return res
       .status(400)
       .json({ success: false, message: 'Remarks must be 1000 characters or fewer.' });
+  }
+
+  if (
+    folderCardReturnRouteId
+    && (!isValidRecordId(folderCardReturnRouteId)
+      || !selectedDocuments.individualFolder
+      || !selectedDocuments.patientCard)
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: 'A valid Folder & Card Return item and both folder documents are required.',
+    });
   }
 
   try {
@@ -178,6 +196,29 @@ const sendToCardRoom = async (req, res) => {
       visit = await getLatestVisit(patient);
     }
 
+    let folderCardReturnRoute = null;
+    if (folderCardReturnRouteId) {
+      folderCardReturnRoute = await prisma.folderCardReturnRoute.findUnique({
+        where: { id: folderCardReturnRouteId.trim() },
+      });
+      if (!folderCardReturnRoute) {
+        return res.status(404).json({
+          success: false,
+          message: 'Folder & Card Return item not found.',
+        });
+      }
+      if (
+        folderCardReturnRoute.status !== 'READY'
+        || folderCardReturnRoute.patientRecordId !== String(patient.id)
+        || folderCardReturnRoute.visitId !== String(visit?.id || '')
+      ) {
+        return res.status(409).json({
+          success: false,
+          message: 'This Folder & Card Return item is no longer ready to return.',
+        });
+      }
+    }
+
     const [visits, legacyHistory] = await Promise.all([
       prisma.clinicVisit.findMany({
         where: {
@@ -193,40 +234,24 @@ const sendToCardRoom = async (req, res) => {
         orderBy: { createdAt: 'asc' },
       }),
     ]);
-    const snapshot = createTransferSnapshot(patient, visit, visits, legacyHistory);
+    const snapshot = JSON.parse(JSON.stringify(
+      createTransferSnapshot(patient, visit, visits, legacyHistory),
+    ));
     const actorId = String(req.user?.id ?? req.user?._id ?? '');
-    const { transfer: transferResponse, created } = await prisma.$transaction(async (transaction) => {
+    const transferResponse = await prisma.$transaction(async (transaction) => {
       if (selectedDocuments.individualFolder && selectedDocuments.patientCard) {
         await transaction.patient.update({
           where: { id: String(patient.id) },
           data: { folderStatus: 'In Card Room' },
         });
       }
-      const transferWhere = {
-        patientRecordId: String(patient.id),
-        visitId: visit ? String(visit.id ?? visit._id) : null,
-      };
-      const existingTransfer = await transaction.examinationCardRoomTransfer.findFirst({
-        where: transferWhere,
-        orderBy: { sentAt: 'desc' },
-      });
-      const existingDocuments =
-        existingTransfer?.documents && typeof existingTransfer.documents === 'object'
-          ? existingTransfer.documents
-          : {};
-      const mergedDocuments = {
-        ...existingDocuments,
-        individualFolder: Boolean(existingDocuments.individualFolder || selectedDocuments.individualFolder),
-        patientCard: Boolean(existingDocuments.patientCard || selectedDocuments.patientCard),
-        labRequestResult: Boolean(existingDocuments.labRequestResult || selectedDocuments.labRequestResult),
-      };
       const transferData = {
         patientRecordId: String(patient.id),
         patientId: patient.patientId,
         mrn: patient.cardNumber || patient.patientId,
         patientName: patient.fullName,
         visitId: visit ? String(visit.id ?? visit._id) : null,
-        documents: mergedDocuments,
+        documents: selectedDocuments,
         snapshot,
         remarks: remarks.trim(),
         returnedFromRoom: 'Examination Room',
@@ -237,14 +262,28 @@ const sendToCardRoom = async (req, res) => {
         ...(actorId ? { sentBy: actorId } : {}),
         sentByName: req.user?.name || req.user?.username || '',
       };
-      const transfer = existingTransfer
-        ? await transaction.examinationCardRoomTransfer.update({
-            where: { id: existingTransfer.id },
-            data: transferData,
-          })
-        : await transaction.examinationCardRoomTransfer.create({
-            data: transferData,
-          });
+      const transfer = await transaction.examinationCardRoomTransfer.create({
+        data: transferData,
+      });
+
+      if (folderCardReturnRoute) {
+        const updatedRoute = await transaction.folderCardReturnRoute.updateMany({
+          where: {
+            id: folderCardReturnRoute.id,
+            status: 'READY',
+          },
+          data: {
+            status: 'RETURNED',
+            returnedAt: new Date(),
+            transferId: transfer.id,
+          },
+        });
+        if (updatedRoute.count !== 1) {
+          const routeError = new Error('This Folder & Card Return item was already returned.');
+          routeError.code = 'FOLDER_RETURN_ALREADY_RETURNED';
+          throw routeError;
+        }
+      }
 
       if (selectedDocuments.individualFolder && selectedDocuments.patientCard) {
         if (visit) {
@@ -255,10 +294,7 @@ const sendToCardRoom = async (req, res) => {
         }
       }
 
-      return {
-        transfer: attachReturnTimestamp(transfer),
-        created: !existingTransfer,
-      };
+      return attachReturnTimestamp(transfer);
     });
 
     const io = req.app?.get?.('io');
@@ -275,13 +311,23 @@ const sendToCardRoom = async (req, res) => {
       });
       io?.emit('queue:updated', { visitId: transferResponse.visitId });
       io?.emit('folder:returned-to-card-room', transferResponse);
+      if (folderCardReturnRoute) {
+        io?.emit('folder:ready-for-return', {
+          id: folderCardReturnRoute.id,
+          visitId: transferResponse.visitId,
+          status: 'RETURNED',
+        });
+      }
     }
-    return res.status(created ? 201 : 200).json({
+    return res.status(201).json({
       success: true,
       message: 'Documents sent to Card Room.',
       data: transferResponse,
     });
   } catch (error) {
+    if (error?.code === 'FOLDER_RETURN_ALREADY_RETURNED') {
+      return res.status(409).json({ success: false, message: error.message });
+    }
     console.error('Failed to send examination records to Card Room:', error);
     return res
       .status(500)
@@ -328,6 +374,170 @@ const listCardRoomTransfers = async (req, res) => {
     return res
       .status(500)
       .json({ success: false, message: 'Unable to load Card Room transfers.' });
+  }
+};
+
+const listFolderCardReturnItems = async (req, res) => {
+  try {
+    const routes = await prisma.folderCardReturnRoute.findMany({
+      where: { status: { in: ['READY', 'RETURNED'] } },
+      select: {
+        id: true,
+        patientRecordId: true,
+        patientId: true,
+        mrn: true,
+        patientName: true,
+        visitId: true,
+        source: true,
+        status: true,
+        transferId: true,
+        sentAt: true,
+        returnedAt: true,
+        patientRecord: {
+          select: {
+            id: true,
+            cardNumber: true,
+            fullName: true,
+            age: true,
+            sex: true,
+            universityIdNumber: true,
+            academicDepartment: true,
+          },
+        },
+        visit: {
+          select: {
+            id: true,
+            visitDate: true,
+            diagnosis: true,
+            examination: true,
+            department: true,
+          },
+        },
+      },
+      orderBy: { sentAt: 'desc' },
+    });
+    const transferIds = routes
+      .map((route) => route.transferId)
+      .filter(Boolean);
+    const transfers = transferIds.length
+      ? await prisma.examinationCardRoomTransfer.findMany({
+          where: { id: { in: transferIds } },
+        select: { id: true, sentAt: true, status: true },
+        })
+      : [];
+    const transferById = new Map(
+      transfers.map((transfer) => [transfer.id, attachReturnTimestamp(transfer)]),
+    );
+    const data = routes.map((route) => ({
+      ...route,
+      transfer: route.transferId ? transferById.get(route.transferId) || null : null,
+    }));
+
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    console.error('Failed to load explicitly routed Folder & Card Return items:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to load Folder & Card Return items.',
+    });
+  }
+};
+
+const routeVisitToFolderCardReturn = async (req, res) => {
+  const visitId = typeof req.params?.visitId === 'string' ? req.params.visitId.trim() : '';
+  const source = typeof req.body?.source === 'string' ? req.body.source.trim() : '';
+  const documents = req.body?.documents && typeof req.body.documents === 'object'
+    ? req.body.documents
+    : {};
+  if (!isValidRecordId(visitId)) {
+    return res.status(400).json({ success: false, message: 'Examination visit reference is invalid.' });
+  }
+  if (!['Consultation', 'Lab Result'].includes(source)) {
+    return res.status(400).json({ success: false, message: 'Select a valid Folder & Card Return source.' });
+  }
+
+  try {
+    const visit = await prisma.clinicVisit.findUnique({ where: { id: visitId } });
+    if (!visit) {
+      return res.status(404).json({ success: false, message: 'Examination visit not found.' });
+    }
+
+    const patient = visit.patientRecordId
+      ? await prisma.patient.findUnique({ where: { id: visit.patientRecordId } })
+      : await prisma.patient.findUnique({ where: { patientId: visit.patientId } });
+    if (!patient) {
+      return res.status(404).json({ success: false, message: 'Patient record not found for this visit.' });
+    }
+
+    const [visits, legacyHistory] = await Promise.all([
+      prisma.clinicVisit.findMany({
+        where: {
+          OR: [
+            { patientRecordId: String(patient.id) },
+            { patientId: patient.patientId },
+          ],
+        },
+        orderBy: { visitDate: 'asc' },
+      }),
+      prisma.patientRecord.findMany({
+        where: { patientId: patient.patientId },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+    const snapshot = JSON.parse(JSON.stringify(createTransferSnapshot(
+      attachIdAliases(patient),
+      attachIdAliases(visit),
+      visits,
+      legacyHistory,
+    )));
+    const actorId = String(req.user?.id ?? req.user?._id ?? '');
+    const route = await prisma.folderCardReturnRoute.create({
+      data: {
+        patientRecordId: patient.id,
+        patientId: patient.patientId,
+        mrn: patient.cardNumber || patient.patientId,
+        patientName: patient.fullName,
+        visitId: visit.id,
+        source,
+        documents: {
+          individualFolder: Boolean(documents.individualFolder),
+          patientCard: Boolean(documents.patientCard),
+          labRequestResult: Boolean(documents.labRequestResult),
+        },
+        snapshot,
+        ...(actorId ? { sentBy: actorId } : {}),
+        sentByName: req.user?.name || req.user?.username || '',
+      },
+    });
+    const payload = {
+      id: route.id,
+      visitId: route.visitId,
+      patientRecordId: route.patientRecordId,
+      patientId: route.patientId,
+      patientName: route.patientName,
+      source: route.source,
+      status: route.status,
+    };
+    req.app?.get?.('io')?.emit('folder:ready-for-return', payload);
+
+    return res.status(201).json({
+      success: true,
+      message: 'Item routed to Folder & Card Return.',
+      data: {
+        id: route.id,
+        visitId: route.visitId,
+        patientRecordId: route.patientRecordId,
+        source: route.source,
+        status: route.status,
+        sentAt: route.sentAt,
+      },
+    });
+  } catch (error) {
+    console.error('Failed to route an item to Folder & Card Return:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to route this item to Folder & Card Return.',
+    });
   }
 };
 
@@ -384,7 +594,9 @@ const markCardRoomTransferReceived = async (req, res) => {
 };
 
 export {
+  listFolderCardReturnItems,
   listCardRoomTransfers,
+  routeVisitToFolderCardReturn,
   markCardRoomTransferReceived,
   sendToCardRoom,
 };

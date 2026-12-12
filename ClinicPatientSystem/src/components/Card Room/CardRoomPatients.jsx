@@ -159,7 +159,7 @@ function ReturningFolderCardModal({
 
   return (
     <div
-      className="returning-folder-modal fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/60 p-3 sm:p-5"
+      className="returning-folder-modal fixed inset-x-0 bottom-0 top-[72px] z-20 flex items-center justify-center overflow-y-auto bg-slate-950/60 p-3 sm:p-5 lg:left-64 lg:z-50"
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
@@ -169,7 +169,7 @@ function ReturningFolderCardModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="returning-folder-title"
-        className="returning-folder-dialog my-auto max-h-[calc(100vh-1.5rem)] w-full max-w-5xl overflow-y-auto rounded-2xl bg-slate-50 p-3 shadow-2xl sm:max-h-[calc(100vh-2.5rem)] sm:p-5"
+        className="returning-folder-dialog my-auto max-h-[calc(100dvh-6rem)] w-full max-w-5xl overflow-y-auto rounded-2xl bg-slate-50 p-3 shadow-2xl sm:max-h-[calc(100dvh-7rem)] sm:p-5"
       >
         <header className="returning-no-print mb-4 flex flex-wrap items-start justify-between gap-3">
           <div>

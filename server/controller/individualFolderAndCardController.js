@@ -119,9 +119,13 @@ const encounterRecord = (visit, queue, canViewClinicalRecords) => {
     id: String(visit.id),
     visit_id: visit.visitId || '',
     visit_date: visit.visitDate || null,
+    visitDate: visit.visitDate || null,
+    encounterDate: visit.encounterDate || visit.visitDate || null,
     room_name: visit.department || '',
     queue_number: queue?.queueNumber || '',
     ...clinical,
+    examination: canViewClinicalRecords ? objectValue(visit.examination) : {},
+    emergencyCare: canViewClinicalRecords ? objectValue(visit.emergencyCare) : {},
     handover_status: queue?.handoverStatus || '',
     status: queue?.status || visit.status || '',
   };
@@ -138,6 +142,39 @@ const getPendingPatientIds = async () => {
     distinct: ['patientId'],
   });
   return queues.map(({ patientId }) => patientId).filter(Boolean);
+};
+
+const getPendingFolderReturnAlert = async () => {
+  const rows = await prisma.$queryRaw`
+    SELECT "enable_pending_folder_return_alerts", "delayed_folder_alert_hours"
+    FROM "card_room_settings"
+    WHERE "id" = 1
+  `;
+  const settings = rows[0] || {};
+  const enabled = settings.enable_pending_folder_return_alerts !== false;
+  const thresholdHours = Number(settings.delayed_folder_alert_hours) || 4;
+  if (!enabled) return { enabled, thresholdHours, overdueCount: 0 };
+
+  const cutoff = new Date(Date.now() - thresholdHours * 60 * 60 * 1000);
+  const queues = await prisma.queue.findMany({
+    where: {
+      status: { in: ['completed', 'returned'] },
+      department: { in: returnedRooms },
+      handoverStatus: pendingHandoverStatus,
+      OR: [
+        { clinicalCompletedAt: { lte: cutoff } },
+        { clinicalCompletedAt: null, completedAt: { lte: cutoff } },
+        { clinicalCompletedAt: null, completedAt: null, updatedAt: { lte: cutoff } },
+      ],
+    },
+    select: { patientId: true },
+    distinct: ['patientId'],
+  });
+  return {
+    enabled,
+    thresholdHours,
+    overdueCount: queues.length,
+  };
 };
 
 const parsePositiveInteger = (value, defaultValue, maximum = Number.MAX_SAFE_INTEGER) => {
@@ -167,7 +204,10 @@ export const getIndividualFolderAndCardList = async (req, res) => {
   }
 
   try {
-    const pendingPatientIds = await getPendingPatientIds();
+    const [pendingPatientIds, pendingFolderReturnAlert] = await Promise.all([
+      getPendingPatientIds(),
+      getPendingFolderReturnAlert(),
+    ]);
     const where = {
       patientCategory: 'Student',
       ...(search
@@ -303,6 +343,7 @@ export const getIndividualFolderAndCardList = async (req, res) => {
       success: true,
       data: {
         summary: { totalFolders, inCardRoom, withRooms, pendingReturn },
+        pendingFolderReturnAlert,
         records,
         pagination: {
           page,
@@ -404,9 +445,13 @@ export const getIndividualFolderAndCardById = async (req, res) => {
         id: `legacy-${record.id}`,
         visit_id: '',
         visit_date: record.createdAt || null,
+        visitDate: record.createdAt || null,
+        encounterDate: record.createdAt || null,
         room_name: record.department || '',
         queue_number: '',
         encounter_notes: '',
+        examination: {},
+        emergencyCare: {},
         main_dx: canViewClinicalRecords ? record.diagnosis || '' : '',
         other_diagnosis: '',
         hmis_dx: '',

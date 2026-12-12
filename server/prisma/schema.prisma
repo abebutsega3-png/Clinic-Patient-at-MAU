@@ -523,6 +523,7 @@ model Patient {
   prescriptionDispensingPatientId            PrescriptionDispensing[]      @relation("PrescriptionDispensing_patientId")
   cardRoomTransferExaminationPatientId       CardRoomTransferExamination[] @relation("CardRoomTransferExamination_patientId")
   examinationCardRoomTransferPatientRecordId ExaminationCardRoomTransfer[] @relation("ExaminationCardRoomTransfer_patientRecordId")
+  folderCardReturnPatientRecordId            FolderCardReturnRoute[]       @relation("FolderCardReturnRoute_patientRecordId")
 
   @@index([fullName], map: "patients_fullName_idx")
   @@index([createdAt], map: "patients_createdAt_idx")
@@ -558,6 +559,7 @@ model ClinicVisit {
   queueVisitId                       Queue[]                       @relation("Queue_visitId")
   referralLogExaminationVisitId      ReferralLog[]                 @relation("ReferralLog_examinationVisitId")
   examinationCardRoomTransferVisitId ExaminationCardRoomTransfer[] @relation("ExaminationCardRoomTransfer_visitId")
+  folderCardReturnVisitId            FolderCardReturnRoute[]       @relation("FolderCardReturnRoute_visitId")
 
   @@index([patientRecordId], map: "clinic_visits_patientRecordId_idx")
   @@index([attendedByStaffId], map: "clinic_visits_attendedByStaffId_idx")
@@ -795,6 +797,32 @@ model ExaminationCardRoomTransfer {
   @@index([patientRecordId, status], map: "examination_card_room_transfers_patientRecordId_status_idx")
   @@index([status, sentAt], map: "examination_card_room_transfers_status_sentAt_idx")
   @@map("examination_card_room_transfers")
+}
+
+model FolderCardReturnRoute {
+  id              String      @id @default(cuid())
+  patientRecordId String
+  patientId       String
+  mrn             String
+  patientName     String
+  visitId         String
+  source          String      @db.VarChar(40)
+  status          String      @default("READY") @db.VarChar(20)
+  documents       Json?
+  snapshot        Json?
+  transferId      String?
+  sentBy          String?
+  sentByName      String?     @db.VarChar(120)
+  sentAt          DateTime    @default(now()) @db.Timestamp(3)
+  returnedAt      DateTime?   @db.Timestamp(3)
+  createdAt       DateTime    @default(now()) @db.Timestamp(3)
+  updatedAt       DateTime    @updatedAt @db.Timestamp(3)
+  patientRecord   Patient     @relation("FolderCardReturnRoute_patientRecordId", fields: [patientRecordId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  visit           ClinicVisit @relation("FolderCardReturnRoute_visitId", fields: [visitId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([status, sentAt], map: "folder_card_return_routes_status_sentAt_idx")
+  @@index([patientRecordId, visitId], map: "folder_card_return_routes_patientRecordId_visitId_idx")
+  @@map("folder_card_return_routes")
 }
 
 model ClinicApproval {

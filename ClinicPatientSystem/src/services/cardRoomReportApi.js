@@ -13,3 +13,13 @@ export async function fetchCardRoomReport(token, params, signal) {
   }
   return response.data.data;
 }
+
+export async function submitCardRoomReportToClinicHead(token, params) {
+  const response = await axios.post(`${endpoint}/submit`, params, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.data?.success) {
+    throw new Error(response.data?.message || 'Unable to send the report to the Clinic Student Head.');
+  }
+  return response.data;
+}

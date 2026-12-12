@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock3,
-  Database,
   FlaskConical,
   Microscope,
   RefreshCw,
@@ -58,7 +57,8 @@ const normalizeVisits = (visits) => visits.flatMap((visit) => {
   if (!tests.length) return [];
 
   const status = examination.labStatus || tests[0]?.status || 'Pending';
-  const urgent = Boolean(visit.emergency)
+  const urgent = requestingRoom(visit) === 'Emergency Room'
+    || Boolean(visit.emergency)
     || String(visit.priority || '').toLowerCase() === 'urgent'
     || tests.some((test) => String(test.priority || '').toLowerCase() === 'urgent');
 
@@ -85,7 +85,7 @@ const normalizeVisits = (visits) => visits.flatMap((visit) => {
       referenceRange: test.referenceRange || '',
       flag: test.flag || '',
     })),
-    priority: urgent ? 'Urgent' : 'Routine',
+    priority: urgent ? 'STAT' : 'Routine',
     status,
     requestedAt: examination.labRequestedAt || visit.visitDate || '',
     testedBy: examination.labTestedBy || '',
@@ -239,7 +239,7 @@ export default function LaboratoryDashboard({ onNavigate }) {
   const today = clinicDate();
   const pendingRequests = requests.filter((request) => request.status === 'Pending');
   const urgentRequests = requests.filter((request) => (
-    request.priority === 'Urgent' && !isCompleted(request)
+    request.priority === 'STAT' && !isCompleted(request)
   ));
   const samplesInProgress = requests.filter((request) => (
     ['Sample Collected', 'In Progress'].includes(request.status)
@@ -259,7 +259,7 @@ export default function LaboratoryDashboard({ onNavigate }) {
         ...request.tests.map((test) => test.testName),
       ].some((value) => String(value || '').toLowerCase().includes(query)))
       .sort((left, right) => (
-        Number(right.priority === 'Urgent') - Number(left.priority === 'Urgent')
+        Number(right.priority === 'STAT') - Number(left.priority === 'STAT')
         || new Date(right.requestedAt || 0) - new Date(left.requestedAt || 0)
       ));
   }, [priorityFilter, requests, searchQuery]);
@@ -335,6 +335,43 @@ export default function LaboratoryDashboard({ onNavigate }) {
     });
   };
 
+  const renderRequestAction = (request) => {
+    if (request.status === 'Pending') {
+      return (
+        <button
+          type="button"
+          disabled={busyVisitId === request.visitId}
+          onClick={() => void collectSample(request)}
+          title="Collect sample"
+          className="inline-flex items-center justify-center gap-1 rounded-md bg-teal-700 px-2 py-1.5 text-[9px] font-bold text-white hover:bg-teal-800 disabled:opacity-60"
+        >
+          <TestTube2 size={11} aria-hidden="true" />
+          {busyVisitId === request.visitId ? 'Collecting…' : 'Collect'}
+        </button>
+      );
+    }
+    if (isCompleted(request)) {
+      return (
+        <button
+          type="button"
+          onClick={() => openResults(request, true)}
+          className="inline-flex items-center justify-center gap-1 rounded-md border border-teal-700 px-2 py-1.5 text-[9px] font-bold text-teal-800 hover:bg-teal-50"
+        >
+          View Result <ArrowUpRight size={11} aria-hidden="true" />
+        </button>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => openResults(request)}
+        className="inline-flex items-center justify-center gap-1 rounded-md border border-blue-700 px-2 py-1.5 text-[9px] font-bold text-blue-800 hover:bg-blue-50"
+      >
+        Enter Result <ArrowUpRight size={11} aria-hidden="true" />
+      </button>
+    );
+  };
+
   const handleRefresh = () => {
     setLoading(true);
     void loadRequests();
@@ -380,7 +417,7 @@ export default function LaboratoryDashboard({ onNavigate }) {
         <KpiCard label="Completed Today" value={loading ? '…' : completedToday.length} detail="Verified laboratory results" icon={CheckCircle2} tone="green" onClick={() => matches('Reviewed')} />
       </div>
 
-      <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,1.8fr)_minmax(270px,0.82fr)]">
+      <div className="grid items-start gap-3">
         <section className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
           <header className="flex flex-wrap items-center justify-between gap-2 bg-gradient-to-r from-teal-700 to-cyan-700 px-4 py-3 text-white">
             <div className="flex items-center gap-2">
@@ -411,13 +448,24 @@ export default function LaboratoryDashboard({ onNavigate }) {
                 onChange={(event) => setPriorityFilter(event.target.value)}
                 className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-slate-700 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-100"
               >
-                {['All', 'Urgent', 'Routine'].map((priority) => <option key={priority} value={priority}>{priority}</option>)}
+                {['All', 'STAT', 'Routine'].map((priority) => <option key={priority} value={priority}>{priority}</option>)}
               </select>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1060px] border-collapse text-left text-[10px]">
+          <div className="hidden lg:block">
+            <table className="w-full table-fixed border-collapse text-left text-[10px]">
+              <colgroup>
+                <col style={{ width: '4%' }} />
+                <col style={{ width: '14%' }} />
+                <col style={{ width: '12%' }} />
+                <col style={{ width: '14%' }} />
+                <col style={{ width: '15%' }} />
+                <col style={{ width: '8%' }} />
+                <col style={{ width: '7%' }} />
+                <col style={{ width: '12%' }} />
+                <col style={{ width: '14%' }} />
+              </colgroup>
               <thead className="bg-slate-50 text-[9px] uppercase tracking-wide text-slate-500">
                 <tr>
                   <th scope="col" className="py-2.5 pl-3 pr-2">#</th>
@@ -433,51 +481,31 @@ export default function LaboratoryDashboard({ onNavigate }) {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
-                  <tr><td colSpan="9" className="px-4 py-8 text-center text-xs text-slate-500">Loading laboratory requests…</td></tr>
+                  <tr><td colSpan="9" className="px-2 py-8 text-center text-xs text-slate-500">Loading laboratory requests…</td></tr>
                 ) : filteredRequests.length ? filteredRequests.map((request, index) => (
-                  <tr key={request.visitId} className={request.priority === 'Urgent' && !isCompleted(request) ? 'bg-rose-50/50' : 'hover:bg-slate-50'}>
-                    <td className="py-2.5 pl-3 pr-2 text-slate-400">{index + 1}</td>
-                    <td className="whitespace-nowrap py-2.5 pl-2 pr-4 font-semibold text-slate-800">{request.mrn}</td>
-                    <td className="py-2.5 pl-4 pr-2 font-semibold text-slate-800">{request.patientName}</td>
-                    <td className="whitespace-nowrap px-2 py-2.5 text-slate-600">{request.requestingRoom}</td>
-                    <td className="px-2 py-2.5">
-                      <div className="flex max-w-[240px] flex-wrap gap-1">
+                  <tr key={request.visitId} className={request.priority === 'STAT' && !isCompleted(request) ? 'bg-rose-50/50' : 'hover:bg-slate-50'}>
+                    <td className="py-2 pl-2 pr-1 text-slate-400">{index + 1}</td>
+                    <td className="break-words px-1 py-2 font-semibold text-slate-800">{request.mrn}</td>
+                    <td className="break-words px-1 py-2 font-semibold text-slate-800" title={request.patientName}>{request.patientName}</td>
+                    <td className="break-words px-1 py-2 text-slate-600">{request.requestingRoom}</td>
+                    <td className="px-1 py-2">
+                      <div className="flex max-w-full flex-wrap gap-1">
                         {request.tests.map((test) => (
-                          <span key={test.testCode || test.testName} className="rounded-full border border-blue-100 bg-blue-50 px-1.5 py-0.5 text-[9px] font-medium text-blue-800">
+                          <span key={test.testCode || test.testName} title={test.testName} className="max-w-full break-words rounded-full border border-blue-100 bg-blue-50 px-1.5 py-0.5 text-[9px] font-medium text-blue-800">
                             {test.testName}
                           </span>
                         ))}
                       </div>
                     </td>
-                    <td className="px-2 py-2.5">
-                      <span className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[9px] font-bold ${request.priority === 'Urgent' ? 'bg-rose-100 text-rose-800' : 'bg-blue-50 text-blue-700'}`}>
-                        {request.priority === 'Urgent' && <AlertTriangle size={10} aria-hidden="true" />}
+                    <td className="px-1 py-2">
+                      <span className={`inline-flex items-center gap-1 rounded-full px-1.5 py-1 text-[9px] font-bold ${request.priority === 'STAT' ? 'bg-rose-100 text-rose-800' : 'bg-blue-50 text-blue-700'}`}>
+                        {request.priority === 'STAT' && <AlertTriangle size={10} aria-hidden="true" />}
                         {request.priority}
                       </span>
                     </td>
-                    <td className="whitespace-nowrap px-2 py-2.5 text-slate-500">{displayTime(request.requestedAt)}</td>
-                    <td className="px-2 py-2.5"><StatusBadge status={request.status} /></td>
-                    <td className="px-3 py-2.5 text-right">
-                      {request.status === 'Pending' ? (
-                        <button
-                          type="button"
-                          disabled={busyVisitId === request.visitId}
-                          onClick={() => void collectSample(request)}
-                          className="inline-flex whitespace-nowrap items-center gap-1 rounded-md bg-teal-700 px-2 py-1.5 text-[9px] font-bold text-white hover:bg-teal-800 disabled:opacity-60"
-                        >
-                          <TestTube2 size={11} aria-hidden="true" />
-                          {busyVisitId === request.visitId ? 'Collecting…' : 'Collect Sample'}
-                        </button>
-                      ) : isCompleted(request) ? (
-                        <button type="button" onClick={() => openResults(request, true)} className="inline-flex whitespace-nowrap items-center gap-1 rounded-md border border-teal-700 px-2 py-1.5 text-[9px] font-bold text-teal-800 hover:bg-teal-50">
-                          View Result <ArrowUpRight size={11} aria-hidden="true" />
-                        </button>
-                      ) : (
-                        <button type="button" onClick={() => openResults(request)} className="inline-flex whitespace-nowrap items-center gap-1 rounded-md border border-blue-700 px-2 py-1.5 text-[9px] font-bold text-blue-800 hover:bg-blue-50">
-                          Enter Result <ArrowUpRight size={11} aria-hidden="true" />
-                        </button>
-                      )}
-                    </td>
+                    <td className="break-words px-1 py-2 text-slate-500">{displayTime(request.requestedAt)}</td>
+                    <td className="px-1 py-2"><StatusBadge status={request.status} /></td>
+                    <td className="px-1 py-2 text-right">{renderRequestAction(request)}</td>
                   </tr>
                 )) : (
                   <tr>
@@ -491,9 +519,67 @@ export default function LaboratoryDashboard({ onNavigate }) {
               </tbody>
             </table>
           </div>
+          <div className="divide-y divide-slate-100 lg:hidden">
+            {loading ? (
+              <p className="px-4 py-8 text-center text-xs text-slate-500">Loading laboratory requests…</p>
+            ) : filteredRequests.length ? filteredRequests.map((request, index) => (
+              <article
+                key={request.visitId}
+                className={`space-y-2 p-3 ${request.priority === 'STAT' && !isCompleted(request) ? 'bg-rose-50/60' : ''}`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[9px] font-bold text-slate-400">#{index + 1} · MRN</p>
+                    <p className="break-all text-xs font-bold text-slate-900">{request.mrn}</p>
+                  </div>
+                  <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[9px] font-bold ${request.priority === 'STAT' ? 'bg-rose-100 text-rose-800' : 'bg-blue-50 text-blue-700'}`}>
+                    {request.priority === 'STAT' && <AlertTriangle size={10} aria-hidden="true" />}
+                    {request.priority}
+                  </span>
+                </div>
+                <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-[10px]">
+                  <div className="min-w-0">
+                    <dt className="font-bold uppercase tracking-wide text-slate-400">Student Name</dt>
+                    <dd className="break-words font-semibold text-slate-800">{request.patientName}</dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="font-bold uppercase tracking-wide text-slate-400">Requesting Room</dt>
+                    <dd className="break-words text-slate-700">{request.requestingRoom}</dd>
+                  </div>
+                  <div className="col-span-2 min-w-0">
+                    <dt className="font-bold uppercase tracking-wide text-slate-400">Ordered Tests</dt>
+                    <dd className="mt-1 flex flex-wrap gap-1">
+                      {request.tests.map((test) => (
+                        <span key={test.testCode || test.testName} className="break-words rounded-full border border-blue-100 bg-blue-50 px-2 py-0.5 text-[9px] font-medium text-blue-800">
+                          {test.testName}
+                        </span>
+                      ))}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-bold uppercase tracking-wide text-slate-400">Time</dt>
+                    <dd className="text-slate-600">{displayTime(request.requestedAt)}</dd>
+                  </div>
+                  <div>
+                    <dt className="font-bold uppercase tracking-wide text-slate-400">Status</dt>
+                    <dd className="mt-0.5"><StatusBadge status={request.status} /></dd>
+                  </div>
+                </dl>
+                <div className="flex justify-end border-t border-slate-200 pt-2">
+                  {renderRequestAction(request)}
+                </div>
+              </article>
+            )) : (
+              <div className="px-4 py-8 text-center">
+                <FlaskConical className="mx-auto mb-2 text-slate-300" size={24} aria-hidden="true" />
+                <p className="font-semibold text-slate-600">No laboratory requests found</p>
+                <p className="mt-1 text-[10px] text-slate-500">Try another search or priority filter.</p>
+              </div>
+            )}
+          </div>
         </section>
 
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-1">
+        <div className="grid gap-3">
           <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
             <header className="flex items-center justify-between bg-gradient-to-r from-teal-700 to-cyan-700 px-3 py-2.5 text-white">
               <div className="flex items-center gap-2">
@@ -532,30 +618,6 @@ export default function LaboratoryDashboard({ onNavigate }) {
             </div>
           </section>
 
-          <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-            <header className="flex items-center gap-2 bg-gradient-to-r from-teal-700 to-cyan-700 px-3 py-2.5 text-white">
-              <CheckCircle2 size={15} aria-hidden="true" />
-              <h2 className="text-xs font-extrabold">Laboratory Room Status</h2>
-            </header>
-            <ul className="space-y-2.5 p-3 text-[10px]">
-              <li className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-slate-600"><Activity size={12} className="text-teal-700" aria-hidden="true" /> Live updates</span>
-                <span className={`rounded-full px-2 py-0.5 font-bold ${liveConnected ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{liveConnected ? 'Connected' : 'Auto refresh'}</span>
-              </li>
-              <li className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-slate-600"><Database size={12} className="text-teal-700" aria-hidden="true" /> Lab request feed</span>
-                <span className={`rounded-full px-2 py-0.5 font-bold ${error ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>{loading ? 'Syncing' : error ? 'Retry needed' : 'Available'}</span>
-              </li>
-              <li className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-slate-600"><TestTube2 size={12} className="text-teal-700" aria-hidden="true" /> Sample processing</span>
-                <span className="rounded-full bg-blue-100 px-2 py-0.5 font-bold text-blue-700">{samplesInProgress.length} in progress</span>
-              </li>
-              <li className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-slate-600"><CheckCircle2 size={12} className="text-teal-700" aria-hidden="true" /> Results verified today</span>
-                <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-700">{completedToday.length}</span>
-              </li>
-            </ul>
-          </section>
         </div>
       </div>
 

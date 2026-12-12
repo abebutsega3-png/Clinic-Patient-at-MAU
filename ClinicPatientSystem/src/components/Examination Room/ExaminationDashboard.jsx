@@ -12,14 +12,18 @@ import {
   Check,
   ChevronRight,
   Clock3,
+  Droplet,
   FlaskConical,
+  FolderOpen,
   HeartPulse,
   Info,
   RefreshCw,
   Search,
   Share2,
   Siren,
+  Thermometer,
   Users,
+  UserRound,
   UserRoundCheck,
   Zap,
 } from 'lucide-react';
@@ -35,6 +39,7 @@ import PatientReferrals from './PatientReferrals.jsx';
 import ReferralLogBook from './ReferralLogBook.jsx';
 import ExaminationReports from './ExaminationReports.jsx';
 import FolderCardReturn from './FolderCardReturn.jsx';
+import StudentFolderCardModal from '../StudentFolderCardModal.jsx';
 
 const parseFormList = (formData, fieldName) => {
   const value = formData.get(fieldName);
@@ -223,6 +228,75 @@ function PanelTitle({ icon: Icon, children, action }) {
   );
 }
 
+function DashboardFolderCardModal({ patient, onClose, onNoteSaved }) {
+  const { token, expireSession } = useAuth();
+  const [history, setHistory] = useState(null);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState('');
+  const fallbackPatient = {
+    id: patient.patientRecordId,
+    _id: patient.patientRecordId,
+    patientId: patient.patientId,
+    cardNumber: patient.cardNumber,
+    fullName: patient.name,
+    universityIdNumber: String(patient.studentId || '') !== String(patient.patientId || '')
+      ? patient.studentId
+      : '',
+    age: patient.age,
+    sex: patient.sex,
+    academicDepartment: patient.academicDepartment,
+    phoneNumber: patient.telephone,
+  };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    const loadHistory = async () => {
+      try {
+        const response = await fetch(
+          `/api/examination/patients/${encodeURIComponent(patient.patientRecordId)}/history`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+          },
+        );
+        const result = await response.json().catch(() => null);
+        if (response.status === 401) expireSession();
+        if (!response.ok || !result?.success) {
+          throw new Error(result?.message || `Unable to load Patient Card history (${response.status}).`);
+        }
+        if (active) setHistory(result.data);
+      } catch (loadError) {
+        if (active && !controller.signal.aborted) {
+          setHistoryError(loadError.message || 'Unable to load Patient Card history.');
+        }
+      } finally {
+        if (active) setHistoryLoading(false);
+      }
+    };
+    void loadHistory();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [expireSession, patient.patientRecordId, token]);
+
+  return (
+    <StudentFolderCardModal
+      patient={history?.patient || fallbackPatient}
+      history={history}
+      historyLoading={historyLoading}
+      historyError={historyError}
+      currentVisitId={patient.visitId}
+      apiBase="/api/examination"
+      canAddNotes={Boolean(history?.canAddClinicalNotes)}
+      handwrittenNotes
+      onClose={onClose}
+      onNoteSaved={onNoteSaved}
+    />
+  );
+}
+
 function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQueueSummaryChange }) {
   const { token, user, expireSession } = useAuth();
   const navigate = useNavigate();
@@ -237,6 +311,8 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
   const [notice, setNotice] = useState('');
   const [busyQueueId, setBusyQueueId] = useState('');
   const [selectedQueueId, setSelectedQueueId] = useState('');
+  const [folderCardPatient, setFolderCardPatient] = useState(null);
+  const [returnedFolderVisitIds, setReturnedFolderVisitIds] = useState(() => new Set());
   const [completedConsultationId, setCompletedConsultationId] = useState('');
   const [labResultTransfer, setLabResultTransfer] = useState(() => {
     try {
@@ -390,11 +466,11 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     socket?.on('lab:result-ready', handleLabResultReady);
     socket?.on('lab:result:submitted', handleLabResultSubmitted);
     socket?.on('lab:result:acknowledged', handleLabResultAcknowledged);
-      socket?.on('lab:order-created', refresh);
-      socket?.on('consultation:completed', refresh);
-      socket?.on('patient:referred', refresh);
-      socket?.on('folder:return-ready', refresh);
-      socket?.on('folder:returned-to-card-room', refresh);
+    socket?.on('lab:order-created', refresh);
+    socket?.on('consultation:completed', refresh);
+    socket?.on('patient:referred', refresh);
+    socket?.on('folder:return-ready', refresh);
+    socket?.on('folder:returned-to-card-room', refresh);
     return () => {
       window.clearInterval(timer);
       socket?.off('connect', handleConnect);
@@ -441,6 +517,15 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
   const visitTotal = metricsData.totalVisits ?? visits.length;
   const newVisitPercent = visitTotal ? Math.round((newVisits / visitTotal) * 100) : 0;
   const repeatVisitPercent = visitTotal ? Math.round((repeatVisits / visitTotal) * 100) : 0;
+  const toCount = (value) => {
+    const count = Number(value ?? 0);
+    return Number.isFinite(count) ? count : 0;
+  };
+  const completedCount = toCount(metricsData.completedToday);
+  const examiningCount = toCount(metricsData.inConsultation);
+  const waitingCount = toCount(metricsData.waiting) + toCount(metricsData.called);
+  const urgentCount = toCount(metricsData.urgent ?? metricsData.emergency);
+  const labPendingCount = toCount(metricsData.labPending ?? metricsData.labRequests?.pending);
   const metrics = [
     { value: loading ? '…' : (metricsData.waiting ?? 0), label: 'Waiting', icon: Users, tone: 'blue' },
     { value: loading ? '…' : (metricsData.inConsultation ?? 0), label: 'In Consultation', icon: HeartPulse, tone: 'green' },
@@ -448,14 +533,12 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     { value: loading ? '…' : (metricsData.emergency ?? 0), label: 'Emergency', icon: Siren, tone: 'rose' },
   ];
   const dashboardMetrics = [
-    { value: loading ? '…' : (metricsData.totalPatientsToday ?? metricsData.totalVisits ?? visits.length), label: 'Total Patients Today', icon: Users, tone: 'teal', action: 'Patient Queue' },
-    { value: loading ? '…' : (metricsData.waiting ?? 0), label: 'Waiting Patients', icon: Clock3, tone: 'orange', action: 'Patient Queue' },
-    { value: loading ? '…' : (metricsData.urgent ?? 0), label: 'Urgent Patients', icon: Siren, tone: 'rose', action: 'Patient Queue' },
-    { value: loading ? '…' : (metricsData.inConsultation ?? 0), label: 'In Consultation', icon: HeartPulse, tone: 'blue', action: 'Patient Queue' },
-    { value: loading ? '…' : (metricsData.labPending ?? 0), label: 'Lab Pending', icon: FlaskConical, tone: 'orange', action: 'Laboratory Requests' },
-    { value: loading ? '…' : (metricsData.labResultsReady ?? metricsData.labRequests?.resultsReady ?? 0), label: 'Lab Results Ready', icon: Activity, tone: 'green', action: 'Laboratory Results' },
-    { value: loading ? '…' : (metricsData.completedToday ?? 0), label: 'Completed Today', icon: Check, tone: 'green', action: 'Patient Queue' },
-    { value: loading ? '…' : (metricsData.referralsToday ?? 0), label: 'Referred Patients', icon: Share2, tone: 'blue', action: 'Department Routing & Referrals' },
+    { value: loading ? '—' : completedCount + examiningCount, label: 'Total Seen Today', icon: Users, tone: 'blue', action: 'Patient Queue' },
+    { value: loading ? '—' : waitingCount, label: 'Waiting in Queue', icon: Clock3, tone: 'orange', action: 'Patient Queue' },
+    { value: loading ? '—' : examiningCount, label: 'Currently Examining', icon: HeartPulse, tone: 'teal', action: 'In Consultation' },
+    { value: loading ? '—' : urgentCount, label: 'Urgent Patients', icon: Siren, tone: 'rose', action: 'Patient Queue' },
+    { value: loading ? '—' : labPendingCount, label: 'Lab Pending', icon: FlaskConical, tone: 'violet', action: 'Laboratory Requests' },
+    { value: loading ? '—' : completedCount, label: 'Completed / Sent Back', icon: Check, tone: 'green', action: 'Folder & Card Return' },
   ];
   const labRequests = labVisits.flatMap((visit) => (visit.examination?.labRequests || []).map((item) => ({
     ...item,
@@ -493,9 +576,37 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     labAcknowledgedAt: visit.examination?.labAcknowledgedAt || null,
     labAcknowledgedBy: visit.examination?.labAcknowledgedBy || '',
   })));
-  const transferLabResultContext = (destination, request) => {
-    if (!request) return;
-    const snapshot = JSON.parse(JSON.stringify(request));
+  const transferLabResultContext = async (destination, labRequest) => {
+    if (!labRequest) return;
+    const snapshot = JSON.parse(JSON.stringify(labRequest));
+    if (destination === 'Folder & Card Return') {
+      if (!snapshot.visitId) {
+        setError('This laboratory result does not have a visit reference to route.');
+        return;
+      }
+      setSavingVisit(true);
+      setError('');
+      setNotice('');
+      try {
+        const route = await request(
+          `/visits/${encodeURIComponent(snapshot.visitId)}/folder-card-return`,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              source: 'Lab Result',
+              documents: { labRequestResult: true },
+            }),
+          },
+        );
+        if (!route?.id) throw new Error('The routed Folder & Card Return reference was not returned.');
+        sessionStorage.setItem('folder-card-return-focus-route', String(route.id));
+      } catch (routeError) {
+        setError(routeError.message || 'Unable to send the laboratory result to Folder & Card Return.');
+        return;
+      } finally {
+        setSavingVisit(false);
+      }
+    }
     const transfer = {
       destination,
       visitId: snapshot.visitId || '',
@@ -526,7 +637,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     } else if (destination === 'Department Routing & Referrals') {
       onNavigate?.('Department Routing & Referrals');
     } else if (destination === 'Folder & Card Return') {
-      if (snapshot.visitId) sessionStorage.setItem('folder-card-return-focus-visit', snapshot.visitId);
+      setNotice('Laboratory result sent to Folder & Card Return.');
       onNavigate?.('Folder & Card Return');
     }
   };
@@ -564,6 +675,10 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
   const selectedPrescriptionHistory = prescriptionHistory.find((visit) => String(visit._id) === selectedPrescriptionHistoryId);
   const referrals = visits.filter((visit) => visit.referred || visit.examination?.referral?.department);
   const activeQueue = queue.filter((patient) => ['sent_to_examination', 'in_progress'].includes(patient.status));
+  const urgentPatients = queue.filter((patient) =>
+    ['sent_to_examination', 'called', 'in_progress'].includes(patient.status)
+    && (patient.emergency || patient.priority === 'Urgent')
+  );
   const alerts = [
     ...activeQueue.filter((patient) => patient.emergency).map((patient) => ({ tone: 'rose', icon: Siren, text: `Emergency patient: ${patient.name} (${patient.queueNumber || patient.patientId})`, time: 'In queue' })),
     ...labRequests.filter((item) => item.status === 'Results Ready').slice(0, 3).map((item) => ({ tone: 'blue', icon: FlaskConical, text: `Lab result ready: ${item.testName} · ${item.patientName}`, time: 'Ready' })),
@@ -626,6 +741,10 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
     || activeQueue[0]
     || queue[0]
     || null;
+  const selectedPatientVitals = selectedQueuePatient?.examination?.vitals || {};
+  const selectedPatientBloodPressure = selectedPatientVitals.bloodPressure
+    || [selectedPatientVitals.systolic, selectedPatientVitals.diastolic].filter(Boolean).join('/')
+    || '—';
   const runQueueAction = async (patient, action) => {
     if (action === 'call' || action === 'start') setSelectedQueueId(patient.id);
     if (action === 'start') setCompletedConsultationId('');
@@ -673,6 +792,62 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       return;
     }
     setNotice('This examination is already completed.');
+  };
+
+  const returnQueueFolderToCardRoom = async (patient) => {
+    if (patient.status !== 'completed') {
+      setError('Complete the examination before returning the folder to Card Room.');
+      return;
+    }
+    if (!patient.visitId || !patient.patientRecordId) {
+      setError('This queue entry is missing its patient or visit reference. Refresh and try again.');
+      return;
+    }
+
+    setBusyQueueId(patient.id);
+    setError('');
+    setNotice('');
+    let routeId = '';
+    try {
+      const route = await request(
+        `/visits/${encodeURIComponent(patient.visitId)}/folder-card-return`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            source: 'Consultation',
+            documents: { individualFolder: true, patientCard: true },
+          }),
+        },
+      );
+      if (!route?.id) throw new Error('The Folder & Card Return reference was not returned.');
+      routeId = String(route.id);
+      const transfer = await request('/send-to-card-room', {
+        method: 'POST',
+        body: JSON.stringify({
+          patientRecordId: patient.patientRecordId,
+          visitId: patient.visitId,
+          documents: {
+            individualFolder: true,
+            patientCard: true,
+            labRequestResult: false,
+          },
+          folderCardReturnRouteId: routeId,
+          remarks: '',
+        }),
+      });
+      setReturnedFolderVisitIds((current) => new Set(current).add(String(patient.visitId)));
+      setNotice(transfer?.message || `${patient.name}'s folder and Patient Card were returned to Card Room.`);
+      await loadDashboard();
+    } catch (returnError) {
+      if (routeId) {
+        sessionStorage.setItem('folder-card-return-focus-route', routeId);
+        onNavigate?.('Folder & Card Return');
+      } else {
+        setError(returnError.message || 'Unable to return the folder to Card Room.');
+      }
+    } finally {
+      setBusyQueueId('');
+    }
   };
 
   const closeActiveConsultation = () => {
@@ -773,6 +948,7 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
       prescription: 'Prescription & Orders',
       referral: 'Department Routing & Referrals',
       'injection-dressing': 'Injection & Dressing Room',
+      'folder-card-return': 'Folder & Card Return',
     };
     if (!visit || !form || !routeTargets[routeAction]) {
       setError('Unable to route this consultation. Refresh the patient queue and try again.');
@@ -789,9 +965,26 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
           : `/visits/${visit.visitId}/examination/draft`,
         {
           method: routeAction === 'injection-dressing' ? 'POST' : 'PATCH',
-          body: JSON.stringify({ ...getConsultationPayload(form), routeAction }),
+          body: JSON.stringify({
+            ...getConsultationPayload(form),
+            ...(routeAction === 'folder-card-return' ? {} : { routeAction }),
+          }),
         }
       );
+      if (routeAction === 'folder-card-return') {
+        const route = await request(
+          `/visits/${encodeURIComponent(visit.visitId)}/folder-card-return`,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              source: 'Consultation',
+              documents: { individualFolder: true, patientCard: true },
+            }),
+          },
+        );
+        if (!route?.id) throw new Error('The routed Folder & Card Return reference was not returned.');
+        sessionStorage.setItem('folder-card-return-focus-route', String(route.id));
+      }
       setNotice(`Examination progress saved. Opening ${routeTargets[routeAction]}.`);
       await loadDashboard();
       if (routeAction === 'injection-dressing') {
@@ -1341,295 +1534,352 @@ function ExaminationDashboardContent({ activeItem = 'Dashboard', onNavigate, onQ
 
   if (activeItem === 'Dashboard') {
     return (
-      <div className="mx-auto max-w-[1440px] space-y-4 text-slate-900">
-        <header className="flex flex-wrap items-end justify-between gap-3">
+      <div className="-mx-4 -my-4 min-h-[calc(100vh-72px)] space-y-3 bg-white p-3 text-slate-900 sm:-mx-6 sm:-my-6 sm:p-4 lg:-mx-8 lg:-my-8 lg:p-4">
+        <header className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-teal-700">Clinical overview · Live data</p>
-            <h1 className="mt-1 text-2xl font-bold tracking-tight text-[#183442]">Examination Room Dashboard</h1>
-            <p className="mt-1 text-xs text-slate-500">A clear view of today’s examination workflow.</p>
+            <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-700">Clinical overview · Live data</p>
+            <h1 className="mt-0.5 text-xl font-black tracking-tight text-[#102b56]">Examination Room Dashboard</h1>
+            <p className="text-[11px] font-medium text-slate-600">Real-time Patient Flow</p>
           </div>
-          <div className="flex items-center gap-2">
-            <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[10px] font-bold ${liveConnected ? 'bg-teal-50 text-teal-700' : 'bg-amber-50 text-amber-700'}`}>
-              <span className={`h-2 w-2 rounded-full ${liveConnected ? 'bg-teal-500' : 'bg-amber-500'}`} />
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[10px] font-bold ${liveConnected ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+              <span className={`h-2 w-2 rounded-full ${liveConnected ? 'bg-emerald-500' : 'bg-amber-500'}`} />
               {liveConnected ? 'Connected' : 'Reconnecting'}
             </span>
-            <button type="button" onClick={() => void loadDashboard()} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[10px] font-bold text-slate-700 hover:bg-slate-50">
-              <RefreshCw size={13} /> Refresh
-            </button>
-            <button type="button" aria-label="Notifications" className="relative rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50">
-              <Bell size={14} />
-              {alerts.length > 0 && <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-rose-500 px-1 text-[8px] text-white">{alerts.length}</span>}
-            </button>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-100 bg-blue-50 px-3 py-1.5 text-[10px] font-semibold text-blue-800">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[10px] font-semibold text-slate-700 shadow-sm">
               <CalendarDays size={13} aria-hidden="true" />
               {formatClinicDate(dashboard?.clinicDate)}
             </span>
+            <button type="button" onClick={() => void loadDashboard()} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-[10px] font-bold text-white shadow-sm hover:bg-emerald-700">
+              <RefreshCw size={13} /> Refresh
+            </button>
           </div>
         </header>
 
         {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
         {notice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
 
-        <section aria-label="Today's examination summary" className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {dashboardMetrics.map(({ value, label, icon: Icon, tone, action }) => (
-            <button
-              type="button"
-              key={label}
-              onClick={() => action && onNavigate?.(action)}
-              className="relative overflow-hidden rounded-xl border border-slate-100 bg-white p-3.5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-teal-200 hover:shadow-md"
-            >
-              <span className={`absolute -right-4 -top-5 h-16 w-16 rounded-full ${
-                tone === 'teal' ? 'bg-teal-50' :
-                tone === 'orange' ? 'bg-orange-50' :
-                tone === 'green' ? 'bg-emerald-50' : 'bg-blue-50'
-              }`} />
-              <div className="relative flex items-center justify-between">
-                <span className={`grid h-8 w-8 place-items-center rounded-lg ${
-                  tone === 'teal' ? 'bg-teal-50 text-teal-700' :
-                  tone === 'orange' ? 'bg-orange-50 text-orange-600' :
-                  tone === 'green' ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'
-                }`}>
-                  <Icon size={16} aria-hidden="true" />
+        <section aria-label="Today's examination summary" className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+          {dashboardMetrics.map(({ value, label, icon: Icon, tone, action }) => {
+            const toneStyles = {
+              blue: 'bg-blue-50 text-blue-700',
+              orange: 'bg-orange-50 text-orange-700',
+              teal: 'bg-emerald-50 text-emerald-700',
+              rose: 'bg-rose-50 text-rose-700',
+              violet: 'bg-violet-50 text-violet-700',
+              green: 'bg-emerald-50 text-emerald-700',
+            };
+            const tintStyles = {
+              blue: 'bg-blue-100',
+              orange: 'bg-orange-100',
+              teal: 'bg-emerald-100',
+              rose: 'bg-rose-100',
+              violet: 'bg-violet-100',
+              green: 'bg-emerald-100',
+            };
+            return (
+              <button
+                type="button"
+                key={label}
+                onClick={() => action && onNavigate?.(action)}
+                className={`relative flex min-h-20 items-center gap-3 overflow-hidden rounded-lg border border-white p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md ${toneStyles[tone]}`}
+              >
+                <span className={`absolute -right-4 -top-5 h-16 w-16 rounded-full ${tintStyles[tone]}`} />
+                <span className="relative grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/70">
+                  <Icon size={22} aria-hidden="true" />
                 </span>
-                <ArrowRight size={13} className="rotate-[-45deg] text-slate-300" aria-hidden="true" />
-              </div>
-              <p className="mt-2.5 text-2xl font-bold leading-none text-[#183442]">{value}</p>
-              <p className="mt-1.5 text-[11px] font-semibold text-slate-700">{label}</p>
-            </button>
-          ))}
+                <span className="relative min-w-0">
+                  <span className="block text-2xl font-black leading-none text-slate-900">{value}</span>
+                  <span className="mt-1 block text-[10px] font-bold leading-tight text-slate-800">{label}</span>
+                </span>
+              </button>
+            );
+          })}
         </section>
 
-        <section className="grid gap-3 lg:grid-cols-[minmax(0,1.9fr)_minmax(230px,0.9fr)]">
-          <article className="min-w-0 overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm">
-            <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-3.5 py-3">
-              <div>
-                <h2 className="text-sm font-bold text-[#183442]">Patient Queue</h2>
-                <p className="mt-0.5 text-[10px] text-slate-500">Patients waiting for or currently in examination</p>
-              </div>
+        <section className="grid gap-3 xl:grid-cols-[minmax(0,1.9fr)_minmax(300px,0.9fr)]">
+          <article className="min-w-0 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm xl:col-start-1 xl:row-start-1">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 py-2 text-[#102b56]">
+              <h2 className="text-sm font-black">Patient Queue</h2>
               <button
                 type="button"
                 onClick={() => onNavigate?.('Patient Queue')}
-                className="shrink-0 rounded-md bg-teal-50 px-2.5 py-1.5 text-[10px] font-bold text-teal-800 hover:bg-teal-100"
+                className="inline-flex items-center gap-1 text-[10px] font-bold hover:text-blue-100"
               >
-                Show all
+                View All <ArrowRight size={13} />
               </button>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[980px] text-left text-[10px]">
-                <thead className="bg-slate-50 text-[8px] uppercase tracking-wide text-slate-500">
+              <table className="w-full min-w-[760px] text-left text-[10px]">
+                <thead className="bg-blue-50 text-[#102b56]">
                   <tr>
-                    <th className="px-3 py-2 font-semibold">Queue No.</th>
-                    <th className="px-3 py-2 font-semibold">MRN</th>
-                    <th className="px-3 py-2 font-semibold">Student ID</th>
-                    <th className="px-3 py-2 font-semibold">Patient Name</th>
-                    <th className="px-3 py-2 font-semibold">Gender / Age</th>
-                    <th className="px-3 py-2 font-semibold">Arrival</th>
-                    <th className="px-3 py-2 font-semibold">Waiting</th>
-                    <th className="px-3 py-2 font-semibold">Priority</th>
-                    <th className="px-3 py-2 font-semibold">Status</th>
-                    <th className="px-3 py-2 font-semibold">Action</th>
+                    {['#', 'MRN', 'Student ID', 'Full Name', 'Gender/Age', 'Visit Type', 'Arrival Time', 'Status', 'Action'].map((label) => (
+                      <th key={label} className="whitespace-nowrap px-2 py-2 font-black">{label}</th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {activeQueue.slice(0, 4).map((patient) => {
-                    const isWaiting = patient.status === 'sent_to_examination';
-                    const status = patient.labReturn
-                      ? 'Lab Pending'
-                      : isWaiting
-                        ? 'Waiting'
-                        : patient.status === 'in_progress'
-                          ? 'In Progress'
-                          : String(patient.status || 'Waiting').replaceAll('_', ' ');
+                  {queue.slice(0, 5).map((patient, index) => {
+                    const isWaiting = ['sent_to_examination', 'called'].includes(patient.status);
+                    const isInProgress = patient.status === 'in_progress';
+                    const isCompleted = patient.status === 'completed';
+                    const studentId = patient.studentId
+                      && String(patient.studentId) !== String(patient.patientId)
+                      ? patient.studentId
+                      : '—';
+                    const status = isCompleted
+                      ? 'Completed'
+                      : isInProgress
+                        ? 'In Exam'
+                        : isWaiting
+                          ? 'Waiting'
+                          : String(patient.status || '—').replaceAll('_', ' ');
                     return (
-                      <tr key={patient.id} className="hover:bg-slate-50">
-                        <td className="whitespace-nowrap px-3 py-2.5 font-bold text-slate-900">{patient.queueNumber || '—'}</td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-slate-700">{patient.cardNumber || patient.patientId || '—'}</td>
-                        <td className="whitespace-nowrap px-3 py-2.5 font-semibold text-teal-800">
-                          {patient.studentId || patient.patientId || patient.cardNumber || '—'}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2.5 font-medium text-slate-800">{patient.name}</td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">{patient.sex || '—'} / {patient.age ?? '—'}</td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">{formatActivityTime(patient.arrivedAt)}</td>
-                        <td className="whitespace-nowrap px-3 py-2.5 font-semibold text-slate-700">{patient.waitMinutes ?? 0} min</td>
-                        <td className="px-3 py-2.5">
-                          <span className={`rounded-full px-2 py-1 text-[8px] font-bold ${patient.emergency || patient.priority === 'Urgent' ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-700'}`}>
-                            {patient.emergency ? 'Urgent' : patient.priority || 'Normal'}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <span className={`whitespace-nowrap rounded-full px-2 py-1 text-[8px] font-bold ${
-                            isWaiting ? 'bg-amber-100 text-amber-800' :
-                            patient.labReturn ? 'bg-blue-100 text-blue-800' : 'bg-teal-100 text-teal-800'
-                          }`}>
+                      <tr
+                        key={patient.id}
+                        onClick={() => setSelectedQueueId(patient.id)}
+                        aria-selected={selectedQueueId === patient.id}
+                        className={`cursor-pointer ${selectedQueueId === patient.id ? 'bg-blue-50' : 'hover:bg-slate-50'}`}
+                      >
+                        <td className="px-2 py-2 font-bold text-slate-600">{patient.queueNumber || index + 1}</td>
+                        <td className="whitespace-nowrap px-2 py-2 font-semibold text-slate-700">{patient.cardNumber || patient.patientId || '—'}</td>
+                        <td className="whitespace-nowrap px-2 py-2 font-semibold text-teal-800">{studentId}</td>
+                        <td className="whitespace-nowrap px-2 py-2 font-bold text-slate-900">{patient.name || '—'}</td>
+                        <td className="whitespace-nowrap px-2 py-2 text-slate-600">{patient.sex || '—'} / {patient.age ?? '—'}</td>
+                        <td className="whitespace-nowrap px-2 py-2 text-slate-700">{patient.visitType || '—'}</td>
+                        <td className="whitespace-nowrap px-2 py-2 text-slate-600">{formatActivityTime(patient.arrivedAt)}</td>
+                        <td className="px-2 py-2">
+                          <span className={`whitespace-nowrap rounded-full px-2 py-1 text-[9px] font-bold ${isWaiting ? 'bg-orange-100 text-orange-800' : isInProgress ? 'bg-emerald-100 text-emerald-800' : isCompleted ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-700'}`}>
                             {status}
                           </span>
                         </td>
-                        <td className="px-3 py-2.5">
+                        <td className="px-2 py-2">
                           <button
                             type="button"
                             disabled={Boolean(busyQueueId)}
-                            onClick={() => startSelectedConsultation(patient)}
-                            className="rounded-md bg-teal-50 px-2.5 py-1.5 text-[9px] font-bold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (isCompleted) setFolderCardPatient(patient);
+                              else if (isWaiting || isInProgress) startSelectedConsultation(patient);
+                              else setSelectedQueueId(patient.id);
+                            }}
+                            className="rounded-md bg-blue-600 px-2.5 py-1.5 text-[9px] font-black text-white hover:bg-blue-700 disabled:opacity-50"
                           >
-                            {isWaiting
-                              ? patient.emergency ? 'Start Emergency Examination' : 'Start Examination'
-                              : 'Continue Examination'}
+                            {isWaiting ? 'Start' : isInProgress ? 'Continue' : isCompleted ? 'View' : 'Select'}
                           </button>
                         </td>
                       </tr>
                     );
                   })}
-                  {!loading && !activeQueue.length && (
-                    <tr><td colSpan="10" className="px-3 py-8 text-center text-slate-500">No patients are currently in the examination queue.</td></tr>
+                  {!loading && !queue.length && (
+                    <tr><td colSpan="9" className="px-3 py-8 text-center text-slate-500">No patients are currently queued for examination today.</td></tr>
                   )}
-                  {loading && !activeQueue.length && (
-                    <tr><td colSpan="10" className="px-3 py-8 text-center text-slate-500">Loading patient queue…</td></tr>
+                  {loading && !queue.length && (
+                    <tr><td colSpan="9" className="px-3 py-8 text-center text-slate-500">Loading patient queue…</td></tr>
                   )}
                 </tbody>
               </table>
             </div>
           </article>
 
-          <article className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-3">
-              <div>
-                <h2 className="text-sm font-bold text-[#183442]">Recent Activities</h2>
-                <p className="mt-0.5 text-[10px] text-slate-500">Latest examination and laboratory updates</p>
+          <article className="overflow-hidden rounded-lg border border-emerald-200 bg-white shadow-sm xl:col-start-2 xl:row-span-2 xl:row-start-1">
+            <div className="flex items-center gap-2 border-b border-emerald-100 bg-white px-3 py-2 text-[#102b56]">
+              <UserRound size={17} aria-hidden="true" />
+              <h2 className="text-sm font-black">Current Patient</h2>
+            </div>
+            {selectedQueuePatient ? (
+              <div className="space-y-2.5 p-3">
+                <div className="flex items-center gap-3">
+                  <span className="grid h-14 w-14 shrink-0 place-items-center rounded-full bg-blue-100 text-blue-600">
+                    <UserRound size={34} aria-hidden="true" />
+                  </span>
+                  <dl className="grid min-w-0 flex-1 grid-cols-[auto_1fr] gap-x-2 gap-y-1 text-[10px]">
+                    <dt className="font-bold text-slate-600">Name:</dt>
+                    <dd className="truncate font-black text-[#102b56]">{selectedQueuePatient.name || '—'}</dd>
+                    <dt className="font-bold text-slate-600">MRN:</dt>
+                    <dd className="truncate font-bold text-slate-800">{selectedQueuePatient.cardNumber || selectedQueuePatient.patientId || '—'}</dd>
+                    <dt className="font-bold text-slate-600">Student ID:</dt>
+                    <dd className="truncate font-bold text-slate-800">
+                      {selectedQueuePatient.studentId && String(selectedQueuePatient.studentId) !== String(selectedQueuePatient.patientId)
+                        ? selectedQueuePatient.studentId
+                        : '—'}
+                    </dd>
+                    <dt className="font-bold text-slate-600">Visit Type:</dt>
+                    <dd className="truncate font-bold text-slate-800">{selectedQueuePatient.visitType || '—'}</dd>
+                  </dl>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-blue-50 p-2 text-center">
+                  <div className="flex items-center justify-center gap-1 text-blue-700">
+                    <HeartPulse size={15} aria-hidden="true" />
+                    <span className="text-[10px] font-black">{selectedPatientVitals.pulse || selectedPatientVitals.heartRate || '—'}<small className="ml-0.5">bpm</small></span>
+                  </div>
+                  <div className="flex items-center justify-center gap-1 text-blue-700">
+                    <Thermometer size={15} aria-hidden="true" />
+                    <span className="text-[10px] font-black">{selectedPatientVitals.temperature || '—'}°C</span>
+                  </div>
+                  <div className="flex items-center justify-center gap-1 text-blue-700">
+                    <Droplet size={15} aria-hidden="true" />
+                    <span className="text-[10px] font-black">{selectedPatientBloodPressure}</span>
+                  </div>
+                </div>
+                <div className="rounded-md bg-slate-50 p-2">
+                  <p className="text-[10px] font-black text-[#102b56]">Chief Complaint:</p>
+                  <p className="mt-0.5 text-[11px] font-semibold text-slate-700">
+                    {selectedQueuePatient.examination?.chiefComplaint || 'No complaint recorded.'}
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!selectedQueuePatient.patientRecordId}
+                    onClick={() => setFolderCardPatient(selectedQueuePatient)}
+                    className="inline-flex items-center justify-center gap-1 rounded-md bg-blue-600 px-2 py-2 text-[9px] font-black text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    <FolderOpen size={12} /> View Folder &amp; Card
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!selectedQueuePatient.patientRecordId}
+                    onClick={() => setFolderCardPatient(selectedQueuePatient)}
+                    className="inline-flex items-center justify-center gap-1 rounded-md bg-blue-600 px-2 py-2 text-[9px] font-black text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    <Clock3 size={12} /> View Medical History
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate?.('Laboratory Results')}
+                    className="inline-flex items-center justify-center gap-1 rounded-md bg-cyan-700 px-2 py-2 text-[9px] font-black text-white hover:bg-cyan-800"
+                  >
+                    <FlaskConical size={12} /> View Lab Results
+                  </button>
+                  {selectedQueuePatient.status === 'completed' ? (
+                    <button
+                      type="button"
+                      disabled={!selectedQueuePatient.patientRecordId || !selectedQueuePatient.visitId || returnedFolderVisitIds.has(String(selectedQueuePatient.visitId)) || Boolean(busyQueueId)}
+                      onClick={() => void returnQueueFolderToCardRoom(selectedQueuePatient)}
+                      className="inline-flex items-center justify-center gap-1 rounded-md bg-orange-500 px-2 py-2 text-[9px] font-black text-white hover:bg-orange-600 disabled:opacity-50"
+                    >
+                      <Check size={12} />
+                      {returnedFolderVisitIds.has(String(selectedQueuePatient.visitId)) ? 'Returned to Card Room' : 'Return Folder & Card'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!['sent_to_examination', 'called', 'in_progress'].includes(selectedQueuePatient.status) || Boolean(busyQueueId)}
+                      onClick={() => startSelectedConsultation(selectedQueuePatient)}
+                      className="inline-flex items-center justify-center gap-1 rounded-md bg-orange-500 px-2 py-2 text-[9px] font-black text-white hover:bg-orange-600 disabled:opacity-50"
+                    >
+                      <Check size={12} />
+                      {selectedQueuePatient.status === 'in_progress' ? 'Complete Examination' : 'Start Examination'}
+                    </button>
+                  )}
+                </div>
               </div>
-              <span className="grid h-7 w-7 place-items-center rounded-lg bg-teal-50 text-teal-700">
-                <Activity size={14} aria-hidden="true" />
+            ) : (
+              <p className="p-5 text-center text-xs text-slate-500">Select a patient from the queue to view their details.</p>
+            )}
+          </article>
+          <article className="overflow-hidden rounded-lg border border-rose-200 bg-white shadow-sm xl:col-start-1 xl:row-start-2">
+            <div className="flex items-center justify-between gap-2 bg-rose-50 px-3 py-2">
+              <h2 className="flex items-center gap-2 text-sm font-black text-rose-800">
+                <Siren size={17} aria-hidden="true" /> Urgent Patient Alerts
+              </h2>
+              <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[9px] font-black text-white">
+                {urgentPatients.length}
               </span>
             </div>
-            <div className="p-3.5">
-              {recentActivities.length ? (
-                <ol className="space-y-4">
-                  {recentActivities.map((activity) => (
-                    <li key={activity.id} className="relative flex gap-2.5">
-                      <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-teal-600" aria-hidden="true" />
-                      <div className="min-w-0">
-                        <p className="text-[10px] font-semibold leading-4 text-slate-800">{activity.title}</p>
-                        <p className="mt-0.5 truncate text-[9px] text-slate-500">{activity.detail}</p>
-                        <time className="mt-0.5 block text-[8px] text-slate-400">{formatActivityTime(activity.date)}</time>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              ) : (
-                <p className="py-4 text-center text-[10px] text-slate-500">
+            <div className="divide-y divide-rose-100">
+              {urgentPatients.slice(0, 3).map((patient) => (
+                <div key={patient.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-[10px] font-black text-slate-900">
+                      MRN {patient.cardNumber || patient.patientId || '—'} <span className="text-slate-400">|</span> {patient.emergency ? 'Emergency Referral' : 'Urgent Examination'}
+                    </p>
+                    <p className="mt-0.5 text-[9px] text-slate-500">
+                      {patient.queueNumber || '—'} · Arrived {formatActivityTime(patient.arrivedAt)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(busyQueueId)}
+                    onClick={() => startSelectedConsultation(patient)}
+                    className="shrink-0 rounded-md bg-rose-600 px-3 py-1.5 text-[9px] font-black text-white hover:bg-rose-700 disabled:opacity-50"
+                  >
+                    Attend Now
+                  </button>
+                </div>
+              ))}
+              {!urgentPatients.length && (
+                <p className="px-3 py-4 text-center text-[10px] text-slate-500">No urgent patients need attention.</p>
+              )}
+            </div>
+          </article>
+
+          <article className="overflow-hidden rounded-lg border border-blue-100 bg-white shadow-sm xl:col-start-1 xl:row-start-3">
+            <div className="border-b border-slate-200 bg-white px-3 py-2 text-[#102b56]">
+              <h2 className="text-sm font-black">Patient Flow Overview</h2>
+            </div>
+            <div className="grid grid-cols-2 gap-2 p-2 sm:grid-cols-5">
+              {[
+                { label: 'Card Room', value: toCount(metricsData.totalPatientsToday), icon: Users, tone: 'blue' },
+                { label: 'Waiting', value: waitingCount, icon: Clock3, tone: 'orange' },
+                { label: 'Examination', value: examiningCount, icon: HeartPulse, tone: 'teal' },
+                { label: 'Lab', value: labPendingCount, icon: FlaskConical, tone: 'violet' },
+                { label: 'Completed', value: completedCount, icon: Check, tone: 'blue' },
+              ].map(({ label, value, icon: Icon, tone }, index) => {
+                const flowTone = {
+                  blue: 'bg-blue-50 text-blue-700',
+                  orange: 'bg-orange-50 text-orange-700',
+                  teal: 'bg-emerald-50 text-emerald-700',
+                  violet: 'bg-violet-50 text-violet-700',
+                };
+                return (
+                  <div key={label} className={`relative rounded-lg p-2.5 text-center ${flowTone[tone]}`}>
+                    {index > 0 && <ArrowRight size={14} className="absolute -left-2 top-1/2 hidden -translate-y-1/2 text-slate-400 sm:block" aria-hidden="true" />}
+                    <Icon size={19} className="mx-auto" aria-hidden="true" />
+                    <p className="mt-1 text-[9px] font-bold">{label}</p>
+                    <strong className="block text-lg font-black">{loading ? '—' : value}</strong>
+                  </div>
+                );
+              })}
+            </div>
+          </article>
+
+          <article className="overflow-hidden rounded-lg border border-blue-100 bg-white shadow-sm xl:col-start-2 xl:row-start-3">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-white px-3 py-2 text-[#102b56]">
+              <h2 className="flex items-center gap-1.5 text-sm font-black">
+                <Clock3 size={14} aria-hidden="true" /> Recent Activities
+              </h2>
+              <button type="button" onClick={() => onNavigate?.('Examination Reports')} className="text-[9px] font-bold hover:text-blue-100">
+                View All <ArrowRight size={12} className="ml-0.5 inline" />
+              </button>
+            </div>
+            <div className="divide-y divide-slate-100">
+              {recentActivities.slice(0, 4).map((activity) => (
+                <div key={activity.id} className="flex items-center gap-2 px-3 py-2">
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+                  <time className="shrink-0 text-[9px] font-bold text-slate-500">{formatActivityTime(activity.date)}</time>
+                  <p className="min-w-0 truncate text-[9px] font-semibold text-slate-800">
+                    {activity.title} · {activity.detail}
+                  </p>
+                </div>
+              ))}
+              {!recentActivities.length && (
+                <p className="px-3 py-4 text-center text-[10px] text-slate-500">
                   {loading ? 'Loading recent activities…' : 'No recent activities.'}
                 </p>
               )}
             </div>
           </article>
         </section>
-
-        <section className="grid gap-3 xl:grid-cols-[minmax(0,1.35fr)_minmax(300px,0.65fr)]">
-          <article className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-3">
-              <div>
-                <h2 className="text-sm font-bold text-[#183442]">Urgent Patient Alerts</h2>
-                <p className="mt-0.5 text-[10px] text-slate-500">Patients requiring immediate clinical attention</p>
-              </div>
-              <span className="rounded-full bg-rose-100 px-2.5 py-1 text-[9px] font-bold text-rose-700">
-                {activeQueue.filter((patient) => patient.emergency || patient.priority === 'Urgent').length} urgent
-              </span>
-            </div>
-            <div className="divide-y divide-slate-100">
-              {activeQueue.filter((patient) => patient.emergency || patient.priority === 'Urgent').slice(0, 5).map((patient) => (
-                <div key={patient.id} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
-                  <div className="min-w-0">
-                    <p className="text-xs font-black text-slate-900">{patient.name}</p>
-                    <p className="mt-1 text-[10px] text-slate-500">
-                      {patient.queueNumber || '—'} · MRN {patient.cardNumber || patient.patientId || '—'} · Arrived {formatActivityTime(patient.arrivedAt)}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="rounded-full bg-rose-100 px-2 py-1 text-[9px] font-bold text-rose-700">Urgent</span>
-                    <button type="button" onClick={() => startSelectedConsultation(patient)} className="rounded-md bg-teal-700 px-3 py-1.5 text-[10px] font-bold text-white hover:bg-teal-800">Open Examination</button>
-                    <button type="button" onClick={() => runQueueAction(patient, 'escalate')} className="rounded-md border border-rose-200 px-3 py-1.5 text-[10px] font-bold text-rose-700 hover:bg-rose-50">Emergency</button>
-                  </div>
-                </div>
-              ))}
-              {!activeQueue.some((patient) => patient.emergency || patient.priority === 'Urgent') && (
-                <p className="px-4 py-8 text-center text-xs text-slate-500">No urgent patients currently need attention.</p>
-              )}
-            </div>
-          </article>
-
-          <article className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-3">
-              <div>
-                <h2 className="text-sm font-bold text-[#183442]">Laboratory Updates</h2>
-                <p className="mt-0.5 text-[10px] text-slate-500">Pending and recently ready results</p>
-              </div>
-              <button type="button" onClick={() => onNavigate?.('Laboratory Results')} className="text-[10px] font-bold text-teal-700">View all</button>
-            </div>
-            <div className="grid grid-cols-2 gap-2 p-3">
-              <div className="rounded-lg bg-amber-50 p-3 text-center"><p className="text-[9px] font-bold text-amber-700">Pending</p><strong className="mt-1 block text-xl text-slate-900">{metricsData.labPending ?? metricsData.labRequests?.pending ?? 0}</strong></div>
-              <div className="rounded-lg bg-teal-50 p-3 text-center"><p className="text-[9px] font-bold text-teal-700">Results Ready</p><strong className="mt-1 block text-xl text-slate-900">{metricsData.labResultsReady ?? metricsData.labRequests?.resultsReady ?? 0}</strong></div>
-            </div>
-            <div className="divide-y divide-slate-100 px-3">
-              {labRequests.filter((item) => item.status === 'Results Ready' || item.status === 'Pending').slice(0, 4).map((item, index) => (
-                <div key={`${item.visitId}-${item.testCode || item.testName}-${index}`} className="flex items-center justify-between gap-3 py-2.5">
-                  <div className="min-w-0">
-                    <p className="truncate text-[10px] font-bold text-slate-800">{item.patientName || 'Patient'}</p>
-                    <p className="mt-0.5 truncate text-[9px] text-slate-500">{item.testName || item.testCode || 'Laboratory test'} · MRN {item.mrn || '—'}</p>
-                  </div>
-                  <button type="button" onClick={() => onNavigate?.(item.status === 'Results Ready' ? 'Laboratory Results' : 'Laboratory Requests')} className="shrink-0 rounded-md border border-teal-200 px-2 py-1.5 text-[9px] font-bold text-teal-700">
-                    {item.status === 'Results Ready' ? 'Review Result' : 'View Request'}
-                  </button>
-                </div>
-              ))}
-              {!labRequests.length && <p className="py-6 text-center text-[10px] text-slate-500">No laboratory updates today.</p>}
-            </div>
-          </article>
-        </section>
-
-        <section className="grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(280px,0.6fr)]">
-          <article className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm">
-            <div className="border-b border-slate-100 px-3.5 py-3">
-              <h2 className="text-sm font-bold text-[#183442]">Patient Flow Overview</h2>
-              <p className="mt-0.5 text-[10px] text-slate-500">Today’s real-time clinical workflow</p>
-            </div>
-            <div className="grid grid-cols-2 gap-2 p-3 sm:grid-cols-4 xl:grid-cols-7">
-              {[
-                ['Card Room', metricsData.totalPatientsToday ?? metricsData.totalVisits ?? 0],
-                ['Waiting', metricsData.waiting ?? 0],
-                ['In Consultation', metricsData.inConsultation ?? 0],
-                ['Lab Pending', metricsData.labPending ?? 0],
-                ['Completed', metricsData.completedToday ?? 0],
-                ['Referred', metricsData.referralsToday ?? 0],
-                ['Folder Return', metricsData.folderReady ?? 0],
-              ].map(([label, value], index) => (
-                <div key={label} className="relative rounded-lg border border-slate-200 bg-slate-50 p-3 text-center">
-                  {index > 0 && <span className="absolute -left-2 top-1/2 hidden -translate-y-1/2 text-slate-300 sm:block">→</span>}
-                  <p className="text-[9px] font-bold text-slate-500">{label}</p>
-                  <strong className="mt-1 block text-lg text-[#183442]">{loading ? '…' : value}</strong>
-                </div>
-              ))}
-            </div>
-          </article>
-
-          <article className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm">
-            <div className="border-b border-slate-100 px-3.5 py-3">
-              <h2 className="text-sm font-bold text-[#183442]">Quick Actions</h2>
-            </div>
-            <div className="grid grid-cols-2 gap-2 p-3">
-              {[
-                ['View Patient Queue', 'Patient Queue'],
-                ['Continue Consultation', 'In Consultation'],
-                ['View Lab Results', 'Laboratory Results'],
-                ['Patient Medical Records', 'Patient Medical Records'],
-                ['Examination Reports', 'Examination Reports'],
-                ['Folder & Card Return', 'Folder & Card Return'],
-              ].map(([label, target]) => (
-                <button key={label} type="button" onClick={() => onNavigate?.(target)} className="rounded-lg border border-slate-200 px-3 py-3 text-[10px] font-bold text-slate-700 hover:border-teal-300 hover:bg-teal-50 hover:text-teal-800">
-                  {label}
-                </button>
-              ))}
-            </div>
-          </article>
-        </section>
+        {folderCardPatient && (
+          <DashboardFolderCardModal
+            key={folderCardPatient.id}
+            patient={folderCardPatient}
+            onClose={() => setFolderCardPatient(null)}
+            onNoteSaved={() => void loadDashboard()}
+          />
+        )}
       </div>
     );
   }

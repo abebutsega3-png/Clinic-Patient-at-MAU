@@ -52,6 +52,23 @@ test('preserves separately saved Patient Card notes without duplicating appended
   ]);
 });
 
+test('includes Emergency Room encounter notes in the Patient Card history', () => {
+  const rows = getPatientCardNoteRows({
+    id: 'emergency-visit',
+    visitDate: '2025-03-04T00:00:00.000Z',
+    emergencyCare: {
+      triageNotes: 'Emergency assessment and treatment documented.',
+    },
+  });
+
+  assert.deepEqual(rows, [{
+    id: 'emergency-visit-note',
+    date: '2025-03-04T00:00:00.000Z',
+    note: 'Emergency assessment and treatment documented.',
+    kind: 'encounter',
+  }]);
+});
+
 test('does not turn structured fields or normalized summaries into card notes', () => {
   assert.deepEqual(getPatientCardNoteRows({
     encounterNotes: 'Generated room and diagnosis summary',
@@ -62,4 +79,30 @@ test('does not turn structured fields or normalized summaries into card notes', 
       treatmentPlan: 'Rest',
     },
   }), []);
+});
+
+test('keeps handwritten Patient Card notes but excludes generated laboratory result summaries', () => {
+  const laboratoryResult = [
+    'Laboratory Result [LR-20261209-FBON00]',
+    'Date: 10/12/26',
+    'MRN: CARD-2026-000047 · Student ID: 6789',
+    'Tested by: laboratory staff',
+    'HIV: result',
+  ].join('\n');
+
+  assert.deepEqual(getPatientCardNoteRows({
+    id: 'visit-3',
+    examination: {
+      encounterNotes: `Handwritten examination note.\n${laboratoryResult}`,
+      folderNotes: [
+        { id: 'handwritten-note', date: '11/12/26', note: 'Handwritten examination note.' },
+        { id: 'generated-lab-result', date: '10/12/26', note: laboratoryResult },
+      ],
+    },
+  }), [{
+    id: 'handwritten-note',
+    date: '11/12/26',
+    note: 'Handwritten examination note.',
+    kind: 'folder',
+  }]);
 });

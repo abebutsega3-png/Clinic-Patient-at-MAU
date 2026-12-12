@@ -20,6 +20,7 @@ const ClinicHeadSidebar = ({ isOpen = true, onNavigate }) => {
     { label: 'Staff Shift Management', path: '/clinic-head/shift-management', icon: CalendarClock },
     { label: 'Department Report', path: '/clinic-head/department-reports', icon: FileText },
     { label: 'Reports', path: '/clinic-head/reports', icon: BarChart3 },
+    { label: 'Card Room Report', path: '/clinic-head/card-room-report', icon: FileText },
     { label: 'Feedback & Complaints', path: '/clinic-head/feedback-complaints', icon: Megaphone },
     { label: 'Audit Log', path: '/clinic-head/audit-log', icon: ClipboardList },
     { label: 'Settings', path: '/clinic-head/settings', icon: Settings },

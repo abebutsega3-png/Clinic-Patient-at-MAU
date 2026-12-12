@@ -4,6 +4,9 @@ const asObject = (value) =>
 const firstNote = (...values) =>
   values.find((value) => typeof value === 'string' && value.trim()) || '';
 
+const isGeneratedLaboratoryResult = (value) =>
+  typeof value === 'string' && /^\s*Laboratory Result\s+\[LR-[^\]\r\n]+\]/i.test(value);
+
 const collectFolderNotes = (visit, examination) => {
   const seen = new Set();
   return [...(Array.isArray(visit.folderNotes) ? visit.folderNotes : []),
@@ -20,7 +23,9 @@ const collectFolderNotes = (visit, examination) => {
 export const getPatientCardNoteRows = (visit = {}) => {
   const examination = asObject(visit.examination);
   const emergencyCare = asObject(visit.emergencyCare);
-  const folderNotes = collectFolderNotes(visit, examination);
+  const savedFolderNotes = collectFolderNotes(visit, examination);
+  const generatedLabNotes = savedFolderNotes.filter((entry) => isGeneratedLaboratoryResult(entry.note));
+  const folderNotes = savedFolderNotes.filter((entry) => !isGeneratedLaboratoryResult(entry.note));
   let encounterNote = firstNote(
     examination.doctorNotes,
     examination.doctor_notes,
@@ -34,6 +39,11 @@ export const getPatientCardNoteRows = (visit = {}) => {
     emergencyCare.triage_notes,
     visit.writtenEncounterNotes,
   );
+
+  generatedLabNotes.forEach((entry) => {
+    encounterNote = encounterNote.replace(entry.note, '').trim();
+  });
+  if (isGeneratedLaboratoryResult(encounterNote)) encounterNote = '';
 
   for (const entry of [...folderNotes].reverse()) {
     const savedNote = entry.note;

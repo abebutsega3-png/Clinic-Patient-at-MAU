@@ -38,7 +38,7 @@ export default function Sidebar({ activeItem, setActiveItem, isOpen = false, que
   ];
 
   return (
-    <aside className={`fixed left-0 top-0 z-30 flex h-screen w-64 flex-shrink-0 flex-col justify-between bg-[#0B1E36] text-slate-200 shadow-xl transition-transform duration-200 ${isOpen ? 'translate-x-0' : '-translate-x-full'} lg:translate-x-0`}>
+    <aside className={`fixed left-0 top-0 z-30 flex h-screen w-64 flex-shrink-0 flex-col justify-between bg-[#081b33] text-slate-200 shadow-xl transition-transform duration-200 ${isOpen ? 'translate-x-0' : '-translate-x-full'} lg:translate-x-0`}>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* 1. Logo & System Title */}
         <div className="flex items-center gap-3 border-b border-emerald-600 bg-emerald-700 p-4">
@@ -123,7 +123,7 @@ export default function Sidebar({ activeItem, setActiveItem, isOpen = false, que
         <div className="relative border-t border-slate-800 bg-[#071324] p-3 text-center overflow-hidden">
           <div className="relative z-10">
             <p className="text-[11px] font-semibold text-slate-200 tracking-wider">
-              Mekelle University
+              Mekdela Amba University
             </p>
             <p className="text-[10px] font-bold text-amber-400 italic">
               ( MAU )

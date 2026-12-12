@@ -18,6 +18,7 @@ import { io } from 'socket.io-client';
 import { useAuth } from '../context/AuthContext.jsx';
 import CardRoomAttendanceModal from './CardRoomAttendanceModal.jsx';
 import { fetchMyCardRoomAttendance } from '../../services/cardRoomAttendanceApi.js';
+import { fetchIndividualFolderAndCards } from '../../services/individualFolderAndCardApi.js';
 
 const Navbar = ({ onToggleSidebar }) => {
   const { user, token, logout } = useAuth();
@@ -28,7 +29,8 @@ const Navbar = ({ onToggleSidebar }) => {
     localStorage.getItem('card-room-language') === 'am' ? 'am' : 'en'
   ));
   const [notificationsOpen, setNotificationsOpen] = useState(false);
-  const [notifications, setNotifications] = useState([]);
+  const [storedNotifications, setStoredNotifications] = useState([]);
+  const [liveNotifications, setLiveNotifications] = useState([]);
   const [notificationsLoading, setNotificationsLoading] = useState(true);
   const [notificationError, setNotificationError] = useState('');
   const [attendanceToday, setAttendanceToday] = useState(null);
@@ -37,6 +39,8 @@ const Navbar = ({ onToggleSidebar }) => {
   const profileRef = useRef(null);
   const languageRef = useRef(null);
   const notificationRef = useRef(null);
+  const seenNotificationKeys = useRef(new Set());
+  const lastOverdueCount = useRef(null);
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -74,6 +78,26 @@ const Navbar = ({ onToggleSidebar }) => {
     if (!token) return undefined;
 
     let active = true;
+    let pendingAlertRequest = false;
+    let pendingAlertErrorLogged = false;
+    const addLiveNotification = (key, title, message) => {
+      if (seenNotificationKeys.current.has(key)) return;
+      seenNotificationKeys.current.add(key);
+      if (seenNotificationKeys.current.size > 300) {
+        const [oldestKey] = seenNotificationKeys.current;
+        seenNotificationKeys.current.delete(oldestKey);
+      }
+      const notification = {
+        id: `card-room-live-${key}`,
+        notificationType: 'card_room_workflow',
+        targetPath: '/card-room',
+        title,
+        message,
+        createdAt: new Date().toISOString(),
+        readAt: null,
+      };
+      setLiveNotifications((current) => [notification, ...current].slice(0, 20));
+    };
     const loadNotifications = async () => {
       try {
         const response = await fetch('/api/card-room/notifications', {
@@ -84,7 +108,12 @@ const Navbar = ({ onToggleSidebar }) => {
           throw new Error(result.message || `Unable to load notifications (${response.status}).`);
         }
         if (active) {
-          setNotifications(result.data.slice(0, 5));
+          const cardRoomNotifications = result.data.filter((notification) => (
+            String(notification.notificationType || '').toLowerCase().startsWith('card_room_')
+            || String(notification.targetPath || '') === '/card-room'
+            || String(notification.targetPath || '').startsWith('/card-room/')
+          ));
+          setStoredNotifications(cardRoomNotifications.slice(0, 20));
           setNotificationError('');
         }
       } catch (error) {
@@ -94,11 +123,136 @@ const Navbar = ({ onToggleSidebar }) => {
       }
     };
 
+    const loadPendingReturnAlert = async () => {
+      if (pendingAlertRequest) return;
+      pendingAlertRequest = true;
+      try {
+        const result = await fetchIndividualFolderAndCards(token, { page: 1, limit: 1 });
+        if (!active) return;
+        pendingAlertErrorLogged = false;
+        const alert = result?.pendingFolderReturnAlert;
+        const overdueCount = alert?.enabled ? Math.max(0, Number(alert.overdueCount) || 0) : 0;
+        const previousCount = lastOverdueCount.current;
+        lastOverdueCount.current = overdueCount;
+        if (overdueCount > 0 && (previousCount === null || overdueCount > previousCount)) {
+          const folderLabel = overdueCount === 1 ? 'folder remains' : 'folders remain';
+          addLiveNotification(
+            `pending-return-${Date.now()}`,
+            'Pending folder return',
+            `${overdueCount} ${folderLabel} unreturned from Examination Room or Emergency Room for more than ${alert.thresholdHours} hours.`
+          );
+        }
+      } catch (error) {
+        if (active && !pendingAlertErrorLogged) {
+          console.error('Unable to check Card Room pending-return alerts:', error);
+          pendingAlertErrorLogged = true;
+        }
+      } finally {
+        pendingAlertRequest = false;
+      }
+    };
+
     void loadNotifications();
-    const refreshTimer = window.setInterval(() => void loadNotifications(), 60000);
+    void loadPendingReturnAlert();
+    const refreshTimer = window.setInterval(() => {
+      void loadNotifications();
+      void loadPendingReturnAlert();
+    }, 60000);
+    const socket = io('/', { path: '/socket.io', auth: { token } });
+    const handleReturnedFolder = (payload = {}) => {
+      const visitId = String(payload.visitId || payload.id || payload.transferId || Date.now());
+      const room = String(payload.returnedFromRoom || payload.sourceRoom || 'Examination Room or Emergency Room');
+      addLiveNotification(
+        `folder-pending-${visitId}`,
+        'Folder returned to Incoming (Exam & ER)',
+        `A folder from ${room} is awaiting Card Room receipt.`
+      );
+      void loadPendingReturnAlert();
+    };
+    const handleIncomingUpdated = (payload = {}) => {
+      const isHandoverIssue = Object.prototype.hasOwnProperty.call(payload, 'handoverIssueNote');
+      if (payload.visitId && !isHandoverIssue) {
+        const visitId = String(payload.visitId);
+        if (typeof payload.pendingTotal === 'number') {
+          addLiveNotification(
+            `folder-received-${visitId}`,
+            'Incoming folder received',
+            'A returned folder from Examination Room or Emergency Room was received by Card Room.'
+          );
+        } else {
+          addLiveNotification(
+            `folder-pending-${visitId}`,
+            'Folder returned to Incoming (Exam & ER)',
+            'A folder from Examination Room or Emergency Room is awaiting Card Room receipt.'
+          );
+        }
+      }
+      void loadPendingReturnAlert();
+    };
+    const handlePatientRouted = (payload = {}) => {
+      const department = String(payload.department || '').trim();
+      const room = ['Examination Room', 'Emergency Room'].find(
+        (name) => name.toLowerCase() === department.toLowerCase()
+      );
+      if (!room) return;
+      const visitType = String(payload.visitType || '').toLowerCase();
+      const visitLabel = /follow|return/.test(visitType)
+        ? 'Returning Visit'
+        : /new/.test(visitType)
+          ? 'New Registration'
+          : 'Patient visit';
+      const queueNumber = String(payload.queueNumber || '').trim();
+      addLiveNotification(
+        `folder-routed-${payload.visitId || payload.queueId || Date.now()}`,
+        `${visitLabel} routed`,
+        `${queueNumber ? `${queueNumber} was` : 'A folder was'} routed to ${room}.`
+      );
+      void loadPendingReturnAlert();
+    };
+    const handleQueueUpdated = (payload = {}) => {
+      const department = String(payload.department || '').trim().toLowerCase();
+      if (department !== 'examination room' && department !== 'emergency room') return;
+      void loadPendingReturnAlert();
+    };
+    const handleSettingsUpdated = (payload = {}) => {
+      addLiveNotification(
+        `settings-updated-${payload.updatedAt || Date.now()}`,
+        'Card Room settings saved',
+        'Card Room settings were updated successfully.'
+      );
+    };
+    const handleFeedbackCreated = (payload = {}) => {
+      addLiveNotification(
+        `feedback-created-${payload.id || Date.now()}`,
+        'Card Room feedback submitted',
+        'New feedback was submitted to Card Room.'
+      );
+    };
+    const handleFolderReadyForReturn = (payload = {}) => {
+      const department = String(payload.department || payload.sourceRoom || '').trim().toLowerCase();
+      if (department && department !== 'examination room' && department !== 'emergency room') return;
+      void loadPendingReturnAlert();
+    };
+    socket.on('folder:returned-to-card-room', handleReturnedFolder);
+    socket.on('incoming:updated', handleIncomingUpdated);
+    socket.on('patient:routed', handlePatientRouted);
+    socket.on('queue:updated', handleQueueUpdated);
+    socket.on('folder:ready-for-return', handleFolderReadyForReturn);
+    socket.on('folder:return-ready', handleFolderReadyForReturn);
+    socket.on('settings:updated', handleSettingsUpdated);
+    socket.on('feedback:created', handleFeedbackCreated);
     return () => {
       active = false;
       window.clearInterval(refreshTimer);
+      socket.off('folder:returned-to-card-room', handleReturnedFolder);
+      socket.off('incoming:updated', handleIncomingUpdated);
+      socket.off('patient:routed', handlePatientRouted);
+      socket.off('queue:updated', handleQueueUpdated);
+      socket.off('folder:ready-for-return', handleFolderReadyForReturn);
+      socket.off('folder:return-ready', handleFolderReadyForReturn);
+      socket.off('settings:updated', handleSettingsUpdated);
+      socket.off('feedback:created', handleFeedbackCreated);
+      socket.disconnect();
     };
   }, [token]);
 
@@ -156,6 +310,7 @@ const Navbar = ({ onToggleSidebar }) => {
         || normalizedRole.includes('doctor');
     });
   const isAmharic = language === 'am';
+  const notifications = [...liveNotifications, ...storedNotifications].slice(0, 20);
   const unreadCount = notifications.filter((notification) => !notification.readAt).length;
   const attendanceBadge = attendanceStatusError
     ? 'Unavailable'
@@ -167,7 +322,7 @@ const Navbar = ({ onToggleSidebar }) => {
       : 'bg-slate-100 text-slate-600';
 
   return (
-    <header className="sticky top-0 z-10 flex min-h-[72px] items-center justify-between gap-4 bg-emerald-700 px-4 text-white shadow-sm sm:px-6">
+    <header className="sticky top-0 z-10 flex min-h-[72px] items-center justify-between gap-4 bg-[#58A5F5] px-4 text-white shadow-sm sm:px-6">
       <button
         type="button"
         onClick={onToggleSidebar}
@@ -215,7 +370,16 @@ const Navbar = ({ onToggleSidebar }) => {
         <div className="relative" ref={notificationRef}>
           <button
             type="button"
-            onClick={() => setNotificationsOpen((open) => !open)}
+            onClick={() => {
+              const opening = !notificationsOpen;
+              setNotificationsOpen(opening);
+              if (opening) {
+                const readAt = new Date().toISOString();
+                setLiveNotifications((current) => current.map((notification) => (
+                  notification.readAt ? notification : { ...notification, readAt }
+                )));
+              }
+            }}
             aria-label={isAmharic ? 'ማሳወቂያዎች' : 'Notifications'}
             aria-expanded={notificationsOpen}
             className="relative rounded-full border border-white/30 p-2 text-white transition hover:bg-white/10"

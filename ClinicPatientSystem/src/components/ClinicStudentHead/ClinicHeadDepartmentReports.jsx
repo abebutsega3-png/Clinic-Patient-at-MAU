@@ -541,7 +541,29 @@ export default function ClinicHeadDepartmentReports() {
                       </div>
                     </div>
                   ))}
-                  {selectedReport.deliveryStatus === 'SENT' && (
+                  {selectedReport.reportType === 'Card Room Attendance Report' && selectedReport.reportSummary && (
+                    <section className="space-y-3 rounded-lg border border-teal-200 bg-teal-50/50 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-[11px] font-bold text-teal-900">Card Room attendance report · SENT</h3>
+                        <span className="text-[10px] text-slate-500">
+                          {selectedReport.reportFilters?.from || '—'} – {selectedReport.reportFilters?.to || '—'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {[
+                          ['New registrations', selectedReport.reportSummary.newRegistrations],
+                          ['Returning visits', selectedReport.reportSummary.returningStudentVisits],
+                          ['Combined total', selectedReport.reportSummary.totalAttendance],
+                        ].map(([label, value]) => (
+                          <div key={label} className="rounded-md bg-white p-2 text-center">
+                            <p className="text-[9px] font-semibold text-slate-500">{label}</p>
+                            <p className="text-sm font-bold text-slate-900">{value ?? 0}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                  {String(selectedReport.reportType || '').startsWith('Examination Report') && selectedReport.deliveryStatus === 'SENT' && (
                     <section className="space-y-3 rounded-lg border border-blue-200 bg-blue-50/50 p-3">
                       <div className="flex items-center justify-between gap-2">
                         <h3 className="text-[11px] font-bold text-blue-900">Examination report · SENT</h3>

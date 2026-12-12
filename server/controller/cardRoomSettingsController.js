@@ -6,36 +6,90 @@ const defaultSettings = {
   emergencyQueuePrefix: 'EMER-',
   resetQueueDaily: true,
   defaultRoutingRoom: 'Examination Room',
-  requireDxBeforeArchive: true,
+  requireDxBeforeArchive: false,
   enforceUppercaseHmisDx: true,
-  clinicHeaderTitle: 'MEKDELA AMBA UNIVERSITY — TULU AWULIYA CAMPUS STUDENT CLINIC',
-  unitDisplayName: 'Card Room',
+  clinicHeaderTitle: 'MAU Campus Student Clinic',
+  unitDisplayName: 'Mekdela Amba University',
+  individualFolderFormLabel: 'FMOH ver 02/02',
+  patientCardFormLabel: 'PATIENT CARD FMOH Ver 02/02 Federal',
   printLayoutMode: 'combined',
   enableRealtimeSync: true,
   delayedFolderAlertHours: 4,
+  enablePendingFolderReturnAlerts: true,
   compactTableMode: false,
+  notifyExamIncomingFolders: true,
+  notifyEmergencyIncomingFolders: true,
+  enableIncomingFolderNotifications: true,
+  incomingFolderReceiptMode: 'exam-er',
+  includeNewRegistrations: true,
+  includeReturningVisits: true,
+  reportExportPdfEnabled: true,
+  reportExportCsvEnabled: true,
+  defaultReportPeriod: 'month',
+  defaultReportExportFormat: 'csv',
 };
+
+const reportPreferenceKeys = [
+  'defaultReportPeriod',
+  'defaultReportExportFormat',
+  'includeNewRegistrations',
+  'includeReturningVisits',
+  'reportExportPdfEnabled',
+  'reportExportCsvEnabled',
+  'enableRealtimeSync',
+  'compactTableMode',
+  'enablePendingFolderReturnAlerts',
+  'delayedFolderAlertHours',
+  'enableIncomingFolderNotifications',
+  'notifyExamIncomingFolders',
+  'notifyEmergencyIncomingFolders',
+  'incomingFolderReceiptMode',
+  'clinicHeaderTitle',
+  'unitDisplayName',
+  'individualFolderFormLabel',
+  'patientCardFormLabel',
+  'printLayoutMode',
+];
 
 const trim = (value, limit) => (typeof value === 'string' ? value.trim().slice(0, limit) : '');
 
-const toApiSettings = (row) => ({
-  id: Number(row.id),
-  mrnPrefix: row.mrn_prefix,
-  examQueuePrefix: row.exam_queue_prefix,
-  emergencyQueuePrefix: row.emergency_queue_prefix,
-  resetQueueDaily: row.reset_queue_daily,
-  defaultRoutingRoom: row.default_routing_room,
-  requireDxBeforeArchive: row.require_dx_before_archive,
-  enforceUppercaseHmisDx: row.enforce_uppercase_hmis_dx,
-  clinicHeaderTitle: row.clinic_header_title,
-  unitDisplayName: row.unit_display_name,
-  printLayoutMode: row.print_layout_mode,
-  enableRealtimeSync: row.enable_realtime_sync,
-  delayedFolderAlertHours: row.delayed_folder_alert_hours,
-  compactTableMode: row.compact_table_mode,
-  updatedBy: row.updated_by || '',
-  updatedAt: row.updated_at,
-});
+const toApiSettings = (row) => {
+  const mappedSettings = {
+    mrnPrefix: row.mrn_prefix,
+    examQueuePrefix: row.exam_queue_prefix,
+    emergencyQueuePrefix: row.emergency_queue_prefix,
+    resetQueueDaily: row.reset_queue_daily,
+    defaultRoutingRoom: row.default_routing_room,
+    requireDxBeforeArchive: row.require_dx_before_archive,
+    enforceUppercaseHmisDx: row.enforce_uppercase_hmis_dx,
+    clinicHeaderTitle: row.clinic_header_title,
+    unitDisplayName: row.unit_display_name,
+    individualFolderFormLabel: row.individual_folder_form_label,
+    patientCardFormLabel: row.patient_card_form_label,
+    printLayoutMode: row.print_layout_mode,
+    enableRealtimeSync: row.enable_realtime_sync,
+    delayedFolderAlertHours: row.delayed_folder_alert_hours,
+    enablePendingFolderReturnAlerts: row.enable_pending_folder_return_alerts,
+    compactTableMode: row.compact_table_mode,
+    notifyExamIncomingFolders: row.notify_exam_incoming_folders,
+    notifyEmergencyIncomingFolders: row.notify_emergency_incoming_folders,
+    enableIncomingFolderNotifications: row.enable_incoming_folder_notifications,
+    incomingFolderReceiptMode: row.incoming_folder_receipt_mode,
+    includeNewRegistrations: row.include_new_registrations,
+    includeReturningVisits: row.include_returning_visits,
+    reportExportPdfEnabled: row.report_export_pdf_enabled,
+    reportExportCsvEnabled: row.report_export_csv_enabled,
+    defaultReportPeriod: row.default_report_period,
+    defaultReportExportFormat: row.default_report_export_format,
+  };
+  return {
+    ...defaultSettings,
+    ...Object.fromEntries(Object.entries(mappedSettings).filter(([, value]) => value !== undefined)),
+    id: Number(row.id),
+    updatedBy: row.updated_by || '',
+    updatedAt: row.updated_at,
+  };
+};
 
 const ensureSettingsRow = async () => {
   await prisma.$executeRaw`
@@ -50,6 +104,17 @@ const ensureSettingsRow = async () => {
   `;
   if (!rows[0]) throw new Error('Card Room settings row could not be initialized.');
   return rows[0];
+};
+
+export const loadCardRoomSettings = async () => toApiSettings(await ensureSettingsRow());
+
+export const getDefaultCardRoomReportPreferences = () => Object.fromEntries(
+  reportPreferenceKeys.map((key) => [key, defaultSettings[key]])
+);
+
+export const loadCardRoomReportPreferences = async () => {
+  const settings = await loadCardRoomSettings();
+  return Object.fromEntries(reportPreferenceKeys.map((key) => [key, settings[key]]));
 };
 
 const validateSettings = (input) => {
@@ -83,8 +148,21 @@ const validateSettings = (input) => {
     || !input.unitDisplayName.trim()
     || input.unitDisplayName.trim().length > 80
   ) return 'Unit display name is required and must be 80 characters or fewer.';
+  if (
+    typeof input.individualFolderFormLabel !== 'string'
+    || !input.individualFolderFormLabel.trim()
+    || input.individualFolderFormLabel.trim().length > 120
+  ) return 'Individual Folder form label is required and must be 120 characters or fewer.';
+  if (
+    typeof input.patientCardFormLabel !== 'string'
+    || !input.patientCardFormLabel.trim()
+    || input.patientCardFormLabel.trim().length > 150
+  ) return 'Patient Card form label is required and must be 150 characters or fewer.';
   if (!['Examination Room', 'Emergency Room'].includes(input.defaultRoutingRoom)) {
     return 'Choose Examination Room or Emergency Room as the default routing room.';
+  }
+  if (!['exam-er', 'exam-only'].includes(input.incomingFolderReceiptMode)) {
+    return 'Choose Incoming (Exam & ER) or Incoming (Exam Only).';
   }
   if (!['combined', 'separate'].includes(input.printLayoutMode)) {
     return 'Choose a supported folder and card print layout.';
@@ -94,6 +172,12 @@ const validateSettings = (input) => {
     || input.delayedFolderAlertHours < 1
     || input.delayedFolderAlertHours > 2147483647
   ) return 'Delayed folder alert threshold must be a whole number greater than or equal to 1.';
+  if (!['today', 'week', 'month', 'three-months', 'six-months', 'year'].includes(input.defaultReportPeriod)) {
+    return 'Choose a supported default Card Room Report period.';
+  }
+  if (!['csv', 'print'].includes(input.defaultReportExportFormat)) {
+    return 'Choose CSV or Print as the default Card Room Report export format.';
+  }
 
   const booleanFields = [
     'resetQueueDaily',
@@ -101,9 +185,26 @@ const validateSettings = (input) => {
     'enforceUppercaseHmisDx',
     'enableRealtimeSync',
     'compactTableMode',
+    'enablePendingFolderReturnAlerts',
+    'notifyExamIncomingFolders',
+    'notifyEmergencyIncomingFolders',
+    'enableIncomingFolderNotifications',
+    'includeNewRegistrations',
+    'includeReturningVisits',
+    'reportExportPdfEnabled',
+    'reportExportCsvEnabled',
   ];
   if (booleanFields.some((field) => typeof input[field] !== 'boolean')) {
     return 'All Card Room rule toggles must be enabled or disabled.';
+  }
+  if (!input.includeNewRegistrations && !input.includeReturningVisits) {
+    return 'Select at least one Card Room Report scope.';
+  }
+  if (!input.reportExportPdfEnabled && !input.reportExportCsvEnabled) {
+    return 'Select at least one Card Room Report export option.';
+  }
+  if (input.requireDxBeforeArchive !== false) {
+    return 'Incoming folder receipt must remain available without Main Dx or HMIS Dx.';
   }
   return '';
 };
@@ -114,15 +215,27 @@ const persistSettings = async (settings, updatedBy) => {
       "id", "mrn_prefix", "exam_queue_prefix", "emergency_queue_prefix",
       "reset_queue_daily", "default_routing_room", "require_dx_before_archive",
       "enforce_uppercase_hmis_dx", "clinic_header_title", "unit_display_name",
+      "individual_folder_form_label", "patient_card_form_label",
       "print_layout_mode", "enable_realtime_sync", "delayed_folder_alert_hours",
-      "compact_table_mode", "updated_by", "updated_at"
+      "enable_pending_folder_return_alerts", "compact_table_mode",
+      "notify_exam_incoming_folders", "notify_emergency_incoming_folders",
+      "enable_incoming_folder_notifications", "incoming_folder_receipt_mode",
+      "include_new_registrations", "include_returning_visits",
+      "report_export_pdf_enabled", "report_export_csv_enabled",
+      "default_report_period", "default_report_export_format", "updated_by", "updated_at"
     )
     VALUES (
       1, ${settings.mrnPrefix}, ${settings.examQueuePrefix}, ${settings.emergencyQueuePrefix},
       ${settings.resetQueueDaily}, ${settings.defaultRoutingRoom}, ${settings.requireDxBeforeArchive},
       ${settings.enforceUppercaseHmisDx}, ${settings.clinicHeaderTitle}, ${settings.unitDisplayName},
+      ${settings.individualFolderFormLabel}, ${settings.patientCardFormLabel},
       ${settings.printLayoutMode}, ${settings.enableRealtimeSync}, ${settings.delayedFolderAlertHours},
-      ${settings.compactTableMode}, ${updatedBy}, NOW()
+      ${settings.enablePendingFolderReturnAlerts}, ${settings.compactTableMode},
+      ${settings.notifyExamIncomingFolders}, ${settings.notifyEmergencyIncomingFolders},
+      ${settings.enableIncomingFolderNotifications}, ${settings.incomingFolderReceiptMode},
+      ${settings.includeNewRegistrations}, ${settings.includeReturningVisits},
+      ${settings.reportExportPdfEnabled}, ${settings.reportExportCsvEnabled},
+      ${settings.defaultReportPeriod}, ${settings.defaultReportExportFormat}, ${updatedBy}, NOW()
     )
     ON CONFLICT ("id") DO UPDATE SET
       "mrn_prefix" = EXCLUDED."mrn_prefix",
@@ -134,10 +247,23 @@ const persistSettings = async (settings, updatedBy) => {
       "enforce_uppercase_hmis_dx" = EXCLUDED."enforce_uppercase_hmis_dx",
       "clinic_header_title" = EXCLUDED."clinic_header_title",
       "unit_display_name" = EXCLUDED."unit_display_name",
+      "individual_folder_form_label" = EXCLUDED."individual_folder_form_label",
+      "patient_card_form_label" = EXCLUDED."patient_card_form_label",
       "print_layout_mode" = EXCLUDED."print_layout_mode",
       "enable_realtime_sync" = EXCLUDED."enable_realtime_sync",
       "delayed_folder_alert_hours" = EXCLUDED."delayed_folder_alert_hours",
+      "enable_pending_folder_return_alerts" = EXCLUDED."enable_pending_folder_return_alerts",
       "compact_table_mode" = EXCLUDED."compact_table_mode",
+      "notify_exam_incoming_folders" = EXCLUDED."notify_exam_incoming_folders",
+      "notify_emergency_incoming_folders" = EXCLUDED."notify_emergency_incoming_folders",
+      "enable_incoming_folder_notifications" = EXCLUDED."enable_incoming_folder_notifications",
+      "incoming_folder_receipt_mode" = EXCLUDED."incoming_folder_receipt_mode",
+      "include_new_registrations" = EXCLUDED."include_new_registrations",
+      "include_returning_visits" = EXCLUDED."include_returning_visits",
+      "report_export_pdf_enabled" = EXCLUDED."report_export_pdf_enabled",
+      "report_export_csv_enabled" = EXCLUDED."report_export_csv_enabled",
+      "default_report_period" = EXCLUDED."default_report_period",
+      "default_report_export_format" = EXCLUDED."default_report_export_format",
       "updated_by" = EXCLUDED."updated_by",
       "updated_at" = NOW()
     RETURNING *
@@ -158,8 +284,8 @@ const emitSettingsUpdated = (req, row) => {
 
 export const getCardRoomSettings = async (req, res) => {
   try {
-    const row = await ensureSettingsRow();
-    return res.status(200).json({ success: true, data: toApiSettings(row) });
+    const settings = await loadCardRoomSettings();
+    return res.status(200).json({ success: true, data: settings });
   } catch (error) {
     console.error('Failed to load Card Room settings:', error);
     return res.status(500).json({ success: false, message: 'Unable to load Card Room settings.' });
@@ -182,10 +308,23 @@ export const updateCardRoomSettings = async (req, res) => {
     enforceUppercaseHmisDx: req.body.enforceUppercaseHmisDx,
     clinicHeaderTitle: req.body.clinicHeaderTitle.trim(),
     unitDisplayName: req.body.unitDisplayName.trim(),
+    individualFolderFormLabel: req.body.individualFolderFormLabel.trim(),
+    patientCardFormLabel: req.body.patientCardFormLabel.trim(),
     printLayoutMode: req.body.printLayoutMode,
     enableRealtimeSync: req.body.enableRealtimeSync,
     delayedFolderAlertHours: req.body.delayedFolderAlertHours,
+    enablePendingFolderReturnAlerts: req.body.enablePendingFolderReturnAlerts,
     compactTableMode: req.body.compactTableMode,
+    notifyExamIncomingFolders: req.body.notifyExamIncomingFolders,
+    notifyEmergencyIncomingFolders: req.body.notifyEmergencyIncomingFolders,
+    enableIncomingFolderNotifications: req.body.enableIncomingFolderNotifications,
+    incomingFolderReceiptMode: req.body.incomingFolderReceiptMode,
+    includeNewRegistrations: req.body.includeNewRegistrations,
+    includeReturningVisits: req.body.includeReturningVisits,
+    reportExportPdfEnabled: req.body.reportExportPdfEnabled,
+    reportExportCsvEnabled: req.body.reportExportCsvEnabled,
+    defaultReportPeriod: req.body.defaultReportPeriod,
+    defaultReportExportFormat: req.body.defaultReportExportFormat,
   };
 
   try {

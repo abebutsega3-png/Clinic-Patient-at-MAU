@@ -38,6 +38,8 @@ import {
 } from '../controller/examinationReportsController.js';
 import {
   listCardRoomTransfers,
+  listFolderCardReturnItems,
+  routeVisitToFolderCardReturn,
   sendToCardRoom,
 } from '../controller/examinationCardRoomController.js';
 import { addCardRoomClinicalNote } from '../controller/cardRoomController.js';
@@ -59,6 +61,8 @@ router.get('/referrals', requireExaminationRoomAccess(), getExaminationReferrals
 router.get('/reports', requireExaminationRoomAccess(), getExaminationReports);
 router.post('/reports/send-to-clinic-head', requireExaminationRoomAccess(), sendExaminationReportToClinicHead);
 router.post('/send-to-card-room', requireExaminationRoomAccess(), sendToCardRoom);
+router.get('/folder-card-return', requireExaminationRoomAccess(), listFolderCardReturnItems);
+router.post('/visits/:visitId/folder-card-return', requireExaminationRoomAccess(), routeVisitToFolderCardReturn);
 router.get('/card-room-transfers', requireExaminationRoomAccess(), listCardRoomTransfers);
 router.get('/queue', requireExaminationRoomAccess(), listExaminationQueue);
 router.patch('/queue/:id', requireExaminationRoomAccess(), updateExaminationQueue);

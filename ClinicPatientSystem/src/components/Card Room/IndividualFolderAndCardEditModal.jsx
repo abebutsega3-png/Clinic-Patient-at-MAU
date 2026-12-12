@@ -41,7 +41,7 @@ export default function IndividualFolderAndCardEditModal({ token, folder, onClos
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4"
+      className="fixed inset-x-0 bottom-0 top-[72px] z-20 flex items-center justify-center bg-slate-950/60 p-4 lg:left-64 lg:z-[60]"
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !saving) onClose();
@@ -52,7 +52,7 @@ export default function IndividualFolderAndCardEditModal({ token, folder, onClos
         aria-modal="true"
         aria-labelledby="individual-folder-edit-title"
         onSubmit={submit}
-        className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6"
+        className="max-h-[calc(100dvh-6.5rem)] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:max-h-[calc(100dvh-7rem)] sm:p-6"
       >
         <header className="flex items-start justify-between gap-4">
           <div>

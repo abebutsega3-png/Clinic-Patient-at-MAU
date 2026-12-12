@@ -16,7 +16,7 @@ import mauLogo from '../../assets/images.jpg';
 import IndividualFolderPaper from '../IndividualFolderPaper.jsx';
 import { getPatientCardNoteRows } from '../../utils/patientCardNotes.js';
 
-const FACILITY_NAME = 'MAU  Campus Student Clinic';
+const FACILITY_NAME = 'MAU Campus Student Clinic';
 const emptyForm = {
   facilityName: FACILITY_NAME,
   medicalRecordNumber: '',
@@ -155,7 +155,7 @@ function UniversityLogo() {
   );
 }
 
-function PatientCard({ patient, onPrint }) {
+function PatientCard({ patient, onPrint, formSettings }) {
   const fullName = patient.fullName
     || [patient.firstName, patient.fatherName, patient.grandfatherName].filter(Boolean).join(' ');
   const encounters = [...(Array.isArray(patient.visits) ? patient.visits : [])].sort(
@@ -166,7 +166,9 @@ function PatientCard({ patient, onPrint }) {
     <div className="patient-print-document space-y-4 text-slate-900">
       <IndividualFolderPaper
         className="patient-print-page mx-auto w-full max-w-3xl"
-        facilityName={patient.facilityName || 'MAU Campus Student Clinic'}
+        universityName={formSettings.unitDisplayName}
+        folderFormLabel={formSettings.individualFolderFormLabel}
+        facilityName={formSettings.clinicHeaderTitle || patient.facilityName || FACILITY_NAME}
         registrationDate={patient.dateOfRegistration || patient.createdAt
           ? formatDate(patient.dateOfRegistration || patient.createdAt)
           : ''}
@@ -202,9 +204,9 @@ function PatientCard({ patient, onPrint }) {
       <section className="patient-print-page border-2 border-slate-800 bg-[#fffdf7] p-4 text-slate-950 sm:p-6">
         <header className="border-b-2 border-slate-800 pb-3 text-center">
           <UniversityLogo />
-          <p className="mt-2 text-sm font-extrabold tracking-wide">MEKDELA AMBA UNIVERSITY</p>
+          <p className="mt-2 text-sm font-extrabold tracking-wide">{formSettings.unitDisplayName}</p>
           <h2 className="mt-1 text-base font-bold tracking-widest">PATIENT CARD</h2>
-          <p className="mt-1 text-[10px] font-semibold text-slate-700">FMOH Ver 02/02 Federal · Inside Individual Folder</p>
+          <p className="mt-1 text-[10px] font-semibold text-slate-700">{formSettings.patientCardFormLabel} · Inside Individual Folder</p>
         </header>
         <dl className="mt-3 grid grid-cols-2 border border-slate-700 sm:grid-cols-4">
           {[
@@ -307,6 +309,12 @@ export default function RegisterNewPatient() {
   const [notice, setNotice] = useState(null);
   const [saving, setSaving] = useState(false);
   const [loadingNextMrn, setLoadingNextMrn] = useState(false);
+  const [formSettings, setFormSettings] = useState({
+    clinicHeaderTitle: 'MAU Campus Student Clinic',
+    unitDisplayName: 'Mekdela Amba University',
+    individualFolderFormLabel: 'FMOH ver 02/02',
+    patientCardFormLabel: 'PATIENT CARD FMOH Ver 02/02 Federal',
+  });
   const [registeredPatient, setRegisteredPatient] = useState(null);
   const [previewPatient, setPreviewPatient] = useState(null);
   const [savedPatientPrompt, setSavedPatientPrompt] = useState(null);
@@ -324,8 +332,16 @@ export default function RegisterNewPatient() {
     let active = true;
     fetchCardRoomSettings(token)
       .then((settings) => {
-        if (active && ['Examination Room', 'Emergency Room'].includes(settings.defaultRoutingRoom)) {
-          setDestinationRoom(settings.defaultRoutingRoom);
+        if (active) {
+          setFormSettings((current) => ({ ...current, ...settings }));
+          setForm((current) => (
+            current.facilityName === FACILITY_NAME && settings.clinicHeaderTitle
+              ? { ...current, facilityName: settings.clinicHeaderTitle }
+              : current
+          ));
+          if (['Examination Room', 'Emergency Room'].includes(settings.defaultRoutingRoom)) {
+            setDestinationRoom(settings.defaultRoutingRoom);
+          }
         }
       })
       .catch((loadError) => {
@@ -623,7 +639,7 @@ export default function RegisterNewPatient() {
       )}
 
       {registeredPatient && !previewPatient && (
-        <PatientCard patient={registeredPatient} onPrint={() => window.print()} />
+        <PatientCard patient={registeredPatient} formSettings={formSettings} onPrint={() => window.print()} />
       )}
 
       <section className="folder-paper rounded-sm border-2 border-slate-700 bg-[#fffdf7] px-4 py-5 shadow-lg ring-4 ring-slate-200/60 sm:px-8">
@@ -781,7 +797,7 @@ export default function RegisterNewPatient() {
                 <button type="button" onClick={() => setPreviewPatient(null)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700">Close preview</button>
                 <button type="button" onClick={() => window.print()} className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white">Print Folder</button>
               </div>
-              <PatientCard patient={previewPatient} onPrint={() => window.print()} />
+              <PatientCard patient={previewPatient} formSettings={formSettings} onPrint={() => window.print()} />
             </section>
           </div>
         )}

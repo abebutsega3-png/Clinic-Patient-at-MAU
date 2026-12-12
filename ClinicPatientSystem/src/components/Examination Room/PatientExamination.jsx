@@ -652,6 +652,9 @@ export default function PatientExamination({
               <button type="button" onClick={() => handleRoute('referral')} disabled={saving || !active} className="inline-flex items-center gap-2 rounded-lg border border-violet-300 px-3 py-2.5 text-xs font-black text-violet-800 hover:bg-violet-50 disabled:opacity-50">
                 <Share2 size={14} /> Send to Referral
               </button>
+              <button type="button" onClick={() => handleRoute('folder-card-return')} disabled={saving || !active} className="inline-flex items-center gap-2 rounded-lg border border-teal-300 px-3 py-2.5 text-xs font-black text-teal-800 hover:bg-teal-50 disabled:opacity-50">
+                <Share2 size={14} /> Send to Folder and Card
+              </button>
               <button type="button" onClick={() => handleRoute('injection-dressing')} disabled={saving || !active} className="inline-flex items-center gap-2 rounded-lg border border-pink-300 px-3 py-2.5 text-xs font-black text-pink-800 hover:bg-pink-50 disabled:opacity-50">
                 <Syringe size={14} /> Send to Injection &amp; Dressing
               </button>

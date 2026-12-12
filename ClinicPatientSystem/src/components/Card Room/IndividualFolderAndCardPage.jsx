@@ -107,6 +107,11 @@ export default function IndividualFolderAndCardPage() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [folders, setFolders] = useState([]);
   const [summary, setSummary] = useState({ totalFolders: 0, inCardRoom: 0, withRooms: 0, pendingReturn: 0 });
+  const [pendingFolderReturnAlert, setPendingFolderReturnAlert] = useState({
+    enabled: true,
+    thresholdHours: 4,
+    overdueCount: 0,
+  });
   const [pagination, setPagination] = useState({ page: 1, pages: 0, total: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -166,6 +171,11 @@ export default function IndividualFolderAndCardPage() {
         if (!active) return;
         setFolders(Array.isArray(result?.records) ? result.records : []);
         setSummary((current) => ({ ...current, ...(result?.summary || {}) }));
+        setPendingFolderReturnAlert(result?.pendingFolderReturnAlert || {
+          enabled: true,
+          thresholdHours: 4,
+          overdueCount: 0,
+        });
         setPagination(result?.pagination || { page: 1, pages: 0, total: 0 });
         setError('');
       })
@@ -271,6 +281,16 @@ export default function IndividualFolderAndCardPage() {
           </article>
         ))}
       </section>
+
+      {pendingFolderReturnAlert.enabled && pendingFolderReturnAlert.overdueCount > 0 && (
+        <div role="alert" className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+          <AlertCircle size={18} className="mt-0.5 shrink-0 text-amber-700" aria-hidden="true" />
+          <p>
+            <strong>{pendingFolderReturnAlert.overdueCount} folder{pendingFolderReturnAlert.overdueCount === 1 ? '' : 's'}</strong>
+            {' '}awaiting Card Room receipt for more than {pendingFolderReturnAlert.thresholdHours} hours. Follow up with Examination Room or Emergency Room.
+          </p>
+        </div>
+      )}
 
       <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <label className="relative block max-w-2xl">

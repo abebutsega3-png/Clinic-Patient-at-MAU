@@ -29,148 +29,37 @@ const formatDateTime = (value) => {
     : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 };
 
-const hasFolderAndCard = (transfer) => {
-  const documents = transfer?.documents;
-  return !documents || (documents.individualFolder !== false && documents.patientCard !== false);
-};
-
 const getDisposition = (examination = {}) => {
   if (examination.referral?.department) return `Referred · ${examination.referral.department}`;
   return examination.disposition || 'Completed';
 };
 
-const getQueueRow = (entry, transfer = null) => {
-  const visitId = String(entry.visitId || entry.visit?.id || '');
-  const patientRecordId = String(
-    entry.patientRecordId?.id
-      || entry.patientRecordId
-      || entry.visit?.patientRecordId?.id
-      || '',
-  );
-  const examination = entry.examination || entry.visit?.examination || {};
-  const isCompleted = String(entry.status || '').toLowerCase() === 'completed';
-  const returnedAt = isCompleted && transfer
-    ? transfer.returnedAt || transfer.sentAt || transfer.createdAt || ''
-    : '';
+const getFolderReturnRow = (route) => {
+  const patient = route.patientRecord || {};
+  const visit = route.visit || {};
+  const snapshot = route.snapshot || {};
+  const patientCard = snapshot.patientCard || {};
+  const examination = patientCard.examination || visit.examination || {};
 
   return {
-    key: visitId ? `visit:${visitId}` : `queue:${entry.id || entry._id || patientRecordId}`,
-    visitId,
-    patientRecordId,
-    patientId: String(entry.patientId || entry.visit?.patientId || ''),
-    mrn: entry.cardNumber || entry.mrn || entry.patientId || '—',
-    studentId: entry.studentId || entry.universityIdNumber || '—',
-    fullName: entry.name || entry.fullName || entry.patientName || 'Student',
-    gender: entry.sex || entry.gender || '—',
-    age: entry.age ?? '—',
-    department: entry.academicDepartment || entry.department || '—',
-    visitDate: entry.visitDate || entry.completedAt || entry.clinicalCompletedAt || '',
+    key: `folder-return:${route.id}`,
+    routeId: String(route.id || ''),
+    visitId: String(route.visitId || visit.id || ''),
+    patientRecordId: String(route.patientRecordId || patient.id || ''),
+    patientId: String(route.patientId || ''),
+    mrn: route.mrn || patient.cardNumber || route.patientId || '—',
+    studentId: patient.universityIdNumber || snapshot.individualFolder?.universityIdNumber || '—',
+    fullName: route.patientName || patient.fullName || 'Student',
+    gender: patient.sex || snapshot.individualFolder?.sex || '—',
+    age: patient.age ?? snapshot.individualFolder?.age ?? '—',
+    department: patient.academicDepartment || visit.department || '—',
+    visitDate: visit.visitDate || patientCard.date || route.sentAt || '',
     disposition: getDisposition(examination),
     examination,
-    returnStatus: isCompleted ? (transfer ? 'returned' : 'ready') : 'saved',
-    returnedAt,
-    transfer,
+    returnStatus: route.status === 'RETURNED' ? 'returned' : 'ready',
+    returnedAt: route.returnedAt || route.transfer?.returnedAt || '',
+    transfer: route.transfer || null,
   };
-};
-
-const getTransferRow = (transfer) => {
-  const folder = transfer.snapshot?.individualFolder || {};
-  const card = transfer.snapshot?.patientCard || {};
-  const examination = card.examination || {};
-  const visitId = String(transfer.visitId || '');
-  const patientRecordId = String(transfer.patientRecordId || '');
-
-  return {
-    key: visitId ? `visit:${visitId}` : `transfer:${transfer.id || transfer._id}`,
-    visitId,
-    patientRecordId,
-    patientId: String(transfer.patientId || ''),
-    mrn: transfer.mrn || folder.mrn || transfer.patientId || '—',
-    studentId: folder.universityIdNumber || '—',
-    fullName: transfer.patientName || folder.name || 'Student',
-    gender: folder.sex || '—',
-    age: folder.age ?? '—',
-    department: folder.department || '—',
-    visitDate: card.date || transfer.clinicalCompletedAt || '',
-    disposition: card.disposition || (card.examinationStatus === 'Completed' ? 'Completed' : card.examinationStatus) || 'Completed',
-    examination,
-    returnStatus: 'returned',
-    returnedAt: transfer.returnedAt || transfer.sentAt || transfer.createdAt || '',
-    transfer,
-  };
-};
-
-const upsertTransfer = (transfers, incoming) => {
-  const incomingId = String(incoming.id || incoming._id || '');
-  const incomingVisitId = String(incoming.visitId || '');
-  return [
-    incoming,
-    ...transfers.filter((transfer) => (
-      String(transfer.id || transfer._id || '') !== incomingId
-      && !(incomingVisitId && String(transfer.visitId || '') === incomingVisitId)
-    )),
-  ];
-};
-
-const mergeRows = (queue, transfers, eventRows, optimisticTransfers, focusVisitId) => {
-  const validTransfers = [...optimisticTransfers, ...transfers].filter(hasFolderAndCard);
-  const transferByVisit = new Map();
-  const transferByPatient = new Map();
-
-  validTransfers.forEach((transfer) => {
-    const visitId = String(transfer.visitId || '');
-    const patientRecordId = String(transfer.patientRecordId || '');
-    if (visitId && !transferByVisit.has(visitId)) transferByVisit.set(visitId, transfer);
-    if (patientRecordId && !transferByPatient.has(patientRecordId)) {
-      transferByPatient.set(patientRecordId, transfer);
-    }
-  });
-
-  const rowsByKey = new Map();
-  eventRows.forEach((row) => rowsByKey.set(row.key, row));
-
-  queue
-    .filter((entry) => (
-      String(entry.status || '').toLowerCase() === 'completed'
-      || (
-        focusVisitId
-        && String(entry.visitId || entry.visit?.id || '') === focusVisitId
-      )
-    ))
-    .forEach((entry) => {
-      const visitId = String(entry.visitId || entry.visit?.id || '');
-      const patientRecordId = String(
-        entry.patientRecordId?.id
-          || entry.patientRecordId
-          || entry.visit?.patientRecordId?.id
-          || '',
-      );
-      const transfer = (visitId && transferByVisit.get(visitId))
-        || (!visitId && patientRecordId && transferByPatient.get(patientRecordId))
-        || null;
-      const row = getQueueRow(entry, transfer);
-      rowsByKey.set(row.key, row);
-    });
-
-  validTransfers.forEach((transfer) => {
-    const row = getTransferRow(transfer);
-    const existing = rowsByKey.get(row.key);
-    rowsByKey.set(row.key, existing
-      ? existing.returnStatus === 'saved'
-        ? { ...existing, transfer: existing.transfer || transfer }
-        : {
-          ...existing,
-          returnStatus: 'returned',
-          returnedAt: row.returnedAt,
-          transfer,
-        }
-      : row);
-  });
-
-  return [...rowsByKey.values()].sort((first, second) => (
-    new Date(second.returnedAt || second.visitDate || 0)
-      - new Date(first.returnedAt || first.visitDate || 0)
-  ));
 };
 
 function PatientIdentity({ row }) {
@@ -196,13 +85,6 @@ function PatientCardBadge() {
 }
 
 function ReturnState({ row }) {
-  if (row.returnStatus === 'saved') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-1 text-[10px] font-bold text-sky-800">
-        <Clock3 size={12} /> Saved · consultation in progress
-      </span>
-    );
-  }
   return row.returnStatus === 'returned' ? (
     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-800">
       <CheckCircle2 size={12} /> Returned
@@ -218,7 +100,7 @@ function FolderCardModal({ row, onClose, onReturn, returning }) {
   const { token, expireSession } = useAuth();
   const fallbackPatient = {
     id: row.patientRecordId,
-    patientId: row.mrn,
+    patientId: row.patientId || row.mrn,
     medicalRecordNumber: row.mrn,
     cardNumber: row.mrn,
     fullName: row.fullName,
@@ -269,16 +151,14 @@ function FolderCardModal({ row, onClose, onReturn, returning }) {
       historyError={historyState.error}
       currentVisitId={row.visitId}
       apiBase="/api/examination"
-      canAddNotes={false}
+      canAddNotes={Boolean(historyState.data?.canAddClinicalNotes)}
       onClose={onClose}
       onAction={onReturn}
       actionLabel={returning
         ? 'Returning…'
         : row.returnStatus === 'returned'
           ? 'Returned to Card Room'
-          : row.returnStatus === 'saved'
-            ? 'Consultation in Progress'
-            : 'Return Folder & Card to Card Room'}
+          : 'Return Folder & Card to Card Room'}
       actionDisabled={row.returnStatus !== 'ready' || returning}
     />
   );
@@ -286,18 +166,15 @@ function FolderCardModal({ row, onClose, onReturn, returning }) {
 
 export default function FolderCardReturn() {
   const { token } = useAuth();
-  const [focusVisitId] = useState(() => {
-    const visitId = sessionStorage.getItem('folder-card-return-focus-visit') || '';
-    if (visitId) sessionStorage.removeItem('folder-card-return-focus-visit');
-    return visitId;
+  const [focusRouteId] = useState(() => {
+    const routeId = sessionStorage.getItem('folder-card-return-focus-route') || '';
+    if (routeId) sessionStorage.removeItem('folder-card-return-focus-route');
+    return routeId;
   });
   const [focusFolderOpened, setFocusFolderOpened] = useState(false);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState(() => (focusVisitId ? 'all' : 'ready'));
-  const [queue, setQueue] = useState([]);
-  const [transfers, setTransfers] = useState([]);
-  const [eventRows, setEventRows] = useState([]);
-  const [optimisticTransfers, setOptimisticTransfers] = useState([]);
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [routes, setRoutes] = useState([]);
   const [isLoading, setLoading] = useState(true);
   const loading = Boolean(token) && isLoading;
   const [returningKeys, setReturningKeys] = useState(() => new Set());
@@ -307,19 +184,11 @@ export default function FolderCardReturn() {
 
   const fetchFolderData = useCallback(async () => {
     if (!token) return null;
-    const headers = { Authorization: `Bearer ${token}` };
-    const [dashboardResponse, transferResponse] = await Promise.all([
-      fetch('/api/examination/dashboard', { headers }),
-      fetch('/api/examination/card-room-transfers', { headers }),
-    ]);
-    const [dashboard, transferRows] = await Promise.all([
-      readResponse(dashboardResponse, 'Unable to load folders ready for return.'),
-      readResponse(transferResponse, 'Unable to load Card Room return status.'),
-    ]);
-    return {
-      queue: Array.isArray(dashboard?.queue) ? dashboard.queue : [],
-      transfers: Array.isArray(transferRows) ? transferRows : [],
-    };
+    const response = await fetch('/api/examination/folder-card-return', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const routedRows = await readResponse(response, 'Unable to load Folder & Card Return items.');
+    return Array.isArray(routedRows) ? routedRows : [];
   }, [token]);
 
   const loadFolderData = useCallback(async (showLoading = false) => {
@@ -328,8 +197,7 @@ export default function FolderCardReturn() {
     try {
       const data = await fetchFolderData();
       if (!data) return;
-      setQueue(data.queue);
-      setTransfers(data.transfers);
+      setRoutes(data);
       setError('');
     } catch (loadError) {
       setError(loadError.message || 'Unable to load folders ready for return.');
@@ -343,8 +211,7 @@ export default function FolderCardReturn() {
     fetchFolderData()
       .then((data) => {
         if (!active || !data) return;
-        setQueue(data.queue);
-        setTransfers(data.transfers);
+        setRoutes(data);
         setError('');
       })
       .catch((loadError) => {
@@ -362,48 +229,14 @@ export default function FolderCardReturn() {
     if (!token) return undefined;
     const socket = io('/', { path: '/socket.io', auth: { token } });
     const refresh = () => void loadFolderData();
-    const handleReady = (payload = {}) => {
-      const visitId = String(payload.visitId || '');
-      if (visitId) {
-        setEventRows((current) => {
-          const key = `visit:${visitId}`;
-          if (current.some((row) => row.key === key)) return current;
-          return [{
-            key,
-            visitId,
-            patientRecordId: String(payload.patientRecordId || ''),
-            patientId: String(payload.patientId || ''),
-            mrn: payload.mrn || payload.patientId || '—',
-            studentId: payload.studentId || '—',
-            fullName: payload.fullName || payload.patientName || 'Student',
-            gender: payload.sex || '—',
-            age: payload.age ?? '—',
-            department: payload.department || '—',
-            visitDate: payload.completedAt || new Date().toISOString(),
-            disposition: payload.disposition || 'Completed',
-            examination: {},
-            returnStatus: 'ready',
-            returnedAt: '',
-            transfer: null,
-          }, ...current];
-        });
-      }
-      refresh();
-    };
-    const handleReturned = (transfer) => {
-      if (transfer && typeof transfer === 'object') {
-        setTransfers((current) => upsertTransfer(current, transfer));
-      }
-      refresh();
-    };
 
     socket.on('connect', refresh);
-    socket.on('folder:ready-for-return', handleReady);
-    socket.on('folder:returned-to-card-room', handleReturned);
+    socket.on('folder:ready-for-return', refresh);
+    socket.on('folder:returned-to-card-room', refresh);
     return () => {
       socket.off('connect', refresh);
-      socket.off('folder:ready-for-return', handleReady);
-      socket.off('folder:returned-to-card-room', handleReturned);
+      socket.off('folder:ready-for-return', refresh);
+      socket.off('folder:returned-to-card-room', refresh);
       socket.disconnect();
     };
   }, [loadFolderData, token]);
@@ -414,13 +247,9 @@ export default function FolderCardReturn() {
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
-  const rows = useMemo(
-    () => mergeRows(queue, transfers, eventRows, optimisticTransfers, focusVisitId),
-    [queue, transfers, eventRows, optimisticTransfers, focusVisitId],
-  );
+  const rows = useMemo(() => routes.map(getFolderReturnRow), [routes]);
   const counts = useMemo(() => ({
     ready: rows.filter((row) => row.returnStatus === 'ready').length,
-    saved: rows.filter((row) => row.returnStatus === 'saved').length,
     returned: rows.filter((row) => row.returnStatus === 'returned').length,
     all: rows.length,
   }), [rows]);
@@ -431,7 +260,6 @@ export default function FolderCardReturn() {
         .some((value) => String(value || '').toLocaleLowerCase().includes(needle));
       const matchesStatus = statusFilter === 'all'
         || (statusFilter === 'ready' && row.returnStatus === 'ready')
-        || (statusFilter === 'saved' && row.returnStatus === 'saved')
         || (statusFilter === 'returned' && row.returnStatus === 'returned');
       return matchesSearch && matchesStatus;
     });
@@ -441,39 +269,25 @@ export default function FolderCardReturn() {
     : null;
 
   useEffect(() => {
-    if (!focusVisitId || focusFolderOpened) return;
-    const focusedRow = rows.find((row) => row.visitId === focusVisitId);
+    if (!focusRouteId || focusFolderOpened) return;
+    const focusedRow = rows.find((row) => row.routeId === focusRouteId);
     if (!focusedRow) return;
     void Promise.resolve().then(() => {
       setSelectedFolder(focusedRow);
       setFocusFolderOpened(true);
     });
-  }, [focusFolderOpened, focusVisitId, rows]);
+  }, [focusFolderOpened, focusRouteId, rows]);
 
   const returnToCardRoom = async (row) => {
-    if (row.returnStatus !== 'ready' || !row.visitId || !row.patientRecordId || !token) {
+    if (row.returnStatus !== 'ready' || !row.routeId || !row.visitId || !row.patientRecordId || !token) {
       setToast({
         type: 'error',
-        message: 'This folder is missing a visit or patient reference. Refresh and try again.',
+        message: 'This routed folder is missing a required reference. Refresh and try again.',
       });
-      return;
+      return false;
     }
 
-    const returnedAt = new Date().toISOString();
-    const optimisticTransfer = {
-      id: `returning-${row.visitId}`,
-      visitId: row.visitId,
-      patientRecordId: row.patientRecordId,
-      patientId: row.patientId,
-      mrn: row.mrn,
-      patientName: row.fullName,
-      documents: { individualFolder: true, patientCard: true },
-      status: 'SENT_TO_CARD_ROOM',
-      returnedAt,
-      sentAt: returnedAt,
-    };
     setReturningKeys((current) => new Set(current).add(row.key));
-    setOptimisticTransfers((current) => upsertTransfer(current, optimisticTransfer));
     setError('');
     setToast(null);
 
@@ -492,23 +306,33 @@ export default function FolderCardReturn() {
             patientCard: true,
             labRequestResult: false,
           },
+          folderCardReturnRouteId: row.routeId,
           remarks: '',
         }),
       });
       const transfer = await readResponse(response, 'Unable to return the folder to the Card Room.');
-      setTransfers((current) => upsertTransfer(current, transfer));
-      setOptimisticTransfers((current) => current.filter((item) => item.id !== optimisticTransfer.id));
+      setRoutes((current) => current.map((route) => (
+          String(route.id) === row.routeId
+            ? {
+                ...route,
+                status: 'RETURNED',
+                returnedAt: transfer.returnedAt || transfer.sentAt || new Date().toISOString(),
+                transfer,
+              }
+            : route
+      )));
       setToast({
         type: 'success',
         message: `${row.fullName}'s folder and Patient Card were returned to the Card Room.`,
       });
       void loadFolderData(true);
+      return true;
     } catch (returnError) {
-      setOptimisticTransfers((current) => current.filter((item) => item.id !== optimisticTransfer.id));
       setToast({
         type: 'error',
         message: returnError.message || 'Unable to return the folder to the Card Room.',
       });
+      return false;
     } finally {
       setReturningKeys((current) => {
         const next = new Set(current);
@@ -520,7 +344,6 @@ export default function FolderCardReturn() {
 
   const filterTabs = [
     ['ready', 'Ready to Return', counts.ready],
-    ...(counts.saved ? [['saved', 'Saved / In Consultation', counts.saved]] : []),
     ['returned', 'Returned', counts.returned],
     ['all', 'All', counts.all],
   ];
@@ -535,15 +358,12 @@ export default function FolderCardReturn() {
           <div>
             <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-teal-700">Examination Room</p>
             <h1 className="text-lg font-black text-[#081b33] sm:text-xl">Folder &amp; Card Return</h1>
-            <p className="mt-0.5 text-xs text-slate-500">Return completed Individual Folders and Patient Cards to the Card Room.</p>
+            <p className="mt-0.5 text-xs text-slate-500">Only records explicitly sent here from Consultation or Lab Result appear in this list.</p>
           </div>
         </div>
         <button
           type="button"
-          onClick={() => {
-            setLoading(true);
-            void loadFolderData();
-          }}
+          onClick={() => void loadFolderData(true)}
           disabled={loading}
           className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
         >
@@ -627,7 +447,7 @@ export default function FolderCardReturn() {
                         className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-2.5 py-2 text-[10px] font-black leading-4 text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-emerald-700"
                       >
                         {returningKeys.has(row.key) ? <RefreshCw size={13} className="animate-spin" /> : row.returnStatus === 'returned' ? <CheckCircle2 size={13} /> : <Send size={13} />}
-                        {returningKeys.has(row.key) ? 'Returning…' : row.returnStatus === 'returned' ? 'Returned to Card Room' : row.returnStatus === 'saved' ? 'Consultation in Progress' : 'Return Folder & Card to Card Room'}
+                        {returningKeys.has(row.key) ? 'Returning…' : row.returnStatus === 'returned' ? 'Returned to Card Room' : 'Return Folder & Card to Card Room'}
                       </button>
                     </div>
                   </td>
@@ -639,9 +459,9 @@ export default function FolderCardReturn() {
                   <td colSpan="6" className="px-4 py-12 text-center">
                     <FolderOpen size={28} className="mx-auto text-slate-300" />
                     <p className="mt-2 text-sm font-bold text-slate-700">
-                      {statusFilter === 'ready' ? 'No folders ready to return' : statusFilter === 'returned' ? 'No returned folders match this view' : 'No folders match this view'}
+                      {statusFilter === 'ready' ? 'No folders ready to return' : statusFilter === 'returned' ? 'No returned folders match this view' : 'No routed folders match this view'}
                     </p>
-                    <p className="mt-1 text-xs text-slate-500">{search ? 'Try another MRN, Student ID, or name.' : 'Completed consultations will appear here.'}</p>
+                    <p className="mt-1 text-xs text-slate-500">{search ? 'Try another MRN, Student ID, or name.' : 'Items sent from Consultation or Lab Result will appear here.'}</p>
                   </td>
                 </tr>
               )}
@@ -678,7 +498,7 @@ export default function FolderCardReturn() {
                   className="inline-flex items-center justify-center gap-2 rounded-lg bg-teal-700 px-3 py-2.5 text-xs font-black text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-emerald-700"
                 >
                   {returningKeys.has(row.key) ? <RefreshCw size={14} className="animate-spin" /> : row.returnStatus === 'returned' ? <CheckCircle2 size={14} /> : <Send size={14} />}
-                  {returningKeys.has(row.key) ? 'Returning…' : row.returnStatus === 'returned' ? 'Returned to Card Room' : row.returnStatus === 'saved' ? 'Consultation in Progress' : 'Return Folder & Card to Card Room'}
+                  {returningKeys.has(row.key) ? 'Returning…' : row.returnStatus === 'returned' ? 'Returned to Card Room' : 'Return Folder & Card to Card Room'}
                 </button>
               </div>
             </article>
@@ -688,9 +508,9 @@ export default function FolderCardReturn() {
             <div className="py-10 text-center">
               <FolderOpen size={28} className="mx-auto text-slate-300" />
               <p className="mt-2 text-sm font-bold text-slate-700">
-                {statusFilter === 'ready' ? 'No folders ready to return' : statusFilter === 'returned' ? 'No returned folders match this view' : 'No folders match this view'}
+                {statusFilter === 'ready' ? 'No folders ready to return' : statusFilter === 'returned' ? 'No returned folders match this view' : 'No routed folders match this view'}
               </p>
-              <p className="mt-1 text-xs text-slate-500">{search ? 'Try another MRN, Student ID, or name.' : 'Completed consultations will appear here.'}</p>
+              <p className="mt-1 text-xs text-slate-500">{search ? 'Try another MRN, Student ID, or name.' : 'Items sent from Consultation or Lab Result will appear here.'}</p>
             </div>
           )}
         </div>
@@ -699,7 +519,7 @@ export default function FolderCardReturn() {
       {toast && (
         <div
           role={toast.type === 'error' ? 'alert' : 'status'}
-          className={`fixed bottom-4 right-4 z-50 max-w-sm rounded-lg px-4 py-3 text-sm font-bold shadow-xl ${toast.type === 'error' ? 'bg-rose-700 text-white' : 'bg-teal-700 text-white'}`}
+          className={`fixed bottom-4 right-4 z-[60] max-w-sm rounded-lg px-4 py-3 text-sm font-bold shadow-xl ${toast.type === 'error' ? 'bg-rose-700 text-white' : 'bg-teal-700 text-white'}`}
         >
           {toast.message}
         </div>
@@ -709,7 +529,10 @@ export default function FolderCardReturn() {
           key={selectedRow.key}
           row={selectedRow}
           onClose={() => setSelectedFolder(null)}
-          onReturn={() => void returnToCardRoom(selectedRow)}
+          onReturn={async () => {
+            const returned = await returnToCardRoom(selectedRow);
+            if (returned) setSelectedFolder(null);
+          }}
           returning={returningKeys.has(selectedRow.key)}
         />
       )}

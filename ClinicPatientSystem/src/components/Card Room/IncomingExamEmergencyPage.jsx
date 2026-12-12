@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
   AlertTriangle,
@@ -14,6 +14,7 @@ import {
 import { useAuth } from '../../components/context/AuthContext.jsx';
 import IncomingExamEmergencyIssueModal from '../../components/Card Room/IncomingExamEmergencyIssueModal.jsx';
 import IncomingExamEmergencyFolderCardModal from '../../components/Card Room/IncomingExamEmergencyFolderCardModal.jsx';
+import { fetchCardRoomSettings } from '../../services/cardRoomSettingsApi.js';
 import {
   confirmIncomingExamEmergencyRecord,
   fetchIncomingExamEmergencyFolderHistory,
@@ -115,6 +116,8 @@ export default function IncomingExamEmergencyPage() {
   const [modalActionError, setModalActionError] = useState('');
   const [issueRecord, setIssueRecord] = useState(null);
   const [savingVisitId, setSavingVisitId] = useState('');
+  const [settingsError, setSettingsError] = useState('');
+  const roomFilterTouchedRef = useRef(false);
 
   const filters = useMemo(
     () => ({ room, status, ...(search.trim() ? { search: search.trim() } : {}), ...(date ? { date } : {}) }),
@@ -130,8 +133,23 @@ export default function IncomingExamEmergencyPage() {
   const updateFilter = (setter) => (value) => {
     setLoading(true);
     setError('');
+    if (setter === setRoom) roomFilterTouchedRef.current = true;
     setter(value);
   };
+
+  useEffect(() => {
+    let active = true;
+    fetchCardRoomSettings(token)
+      .then((settings) => {
+        if (active && !roomFilterTouchedRef.current) {
+          setRoom(settings.incomingFolderReceiptMode === 'exam-only' ? 'Examination Room' : 'all');
+        }
+      })
+      .catch((settingsLoadError) => {
+        if (active) setSettingsError(settingsLoadError.message || 'Unable to load incoming-folder preferences.');
+      });
+    return () => { active = false; };
+  }, [token]);
 
   useEffect(() => {
     const socket = io('/', { path: '/socket.io', auth: { token } });
@@ -259,6 +277,7 @@ export default function IncomingExamEmergencyPage() {
       </section>
 
       {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
+      {settingsError && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{settingsError} Showing incoming folders from both rooms.</p>}
       {toast && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{toast}</p>}
 
       <section className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">

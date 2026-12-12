@@ -53,6 +53,7 @@ export default function StudentFolderCardModal({
   actionLabel,
   actionDisabled = false,
   onNoteSaved,
+  handwrittenNotes = false,
 }) {
   const { token, expireSession } = useAuth();
   const [note, setNote] = useState('');
@@ -145,11 +146,15 @@ export default function StudentFolderCardModal({
       });
       setNote('');
       setNoteNotice(result.message || 'Patient Card note saved.');
-      onNoteSaved?.({
-        visitId: String(result.data.visitId),
-        note: result.data.note,
-        noteDate,
-      });
+      try {
+        await onNoteSaved?.({
+          visitId: String(result.data.visitId),
+          note: result.data.note,
+          noteDate,
+        });
+      } catch (routeError) {
+        setNoteError(`Patient Card note was saved, but Folder & Card Return routing failed: ${routeError.message || 'Please try again.'}`);
+      }
     } catch (saveError) {
       setNoteError(saveError.message || 'Unable to save the Patient Card note.');
     } finally {
@@ -158,8 +163,8 @@ export default function StudentFolderCardModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-5" role="dialog" aria-modal="true" aria-labelledby="student-folder-card-title">
-      <div className="max-h-[95vh] w-full max-w-5xl overflow-y-auto rounded-2xl bg-slate-50 p-3 shadow-2xl sm:p-5">
+    <div className="fixed inset-x-0 bottom-0 top-[72px] z-20 flex items-center justify-center bg-slate-950/60 p-3 sm:p-5 lg:left-64 lg:z-50" role="dialog" aria-modal="true" aria-labelledby="student-folder-card-title">
+      <div className="max-h-[calc(100dvh-6rem)] w-full max-w-5xl overflow-y-auto rounded-2xl bg-slate-50 p-3 shadow-2xl sm:max-h-[calc(100dvh-7rem)] sm:p-5">
         <header className="mb-4 flex items-start justify-between gap-3">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-teal-700">MAU Tulu Awuliya Campus Student Clinic</p>
@@ -242,7 +247,7 @@ export default function StudentFolderCardModal({
                           {formatEncounterDate(row.date)}
                         </td>
                         <td className="border border-slate-500 px-2 py-2">
-                          <p className="whitespace-pre-wrap break-words text-slate-900">{row.note}</p>
+                          <p className={`whitespace-pre-wrap break-words text-slate-900 ${handwrittenNotes ? 'student-folder-handwriting' : ''}`}>{row.note}</p>
                         </td>
                       </tr>
                     ));
@@ -278,24 +283,31 @@ export default function StudentFolderCardModal({
                       </td>
                       <td className="border border-slate-500 p-0">
                         <form onSubmit={saveNote} className="p-2">
-                          <label htmlFor="student-folder-note" className="sr-only">Clinical / Encounter Notes</label>
+                          <label htmlFor="student-folder-note" className="sr-only">
+                            Clinical / Encounter Notes{handwrittenNotes ? ' (by hand)' : ''}
+                          </label>
                           <textarea
                             id="student-folder-note"
                             value={note}
                             onChange={(event) => {
                               setNote(event.target.value);
+                              event.currentTarget.style.height = 'auto';
+                              event.currentTarget.style.height = `${event.currentTarget.scrollHeight}px`;
                               setNoteError('');
                               setNoteNotice('');
                             }}
                             rows={7}
                             maxLength={5000}
-                            placeholder="Type clinical / encounter notes here..."
+                            spellCheck={false}
+                            placeholder={handwrittenNotes
+                              ? 'Write clinical / encounter notes by hand...'
+                              : 'Type clinical / encounter notes here...'}
                             style={{
                               lineHeight: '1.65rem',
                               backgroundImage: 'linear-gradient(to bottom, transparent calc(100% - 1px), #cbd5e1 1px)',
                               backgroundSize: '100% 1.65rem',
                             }}
-                            className="w-full resize-y border-0 bg-transparent px-2 py-0 text-slate-900 outline-none focus:ring-0"
+                            className={`w-full resize-none overflow-hidden border-0 bg-transparent px-2 py-0 text-slate-900 outline-none focus:ring-0 ${handwrittenNotes ? 'student-folder-handwriting' : ''}`}
                           />
                           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-2 pt-2">
                             <div>
@@ -348,6 +360,10 @@ export default function StudentFolderCardModal({
         .student-folder-paper * {
           font-family: "Times New Roman", Times, serif !important;
           font-size: 12pt !important;
+        }
+        .student-folder-paper .student-folder-handwriting {
+          font-family: "Caveat", "Patrick Hand", cursive !important;
+          font-size: 16pt !important;
         }
         @media print {
           body * { visibility: hidden !important; }

@@ -347,6 +347,7 @@ function App() {
           />
           <Route path="store-requisitions" element={<StoreRequisition />} />
           <Route path="reports" element={<ReportsAndAnalytics />} />
+          <Route path="card-room-report" element={<CardRoomReportPage />} />
           <Route path="announcements" element={<StaffAnnouncements />} />
           <Route path="settings" element={<ClinicHeadSettings />} />
           <Route path="profile" element={<ClinicHeadProfile />} />

@@ -185,27 +185,6 @@ const getClinicalData = (visit, canViewClinicalRecords) => {
   };
 };
 
-const ensureDiagnosesReadyForArchive = async (tx, visitId) => {
-  const settings = await tx.$queryRaw`
-    SELECT "require_dx_before_archive"
-    FROM "card_room_settings"
-    WHERE "id" = 1
-  `;
-  if (settings[0]?.require_dx_before_archive === false) return;
-
-  const visit = visitId
-    ? await tx.clinicVisit.findUnique({
-      where: { id: visitId },
-      select: { diagnosis: true, examination: true, emergencyCare: true },
-    })
-    : null;
-  if (!visit || !getClinicalData(visit, true).diagnosisReady) {
-    const error = new Error('Main Dx and HMIS Dx must be recorded before this folder can be received.');
-    error.statusCode = 409;
-    throw error;
-  }
-};
-
 const mapIndividualFolder = (patient, fallback = {}) => {
   if (!patient?.id && !Object.keys(fallback).length) return null;
   return {
@@ -627,8 +606,6 @@ export const confirmIncomingExamEmergencyHandover = async (req, res) => {
           error.statusCode = 409;
           throw error;
         }
-        await ensureDiagnosesReadyForArchive(tx, transfer.visitId);
-
         const receivedByStaffName = getStaffName(req.user);
         const receivedAt = new Date();
         const actorId = String(req.user?.id ?? req.user?._id ?? '');
@@ -695,8 +672,6 @@ export const confirmIncomingExamEmergencyHandover = async (req, res) => {
         error.statusCode = 409;
         throw error;
       }
-      await ensureDiagnosesReadyForArchive(tx, lockedQueue.visitId);
-
       const patient = await tx.patient.findUnique({
         where: { patientId: lockedQueue.patientId },
         select: { id: true, patientCategory: true },

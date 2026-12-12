@@ -272,6 +272,7 @@ const emitQueueChanged = (req, queue = null, events = []) => {
         visitId: queue.visitId || null,
         patientRecordId: queue.patientRecordId ? String(queue.patientRecordId) : null,
         queueNumber: queue.queueNumber || '',
+        visitType: queue.visitType || '',
         department: queue.department || '',
         status: queue.status || '',
         priority: queue.priority || 'Normal',
@@ -515,8 +516,6 @@ export const getCardRoomDashboard = async (req, res) => {
       todayCreatedPatients,
       todayVisitsList,
       waitingInQueue,
-      sentToExamination,
-      emergencyVisits,
       allTodayQueues,
       registrationVisits,
     ] = await Promise.all([
@@ -565,22 +564,6 @@ export const getCardRoomDashboard = async (req, res) => {
           status: 'waiting',
         },
       }),
-      prisma.queue.count({
-        where: {
-          clinicDate,
-          ...(cardRoomUserIds.length ? { createdBy: { in: cardRoomUserIds } } : { id: '__none__' }),
-          status: 'sent_to_examination',
-        },
-      }),
-      prisma.clinicVisit.count({
-        where: {
-          visitDate: { gte: start, lt: end },
-          ...(cardRoomUserIds.length
-            ? { registeredBy: { in: cardRoomUserIds } }
-            : { id: '__none__' }),
-          emergency: true,
-        },
-      }),
       prisma.queue.findMany({
         where: {
           clinicDate,
@@ -594,6 +577,10 @@ export const getCardRoomDashboard = async (req, res) => {
           queueNumber: true,
           status: true,
           department: true,
+          folderHandoverStatus: true,
+          handoverStatus: true,
+          returnedFromRoom: true,
+          receivedByCardRoomAt: true,
           priority: true,
           visitType: true,
           arrivedAt: true,
@@ -601,6 +588,7 @@ export const getCardRoomDashboard = async (req, res) => {
           isEmergency: true,
           visit: {
             select: {
+              patientRecordId: true,
               patient: { select: { universityIdNumber: true } },
             },
           },
@@ -618,25 +606,35 @@ export const getCardRoomDashboard = async (req, res) => {
       }),
     ]);
 
-    const visitPatientRecordIds = [
-      ...new Set(todayVisitsList.map((v) => v.patientRecordId).filter(Boolean)),
-    ];
-    const visitPatients = visitPatientRecordIds.length
+    const visitPatientRecordIds = [...new Set(todayVisitsList.map((visit) => visit.patientRecordId).filter(Boolean))];
+    const visitPatientIds = [...new Set(todayVisitsList.map((visit) => visit.patientId).filter(Boolean))];
+    const visitPatients = visitPatientRecordIds.length || visitPatientIds.length
       ? await prisma.patient.findMany({
-          where: { id: { in: visitPatientRecordIds } },
-          select: { id: true, createdAt: true, universityIdNumber: true },
+          where: {
+            OR: [
+              ...(visitPatientRecordIds.length ? [{ id: { in: visitPatientRecordIds } }] : []),
+              ...(visitPatientIds.length ? [{ patientId: { in: visitPatientIds } }] : []),
+            ],
+          },
+          select: { id: true, patientId: true, createdAt: true, universityIdNumber: true },
         })
       : [];
     const patientCreatedMap = new Map(visitPatients.map((p) => [p.id, p.createdAt]));
+    const patientCreatedAtByMrn = new Map(visitPatients.map((patient) => [patient.patientId, patient.createdAt]));
 
-    const newPatients = todayVisitsList.filter((visit) => {
-      const createdAt = patientCreatedMap.get(visit.patientRecordId);
-      return createdAt && new Date(createdAt) >= start && new Date(createdAt) < end;
+    const newRegistrations = todayVisitsList.filter((visit) => {
+      const visitType = String(visit.visitType || '').toLowerCase();
+      if (/follow|return/.test(visitType)) return false;
+      const createdAt = patientCreatedMap.get(visit.patientRecordId)
+        || patientCreatedAtByMrn.get(visit.patientId);
+      if (createdAt) {
+        const createdDate = new Date(createdAt);
+        return createdDate >= start && createdDate < end;
+      }
+      return /new/.test(visitType);
     }).length;
-    const returningPatients = todayVisitsList.filter((v) => {
-      const pCreated = patientCreatedMap.get(v.patientRecordId);
-      return pCreated && new Date(pCreated) < start;
-    }).length;
+    const returningVisits = todayVisitsList.length - newRegistrations;
+    const totalAttendance = newRegistrations + returningVisits;
 
     const statusCountMap = new Map();
     const deptQueueMap = new Map();
@@ -688,8 +686,7 @@ export const getCardRoomDashboard = async (req, res) => {
           !/examination/i.test(String(queue.department || ''))
       ).length,
     };
-    routingSummary.total =
-      routingSummary.toExamination + routingSummary.toEmergency + routingSummary.waiting;
+    routingSummary.total = routingSummary.toExamination + routingSummary.toEmergency;
     const emergencyQueue = allTodayQueues.find(
       (queue) => isEmergencyQueue(queue) && ['waiting', 'called'].includes(queue.status)
     );
@@ -756,17 +753,22 @@ export const getCardRoomDashboard = async (req, res) => {
         clinicDate,
         summary: {
           registrationsToday: todayCreatedPatients.length,
-          visitsToday: todayVisitsList.length,
-          newPatients,
-          returningPatients,
+          visitsToday: totalAttendance,
+          totalAttendance,
+          newRegistrations,
+          returningVisits,
+          newPatients: newRegistrations,
+          returningPatients: returningVisits,
           waitingInQueue,
-          sentToExamination,
-          emergencyVisits,
+          sentToExamination: routingSummary.toExamination,
+          emergencyVisits: routingSummary.toEmergency,
+          routedToClinicalRooms: routingSummary.total,
         },
         recentPatients: todayCreatedPatients.slice(0, 6).map((p) => ({ ...p, _id: p.id })),
         todayQueue: allTodayQueues.slice(0, 12).map((queue) => ({
           ...queue,
           _id: queue.id,
+          patientRecordId: queue.visit?.patientRecordId || null,
           studentId: queue.visit?.patient?.universityIdNumber || '',
         })),
         recentActivities,

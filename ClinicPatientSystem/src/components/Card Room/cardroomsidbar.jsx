@@ -42,7 +42,7 @@ const CardRoomSidebar = ({
   badges = { incomingCount: 0, feedbackCount: 0 },
 }) => (
   <aside
-    className={`fixed left-0 top-0 z-30 flex h-screen w-64 flex-col overflow-hidden bg-[#0B1E36] text-slate-200 shadow-xl transition-transform duration-200 ${
+    className={`fixed left-0 top-0 z-30 flex h-screen w-64 flex-col overflow-hidden bg-[#081b33] text-slate-200 shadow-xl transition-transform duration-200 ${
       isOpen ? 'translate-x-0' : '-translate-x-full'
     } lg:translate-x-0`}
   >
@@ -89,15 +89,17 @@ const CardRoomSidebar = ({
       })}
     </nav>
 
-    {/* Logout */}
-    <button
-      type="button"
-      onClick={onLogout}
-      className="flex items-center gap-3 border-t border-slate-800 px-6 py-4 text-sm font-medium text-slate-300 transition hover:bg-slate-900 hover:text-white"
-    >
-      <LogOut size={18} aria-hidden="true" />
-      Logout
-    </button>
+    <div className="border-t border-slate-800">
+      <button
+        type="button"
+        onClick={onLogout}
+        className="flex w-full items-center gap-3 px-6 py-3 text-sm font-medium text-slate-300 transition hover:bg-slate-900 hover:text-white"
+      >
+        <LogOut size={18} aria-hidden="true" />
+        Logout
+      </button>
+      <p className="px-6 pb-3 text-[10px] font-semibold text-slate-400">Mekdela Amba University</p>
+    </div>
   </aside>
 );
 

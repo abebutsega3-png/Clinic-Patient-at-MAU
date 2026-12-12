@@ -86,12 +86,12 @@ export default function IncomingExamEmergencyFolderCardModal({
     ? historyEncounters
     : [...historyEncounters, record];
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/60 p-3 sm:p-6">
+    <div className="fixed inset-x-0 bottom-0 top-[72px] z-20 flex items-center justify-center overflow-y-auto bg-slate-950/60 p-3 sm:p-6 lg:left-64 lg:z-50">
       <section
         role="dialog"
         aria-modal="true"
         aria-labelledby="incoming-card-title"
-        className="my-auto max-h-[95vh] w-full max-w-4xl overflow-y-auto rounded-2xl bg-white shadow-2xl print:max-h-none print:max-w-none print:overflow-visible print:rounded-none print:shadow-none"
+        className="my-auto max-h-[calc(100dvh-6rem)] w-full max-w-4xl overflow-y-auto rounded-2xl bg-white shadow-2xl sm:max-h-[calc(100dvh-7rem)] print:max-h-none print:max-w-none print:overflow-visible print:rounded-none print:shadow-none"
       >
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 print:hidden">
           <div>

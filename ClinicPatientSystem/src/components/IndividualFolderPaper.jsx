@@ -18,6 +18,8 @@ function PaperField({ label, value, children, className = '' }) {
 
 export default function IndividualFolderPaper({
   className = '',
+  universityName = 'MEKDELA AMBA UNIVERSITY',
+  folderFormLabel = 'FMOH ver 02/02',
   facilityName,
   registrationDate,
   medicalRecordNumber,
@@ -46,7 +48,7 @@ export default function IndividualFolderPaper({
     <section className={`individual-folder-paper border-2 border-slate-700 bg-[#fffdf7] p-4 text-slate-950 shadow-sm sm:p-7 ${className}`}>
       <header className="relative grid min-h-20 grid-cols-[1fr_4.5rem] items-center border-b border-slate-500 pb-3">
         <div className="text-center">
-          <h3 className="text-sm font-extrabold tracking-wide sm:text-base">MEKDELA AMBA UNIVERSITY</h3>
+          <h3 className="text-sm font-extrabold tracking-wide sm:text-base">{universityName}</h3>
           <p className="mt-2 text-lg font-black tracking-wide text-slate-900">INDIVIDUAL FOLDER</p>
         </div>
         <img
@@ -55,7 +57,7 @@ export default function IndividualFolderPaper({
           className="h-16 w-16 object-contain"
         />
       </header>
-      <p className="mt-1 text-center text-[10px] font-semibold text-slate-600">FMHO ver 02/02</p>
+      <p className="mt-1 text-center text-[10px] font-semibold text-slate-600">{folderFormLabel}</p>
 
       <dl className="mt-3 grid grid-cols-2 gap-x-6">
         <PaperField label="Name of Facility" value={facilityName} />
@@ -87,7 +89,7 @@ export default function IndividualFolderPaper({
         <PaperField label="ID.no." value={studentIdNumber} />
         <PaperField label="Phone Number" value={phoneNumber} />
       </dl>
-      <p className="mt-5 text-right text-[9px] font-bold tracking-wide">FMHO ver 02/02</p>
+      <p className="mt-5 text-right text-[9px] font-bold tracking-wide">{folderFormLabel}</p>
     </section>
   );
 }
