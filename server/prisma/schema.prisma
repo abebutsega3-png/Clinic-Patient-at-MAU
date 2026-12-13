@@ -208,6 +208,9 @@ model User {
   shiftUpdatedBy                        Shift[]                            @relation("Shift_updatedBy")
   shiftAssignmentAssignedBy             ShiftAssignment[]                  @relation("ShiftAssignment_assignedBy")
   shiftAssignmentUpdatedBy              ShiftAssignment[]                  @relation("ShiftAssignment_updatedBy")
+  shiftRequestsSubmitted                ShiftRequest[]                     @relation("ShiftRequest_requester")
+  shiftRequestsAsSwapPartner            ShiftRequest[]                     @relation("ShiftRequest_swapPartner")
+  shiftRequestsReviewed                 ShiftRequest[]                     @relation("ShiftRequest_reviewer")
 
   @@index([username], map: "users_username_idx")
   @@index([createdAt, id], map: "users_createdAt_id_idx")
@@ -1123,9 +1126,13 @@ model Shift {
   updatedBy              String
   createdAt              DateTime          @default(now()) @db.Timestamp(3)
   updatedAt              DateTime          @updatedAt @db.Timestamp(3)
+  history                Json              @default("[]")
   createdByUser          User              @relation("Shift_createdBy", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: Cascade)
   updatedByUser          User              @relation("Shift_updatedBy", fields: [updatedBy], references: [id], onDelete: Restrict, onUpdate: Cascade)
   shiftAssignmentShiftId ShiftAssignment[] @relation("ShiftAssignment_shiftId")
+  shiftRequestsCurrent   ShiftRequest[]    @relation("ShiftRequest_currentShift")
+  shiftRequestsRequested ShiftRequest[]    @relation("ShiftRequest_requestedShift")
+  shiftRequestsSwapShift ShiftRequest[]    @relation("ShiftRequest_swapPartnerShift")
 
   @@index([shiftName], map: "shifts_shiftName_idx")
   @@index([status, createdAt], map: "shifts_status_createdAt_idx")
@@ -1155,11 +1162,66 @@ model ShiftAssignment {
   department     Department            @relation("ShiftAssignment_departmentId", fields: [departmentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   assignedByUser User                  @relation("ShiftAssignment_assignedBy", fields: [assignedBy], references: [id], onDelete: Restrict, onUpdate: Cascade)
   updatedByUser  User                  @relation("ShiftAssignment_updatedBy", fields: [updatedBy], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  shiftRequestsCurrent ShiftRequest[]   @relation("ShiftRequest_currentAssignment")
+  shiftRequestsSwap    ShiftRequest[]   @relation("ShiftRequest_swapPartnerAssignment")
 
   @@index([shiftId, status], map: "shift_assignments_shiftId_status_idx")
   @@index([staff, status, startDate, endDate], map: "shift_assignments_staff_status_startDate_endDate_idx")
   @@index([departmentId, status], map: "shift_assignments_departmentId_status_idx")
   @@map("shift_assignments")
+}
+
+model ShiftRequest {
+  id                         String          @id @default(cuid())
+  requestNumber              String          @unique(map: "shift_requests_requestNumber_key")
+  requestType                String
+  requesterUserId            String
+  requesterName              String
+  requesterRole              String
+  requesterRoom              String          @default("")
+  currentAssignmentId        String
+  currentShiftId             String
+  currentStartDate           DateTime        @db.Timestamp(3)
+  currentEndDate             DateTime?       @db.Timestamp(3)
+  currentWorkingDays         String[]        @default([])
+  requestedShiftId           String
+  swapPartnerUserId          String?
+  swapPartnerName            String          @default("")
+  swapPartnerRole            String          @default("")
+  swapPartnerRoom            String          @default("")
+  swapPartnerAssignmentId    String?
+  swapPartnerShiftId         String?
+  swapPartnerStartDate       DateTime?       @db.Timestamp(3)
+  swapPartnerEndDate         DateTime?       @db.Timestamp(3)
+  swapPartnerWorkingDays     String[]        @default([])
+  effectiveDate              DateTime        @db.Timestamp(3)
+  endDate                    DateTime?       @db.Timestamp(3)
+  workingDays                String[]        @default([])
+  reason                     String          @db.VarChar(1000)
+  status                     String          @default("Pending")
+  decisionNote               String          @default("") @db.VarChar(1000)
+  reviewedById               String?
+  reviewedByName             String          @default("")
+  reviewedAt                 DateTime?       @db.Timestamp(3)
+  history                    Json?
+  createdAt                  DateTime        @default(now()) @db.Timestamp(3)
+  updatedAt                  DateTime        @updatedAt @db.Timestamp(3)
+  requester                  User            @relation("ShiftRequest_requester", fields: [requesterUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  swapPartner                User?           @relation("ShiftRequest_swapPartner", fields: [swapPartnerUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  reviewer                   User?           @relation("ShiftRequest_reviewer", fields: [reviewedById], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  currentAssignment          ShiftAssignment @relation("ShiftRequest_currentAssignment", fields: [currentAssignmentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  swapPartnerAssignment      ShiftAssignment? @relation("ShiftRequest_swapPartnerAssignment", fields: [swapPartnerAssignmentId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  currentShift               Shift           @relation("ShiftRequest_currentShift", fields: [currentShiftId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  requestedShift             Shift           @relation("ShiftRequest_requestedShift", fields: [requestedShiftId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  swapPartnerShift           Shift?          @relation("ShiftRequest_swapPartnerShift", fields: [swapPartnerShiftId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([status, createdAt], map: "shift_requests_status_createdAt_idx")
+  @@index([requestType, status, createdAt], map: "shift_requests_requestType_status_createdAt_idx")
+  @@index([requesterUserId, createdAt], map: "shift_requests_requesterUserId_createdAt_idx")
+  @@index([swapPartnerUserId, createdAt], map: "shift_requests_swapPartnerUserId_createdAt_idx")
+  @@index([currentAssignmentId], map: "shift_requests_currentAssignmentId_idx")
+  @@index([swapPartnerAssignmentId], map: "shift_requests_swapPartnerAssignmentId_idx")
+  @@map("shift_requests")
 }
 
 model DepartmentReport {

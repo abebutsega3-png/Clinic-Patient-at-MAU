@@ -12,15 +12,14 @@ import {
   Settings,
 } from 'lucide-react';
 
-const ClinicHeadSidebar = ({ isOpen = true, onNavigate }) => {
+const ClinicHeadSidebar = ({ isOpen = true, onNavigate, showUniversity = false }) => {
   const menuItems = [
     { label: 'Dashboard', path: '/clinic-head', icon: LayoutDashboard, end: true },
     { label: 'Staff Management', path: '/clinic-head/staff', icon: Users },
     { label: 'Staff Attendance', path: '/clinic-head/attendance', icon: Clock3 },
     { label: 'Staff Shift Management', path: '/clinic-head/shift-management', icon: CalendarClock },
     { label: 'Department Report', path: '/clinic-head/department-reports', icon: FileText },
-    { label: 'Reports', path: '/clinic-head/reports', icon: BarChart3 },
-    { label: 'Card Room Report', path: '/clinic-head/card-room-report', icon: FileText },
+    { label: 'Clinic Head Reports', path: '/clinic-head/reports', icon: BarChart3 },
     { label: 'Feedback & Complaints', path: '/clinic-head/feedback-complaints', icon: Megaphone },
     { label: 'Audit Log', path: '/clinic-head/audit-log', icon: ClipboardList },
     { label: 'Settings', path: '/clinic-head/settings', icon: Settings },
@@ -49,6 +48,11 @@ const ClinicHeadSidebar = ({ isOpen = true, onNavigate }) => {
           </NavLink>
         ))}
       </nav>
+      {showUniversity && (
+        <div className="shrink-0 border-t border-slate-700/70 px-5 py-4 text-[11px] font-semibold text-slate-300">
+          Mekdela Amba University
+        </div>
+      )}
     </aside>
   );
 };

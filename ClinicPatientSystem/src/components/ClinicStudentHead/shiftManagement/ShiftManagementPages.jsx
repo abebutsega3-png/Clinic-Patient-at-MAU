@@ -1,31 +1,85 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
+import { io } from 'socket.io-client';
 import {
-  Activity, ArrowLeft, ArrowRight, CalendarDays, Clock3,
-  FileClock, Filter, Plus, Printer, RefreshCw, Search, Users, X,
+  Activity, AlertTriangle, CalendarDays, CheckCircle2, Clock3,
+  Filter, Plus, RefreshCw, Search, Users, X,
 } from 'lucide-react';
-import { useShiftManagement } from './useShiftManagement.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import {
-  DEPARTMENTS, WEEKDAYS, getShiftName, getShiftTime, getStaff, shiftTimesOverlap,
+  WEEKDAYS, shiftTimesOverlap,
 } from './shiftManagementData.js';
 import { createShift, getShift, listAllShifts, listShifts, updateShift as saveShift, updateShiftStatus } from './shiftApi.js';
 import {
   cancelShiftAssignment,
   createShiftAssignment,
   getActiveDepartments,
-  getAvailableShifts,
   getAvailableStaff,
   getShiftAssignment,
+  listShiftManagementHistory,
   listShiftAssignments,
   updateShiftAssignment,
 } from './shiftAssignmentApi.js';
+import {
+  createClinicHeadShiftRequest,
+  decideShiftRequest,
+  getClinicHeadShiftRequestOptions,
+  listShiftRequests,
+} from './shiftRequestApi.js';
 
 const basePath = '/clinic-head/shift-management';
 const buttonClass = 'inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50';
 const secondaryButtonClass = 'inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50';
 const inputClass = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100';
 const panelClass = 'rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5';
+const newHeadRequestForm = () => ({
+  requestType: 'Shift Change',
+  requesterUserId: '',
+  currentAssignmentId: '',
+  requestedShiftId: '',
+  swapPartnerAssignmentId: '',
+  effectiveDate: '',
+  endDate: '',
+  workingDays: [],
+  reason: '',
+});
+const localDateKey = () => {
+  const date = new Date();
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+const hasSharedScheduledDate = (firstStart, firstEnd, firstDays, secondStart, secondEnd, secondDays) => {
+  const toUtcDate = (value) => {
+    if (!value) return null;
+    const date = new Date(`${value}T00:00:00.000Z`);
+    return Number.isFinite(date.getTime()) ? date : null;
+  };
+  const starts = [toUtcDate(firstStart), toUtcDate(secondStart)];
+  if (starts.some((date) => !date)) return false;
+  const start = new Date(Math.max(starts[0].getTime(), starts[1].getTime()));
+  const ends = [firstEnd, secondEnd].filter(Boolean).map(toUtcDate);
+  if (ends.some((date) => !date)) return false;
+  const end = ends.length ? new Date(Math.min(...ends.map((date) => date.getTime()))) : null;
+  if (end && end < start) return false;
+  const sharedDays = new Set((Array.isArray(firstDays) ? firstDays : []).filter((day) => WEEKDAYS.includes(day)));
+  if (!(Array.isArray(secondDays) ? secondDays : []).some((day) => sharedDays.has(day))) return false;
+
+  for (let offset = 0; offset < 7; offset += 1) {
+    const date = new Date(start);
+    date.setUTCDate(date.getUTCDate() + offset);
+    if (end && date > end) return false;
+    const weekday = WEEKDAYS[(date.getUTCDay() + 6) % 7];
+    if (sharedDays.has(weekday)) return true;
+  }
+  return Boolean(end && end.getTime() - start.getTime() >= 6 * 24 * 60 * 60 * 1000);
+};
+const formatShiftHours = (shift) => {
+  const start = shift?.startTime || '';
+  const end = shift?.endTime || '';
+  return start || end ? `${start || '—'}–${end || '—'} Ethiopian clock` : '—';
+};
 const calculateDuration = (startTime, endTime) => {
   const parse = (value) => {
     const match = /^(\d{1,2}):([0-5]\d)$/.exec(value);
@@ -63,9 +117,7 @@ function ShiftManagementTabs() {
     ['Shift Dashboard', 'dashboard'],
     ['Shift List', 'list'],
     ['Assign Staff to Shift', 'assign'],
-    ['Weekly Shift Schedule', 'schedule'],
     ['Shift Change / Swap Requests', 'requests'],
-    ['Shift Coverage Monitoring', 'coverage'],
     ['Shift History', 'history'],
   ];
   return (
@@ -86,59 +138,169 @@ function ShiftManagementTabs() {
 }
 
 function ShiftDashboard() {
-  const { shifts, staff, assignments, history, requests } = useShiftManagement();
-  const activeAssignments = assignments.filter((item) => item.status === 'Active');
-  const activeStaffIds = new Set(activeAssignments.map((item) => item.staffId));
-  const activeStaff = staff.filter((item) => item.active);
-  const cards = [
-    ['Total Active Staff', activeStaff.length, Users, 'bg-blue-50 text-blue-700'],
-    ['Morning Shift Staff', activeAssignments.filter((item) => item.shiftId === 'SH-001').length, CalendarDays, 'bg-amber-50 text-amber-700'],
-    ['Afternoon Shift Staff', activeAssignments.filter((item) => item.shiftId === 'SH-002').length, Clock3, 'bg-sky-50 text-sky-700'],
-    ['Night Shift Staff', activeAssignments.filter((item) => item.shiftId === 'SH-003').length, Activity, 'bg-indigo-50 text-indigo-700'],
-    ['Unassigned Staff', activeStaff.filter((item) => !activeStaffIds.has(item.id)).length, Users, 'bg-rose-50 text-rose-700'],
+  const { token, expireSession } = useAuth();
+  const [shifts, setShifts] = useState([]);
+  const [assignments, setAssignments] = useState([]);
+  const [pendingRequests, setPendingRequests] = useState(0);
+  const [today, setToday] = useState(() => new Date());
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setToday(new Date()), 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!token) return undefined;
+    let active = true;
+    const loadAssignments = async () => {
+      const firstPage = await listShiftAssignments(token, { page: 1, limit: 100, status: 'Active' });
+      const rows = [...(firstPage.data || [])];
+      for (let page = 2; page <= (firstPage.pagination?.totalPages || 1); page += 1) {
+        const result = await listShiftAssignments(token, { page, limit: 100, status: 'Active' });
+        rows.push(...(result.data || []));
+      }
+      return rows;
+    };
+    Promise.all([
+      listAllShifts(token),
+      loadAssignments(),
+      listShiftRequests(token, { status: 'Pending', requestType: 'All' }),
+    ])
+      .then(([shiftRows, assignmentRows, requestResult]) => {
+        if (!active) return;
+        setShifts(shiftRows.map((shift) => ({ ...shift, name: shift.name || shift.shiftName })));
+        setAssignments(assignmentRows);
+        setPendingRequests(requestResult.summary?.pending ?? 0);
+      })
+      .catch((loadError) => {
+        if (!active) return;
+        console.error('Unable to load shift dashboard:', loadError);
+        if (loadError.status === 401) {
+          expireSession();
+          return;
+        }
+        setError(loadError.message || 'Unable to load the shift dashboard.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [expireSession, refreshKey, token]);
+
+  useEffect(() => {
+    if (!token) return undefined;
+    const socket = io('/', { path: '/socket.io', auth: { token } });
+    const refreshDashboard = () => {
+      setLoading(true);
+      setError('');
+      setRefreshKey((value) => value + 1);
+    };
+    socket.on('clinic:shift-updated', refreshDashboard);
+    socket.on('clinic:shift-assignment-updated', refreshDashboard);
+    socket.on('clinic:shift-request-updated', refreshDashboard);
+    return () => {
+      socket.off('clinic:shift-updated', refreshDashboard);
+      socket.off('clinic:shift-assignment-updated', refreshDashboard);
+      socket.off('clinic:shift-request-updated', refreshDashboard);
+      socket.disconnect();
+    };
+  }, [token]);
+
+  const todayName = WEEKDAYS[(today.getDay() + 6) % 7];
+  const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const activeAssignments = assignments.filter((assignment) => {
+    if (assignment.status !== 'Active' || !assignment.workingDays?.includes(todayName)) return false;
+    if (assignment.startDate && assignment.startDate > todayKey) return false;
+    if (assignment.endDate && assignment.endDate < todayKey) return false;
+    return true;
+  });
+  const activeShifts = shifts.filter((shift) => shift.status === 'Active');
+  const shiftsToday = activeShifts.filter((shift) => shift.workingDays?.includes(todayName));
+  const assignedStaffCount = new Set(activeAssignments.map((item) => item.staffId)).size;
+  const coveredShiftCount = shiftsToday.filter((shift) =>
+    activeAssignments.some((assignment) => assignment.shiftId === shift.id)
+  ).length;
+  const roomNames = [
+    'Card Room',
+    'Examination Room',
+    'Emergency Room',
+    'Laboratory Room',
+    'Dispensary',
+    'Drug Store',
+    'Injection & Dressing Room',
   ];
-  const [todayName] = useState(() => WEEKDAYS[(new Date().getDay() + 6) % 7]);
-  const todayAssignments = activeAssignments.filter((assignment) => assignment.workingDays.includes(todayName));
-  const activities = history.slice(0, 4);
-  const upcoming = requests.filter((request) => request.status === 'Pending').slice(0, 3);
+  const normalizeRoom = (value) => String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\band\b/g, '&')
+    .replace(/\s+room$/, '')
+    .replace(/\s+/g, ' ');
+  const roomCoverage = roomNames.map((name) => {
+    const key = normalizeRoom(name);
+    const members = activeAssignments.filter((assignment) => normalizeRoom(assignment.department) === key);
+    return { name, count: new Set(members.map((item) => item.staffId)).size, members };
+  });
+  const coveredRoomCount = roomCoverage.filter((room) => room.count > 0).length;
+  const cards = [
+    ['Configured Shifts', shifts.length, CalendarDays, 'bg-blue-50 text-blue-700', `${activeShifts.length} active`],
+    ['Assigned Staff Today', assignedStaffCount, Users, 'bg-emerald-50 text-emerald-700', 'Unique staff with active schedules'],
+    ['Pending Swap / Change Requests', pendingRequests, Clock3, 'bg-amber-50 text-amber-700', 'Awaiting Clinic Head review'],
+    ['Shift Coverage Today', `${coveredRoomCount}/${roomNames.length}`, Activity, 'bg-indigo-50 text-indigo-700', `${coveredShiftCount}/${shiftsToday.length} scheduled shifts staffed`],
+  ];
+  const getShiftStaff = (shiftId) => activeAssignments.filter((assignment) => assignment.shiftId === shiftId);
   return (
     <div>
-      <PageHeading title="Shift Dashboard" description="Clinic staffing and shift activity overview." action={<Link className={buttonClass} to={`${basePath}/assign`}><Plus size={16} /> Assign Staff</Link>} />
-      <p className="mb-3 text-xs text-slate-500">Sample frontend data; connect the clinic shift APIs to use live records.</p>
-      <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        {cards.map(([label, value, Icon, colors]) => <article key={label} className={`${panelClass} flex items-center gap-3`}><div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${colors}`}><Icon size={20} /></div><div><p className="text-xs font-medium text-slate-500">{label}</p><p className="mt-1 text-2xl font-bold text-slate-900">{value}</p></div></article>)}
-      </div>
+      <PageHeading
+        title="Shift Dashboard"
+        description="Live shift schedules, staff assignments, pending requests, and clinic-room coverage."
+        action={<div className="flex flex-wrap gap-2"><button type="button" className={secondaryButtonClass} disabled={loading} onClick={() => { setLoading(true); setError(''); setRefreshKey((value) => value + 1); }}><RefreshCw size={15} className={loading ? 'animate-spin' : ''} />Refresh</button><Link className={buttonClass} to={`${basePath}/assign`}><Plus size={16} />Assign Staff</Link></div>}
+      />
       <ShiftManagementTabs />
+      {error && <p role="alert" className="mb-4 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
+      <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {cards.map(([label, value, Icon, colors, detail]) => <article key={label} className={`${panelClass} flex min-w-0 items-center gap-3`}><div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${colors}`}><Icon size={20} /></div><div className="min-w-0"><p className="text-xs font-medium text-slate-500">{label}</p><p className="mt-1 text-2xl font-bold text-slate-900">{loading || error ? '—' : value ?? '—'}</p><p className="mt-0.5 truncate text-xs text-slate-500">{loading || error ? '—' : detail}</p></div></article>)}
+      </div>
+      <div className="mb-4 flex flex-wrap gap-2">
+        <Link className={secondaryButtonClass} to={`${basePath}/list`}>Shift List</Link>
+        <Link className={secondaryButtonClass} to={`${basePath}/assign`}>Assign Staff to Shift</Link>
+        <Link className={secondaryButtonClass} to={`${basePath}/requests`}>Shift Change / Swap Requests{!loading && !error && pendingRequests > 0 ? ` (${pendingRequests})` : ''}</Link>
+        <Link className={secondaryButtonClass} to={`${basePath}/history`}>Shift History</Link>
+      </div>
       <div className="grid gap-4 xl:grid-cols-2">
         <section className={panelClass}>
-          <div className="mb-3 flex items-center justify-between"><h2 className="font-bold text-slate-800">Today's Shift Schedule</h2><Link className="text-xs font-semibold text-blue-700 hover:underline" to={`${basePath}/schedule`}>Full schedule</Link></div>
-          <div className="space-y-2">{todayAssignments.length ? todayAssignments.map((assignment) => {
-            const member = getStaff(staff, assignment.staffId);
-            const shift = shifts.find((item) => item.id === assignment.shiftId);
-            return <div key={assignment.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2.5"><div><p className="text-sm font-semibold text-slate-800">{member?.name || 'Unknown staff'} <span className="font-normal text-slate-500">· {assignment.department}</span></p><p className="mt-0.5 text-xs text-slate-500">{shift?.name} · {getShiftTime(shift)}</p></div><StatusBadge status={assignment.status} /></div>;
-          }) : <p className="py-5 text-center text-sm text-slate-500">No staff are assigned for today.</p>}</div>
+          <div className="mb-3 flex flex-wrap items-start justify-between gap-2"><div><h2 className="font-bold text-slate-800">Active / Today’s Shifts</h2><p className="mt-1 text-xs text-slate-500">{todayName} · {todayKey}</p></div><Link className="text-xs font-semibold text-blue-700 hover:underline" to={`${basePath}/list`}>Manage shifts</Link></div>
+          {loading ? <p className="py-6 text-center text-sm text-slate-500">Loading live shift records…</p> : error ? <p className="py-6 text-center text-sm text-slate-500">Shift records are unavailable.</p> : activeShifts.length ? (
+            <div className="space-y-2">
+              {activeShifts.map((shift) => {
+                const scheduledToday = shift.workingDays?.includes(todayName);
+                const shiftAssignments = getShiftStaff(shift.id);
+                const staffCount = new Set(shiftAssignments.map((item) => item.staffId)).size;
+                return <article key={shift.id} className="rounded-lg border border-slate-100 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div><p className="text-sm font-semibold text-slate-800">{shift.name || 'Unnamed shift'}</p><p className="mt-0.5 text-xs text-slate-500">{shift.startTime || '—'}–{shift.endTime || '—'} Ethiopian clock</p></div>
+                    <span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${scheduledToday ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{scheduledToday ? 'Today' : 'Not scheduled today'}</span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500"><span>Working days: {shift.workingDays?.join(', ') || '—'}</span><span className="font-semibold text-slate-700">{scheduledToday ? staffCount : 0} assigned today</span></div>
+                </article>;
+              })}
+            </div>
+          ) : <p className="py-6 text-center text-sm text-slate-500">No active shifts are configured.</p>}
         </section>
         <section className={panelClass}>
-          <h2 className="mb-3 font-bold text-slate-800">Department-wise Staff Distribution</h2>
-          <div className="space-y-3">{DEPARTMENTS.map((department) => {
-            const count = activeAssignments.filter((item) => item.department === department).length;
-            return <div key={department}><div className="mb-1 flex justify-between text-xs"><span className="font-medium text-slate-700">{department}</span><span className="text-slate-500">{count} assigned</span></div><div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-blue-600" style={{ width: `${Math.min(100, activeAssignments.length ? (count / activeAssignments.length) * 100 : 0)}%` }} /></div></div>;
-          })}</div>
-        </section>
-        <section className={panelClass}>
-          <h2 className="mb-3 font-bold text-slate-800">Shift Coverage Overview</h2>
-          <div className="space-y-2">{shifts.filter((item) => item.status === 'Active').map((shift) => {
-            const count = activeAssignments.filter((assignment) => assignment.shiftId === shift.id).length;
-            return <div key={shift.id} className="flex items-center justify-between rounded-lg border border-slate-100 p-3"><div><p className="text-sm font-semibold text-slate-800">{shift.name}</p><p className="text-xs text-slate-500">{getShiftTime(shift)}</p></div><div className="text-right"><p className="text-sm font-bold text-slate-800">{count} assigned</p><Link className="text-[11px] font-semibold text-blue-700 hover:underline" to={`${basePath}/coverage`}>Configure required staffing</Link></div></div>;
-          })}</div>
-        </section>
-        <section className={panelClass}>
-          <h2 className="mb-3 font-bold text-slate-800">Recent Shift Activities</h2>
-          <div className="space-y-3">{activities.length ? activities.map((item) => <div key={item.id} className="flex gap-3 border-b border-slate-100 pb-3 last:border-0"><span className="mt-1 text-blue-600"><FileClock size={16} /></span><div><p className="text-sm font-medium text-slate-800">{getStaff(staff, item.staffId)?.name || 'Staff'} · {item.reason}</p><p className="mt-0.5 text-xs text-slate-500">{item.changeDate}</p></div></div>) : <p className="text-sm text-slate-500">No recent shift activity.</p>}</div>
-          <h3 className="mb-2 mt-4 text-sm font-bold text-slate-800">Upcoming Shift Changes</h3>
-          {upcoming.length ? upcoming.map((item) => <p key={item.id} className="py-1 text-xs text-slate-600">{getStaff(staff, item.staffId)?.name} · {item.effectiveDate} <StatusBadge status={item.status} /></p>) : <p className="text-sm text-slate-500">No pending shift changes.</p>}
+          <div className="mb-3 flex items-start justify-between gap-2"><div><h2 className="font-bold text-slate-800">Clinic Room Coverage</h2><p className="mt-1 text-xs text-slate-500">Active staff with a scheduled assignment today.</p></div><Link className="text-xs font-semibold text-blue-700 hover:underline" to="/clinic-head/staff">Manage room assignments</Link></div>
+          <div className="space-y-3">
+            {roomCoverage.map((room) => <div key={room.name} className="rounded-lg border border-slate-100 p-3">
+              <div className="flex items-center justify-between gap-2"><p className="text-sm font-semibold text-slate-800">{room.name}</p><span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${error ? 'bg-slate-100 text-slate-600' : room.count ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>{loading || error ? '—' : room.count ? 'Covered' : 'No assigned staff'}</span></div>
+              <p className="mt-1 text-xs text-slate-500">{loading || error ? '—' : `${room.count} staff assigned today`}</p>
+              {!loading && !error && room.members.length > 0 && <p className="mt-1 truncate text-xs text-slate-600">{[...new Set(room.members.map((member) => member.staffName).filter(Boolean))].join(', ')}</p>}
+            </div>)}
+          </div>
         </section>
       </div>
+      <p className="mt-4 text-xs text-slate-500">{loading ? 'Updating from clinic records…' : error ? 'Live shift summary is unavailable.' : `${shifts.length} configured shifts · ${activeAssignments.length} active assignments scheduled today · ${coveredRoomCount} of ${roomNames.length} rooms covered`}</p>
     </div>
   );
 }
@@ -180,6 +342,17 @@ function ShiftList() {
     }, 250);
     return () => { active = false; window.clearTimeout(timer); };
   }, [token, page, pageSize, statusFilter, query, sortKey, sortDirection, refreshKey]);
+
+  useEffect(() => {
+    if (!token) return undefined;
+    const socket = io('/', { path: '/socket.io', auth: { token } });
+    const refreshShifts = () => setRefreshKey((value) => value + 1);
+    socket.on('clinic:shift-assignment-updated', refreshShifts);
+    return () => {
+      socket.off('clinic:shift-assignment-updated', refreshShifts);
+      socket.disconnect();
+    };
+  }, [token]);
 
   const changeSort = (key) => {
     if (sortKey === key) setSortDirection((value) => value === 'asc' ? 'desc' : 'asc');
@@ -284,6 +457,8 @@ function AssignStaff() {
   const [assignments, setAssignments] = useState([]);
   const [staffAssignments, setStaffAssignments] = useState([]);
   const [conflictLookupError, setConflictLookupError] = useState('');
+  const [conflictLookupLoading, setConflictLookupLoading] = useState(false);
+  const [conflictRefreshKey, setConflictRefreshKey] = useState(0);
   const [optionsLoading, setOptionsLoading] = useState(true);
   const [optionsError, setOptionsError] = useState('');
   const [formAssignment, setFormAssignment] = useState(null);
@@ -321,6 +496,19 @@ function AssignStaff() {
 
   useEffect(() => {
     if (!token) return undefined;
+    const socket = io('/', { path: '/socket.io', auth: { token } });
+    const refreshAssignments = () => setRefreshKey((value) => value + 1);
+    socket.on('clinic:shift-assignment-updated', refreshAssignments);
+    socket.on('clinic:staff-room-assignment-updated', refreshAssignments);
+    return () => {
+      socket.off('clinic:shift-assignment-updated', refreshAssignments);
+      socket.off('clinic:staff-room-assignment-updated', refreshAssignments);
+      socket.disconnect();
+    };
+  }, [token]);
+
+  useEffect(() => {
+    if (!token) return undefined;
     let active = true;
     setOptionsLoading(true);
     setOptionsError('');
@@ -332,7 +520,9 @@ function AssignStaff() {
           id: String(member.id || member._id),
           staffCode: member.staffCode || member.employeeId || member.username || String(member.id || member._id),
           name: member.name || member.username || 'Unnamed staff member',
+          role: member.role || member.roleLabel || member.position || 'Clinic staff',
           position: member.position || member.roleLabel || member.role || 'Clinic staff',
+          assignedRoom: member.assignedRoom || member.department || '',
         })));
         setShifts(shiftResult.map((shift) => ({
           ...shift,
@@ -380,11 +570,13 @@ function AssignStaff() {
     if (!token || !selectedStaff) {
       setStaffAssignments([]);
       setConflictLookupError('');
+      setConflictLookupLoading(false);
       return undefined;
     }
     let active = true;
     setStaffAssignments([]);
     setConflictLookupError('');
+    setConflictLookupLoading(true);
     listShiftAssignments(token, {
       page: 1,
       limit: 100,
@@ -398,9 +590,12 @@ function AssignStaff() {
       })
       .catch((lookupError) => {
         if (active) setConflictLookupError(lookupError.message || 'Unable to check this staff member’s existing assignments.');
+      })
+      .finally(() => {
+        if (active) setConflictLookupLoading(false);
       });
     return () => { active = false; };
-  }, [token, selectedStaff]);
+  }, [token, selectedStaff, conflictRefreshKey]);
 
   const updateFormValue = (key, value) => setFormValues((current) => ({ ...current, [key]: value }));
   const clearForm = () => {
@@ -437,6 +632,12 @@ function AssignStaff() {
     if (!formValues.startDate) { setError('Start date is required.'); return; }
     if (formValues.endDate && formValues.endDate < formValues.startDate) { setError('End date must be on or after the start date.'); return; }
     if (!formValues.workingDays.length) { setError('Select at least one working day.'); return; }
+    if (conflictLookupLoading) { setError('Wait for the conflict check to finish.'); return; }
+    if (conflictLookupError) { setError('Resolve the conflict-check error before assigning this shift.'); return; }
+    if (conflictingAssignments.length) {
+      setError('This assignment overlaps an existing shift. Adjust the schedule or edit/cancel the existing assignment first.');
+      return;
+    }
     const payload = {
       staffId: selectedStaffId,
       shiftId: formValues.shiftId,
@@ -482,14 +683,19 @@ function AssignStaff() {
   const toggleDay = (day) => updateFormValue('workingDays', formValues.workingDays.includes(day)
     ? formValues.workingDays.filter((item) => item !== day)
     : [...formValues.workingDays, day]);
-  const potentialConflict = staffAssignments.some((item) => (
+  const conflictingAssignments = staffAssignments.filter((item) => (
     formValues.startDate
     && selectedShift
     && item.id !== formAssignment?.id
     && item.status === 'Active'
-    && (!item.endDate || item.endDate >= formValues.startDate)
-    && (!formValues.endDate || formValues.endDate >= item.startDate)
-    && (item.workingDays || []).some((day) => formValues.workingDays.includes(day))
+    && hasSharedScheduledDate(
+      formValues.startDate,
+      formValues.endDate || null,
+      formValues.workingDays,
+      item.startDate,
+      item.endDate || null,
+      item.workingDays,
+    )
     && shiftTimesOverlap(shifts.find((shift) => shift.id === item.shiftId), selectedShift)
   ));
   const setSort = (key) => {
@@ -499,7 +705,7 @@ function AssignStaff() {
 
   return (
     <div>
-      <PageHeading title="Assign Staff to Shift" description="Assign clinic staff to shifts and manage their working schedules." action={!formAssignment && <button className={buttonClass} type="button" onClick={beginNew}><Plus size={16} /> New Assignment</button>} />
+      <PageHeading title="Assign Staff to Shift" description="Assign clinic staff to shifts and manage their working schedules." action={!formAssignment && <button className={buttonClass} type="button" onClick={beginNew}><Plus size={16} /> New Assign Shift</button>} />
       <ShiftManagementTabs />
       {notice && <p role="status" className="mb-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{notice}</p>}
       {error && <p role="alert" className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
@@ -513,7 +719,7 @@ function AssignStaff() {
       <TableWrapper>
         <TableHead>
           <Th><button type="button" onClick={() => setSort('assignmentId')}>Assignment ID {sortKey === 'assignmentId' ? (sortDirection === 'asc' ? '↑' : '↓') : ''}</button></Th><Th>Staff ID</Th><Th><button type="button" onClick={() => setSort('staffName')}>Staff Name {sortKey === 'staffName' ? (sortDirection === 'asc' ? '↑' : '↓') : ''}</button></Th>
-          <Th>Position</Th><Th>Department</Th><Th>Shift Name</Th><Th>Start Time</Th><Th>End Time</Th><Th>Working Days</Th>
+          <Th>Role</Th><Th>Assigned Room</Th><Th>Shift Name</Th><Th>Start Time</Th><Th>End Time</Th><Th>Working Days</Th>
           <Th><button type="button" onClick={() => setSort('startDate')}>Start Date {sortKey === 'startDate' ? (sortDirection === 'asc' ? '↑' : '↓') : ''}</button></Th>
           <Th>End Date</Th><Th>Type</Th><Th>Status</Th><Th>Actions</Th>
         </TableHead>
@@ -521,7 +727,7 @@ function AssignStaff() {
           {loading ? <TableEmpty colSpan={14} message="Loading assignments..." /> : assignments.length ? assignments.map((item) => (
             <tr key={item.id} className="hover:bg-slate-50/70">
               <Td>{item.assignmentId}</Td><Td>{item.staffCode}</Td><Td className="font-semibold">{item.staffName}</Td><Td>{item.position}</Td><Td>{item.department}</Td>
-              <Td>{item.shiftName}</Td><Td>{item.startTime} Ethiopian clock</Td><Td>{item.endTime} Ethiopian clock</Td><Td>{(item.workingDays || []).join(', ')}</Td>
+              <Td>{item.shiftName}</Td><Td>{item.startTime || '—'} Ethiopian clock</Td><Td>{item.endTime || '—'} Ethiopian clock</Td><Td>{(item.workingDays || []).join(', ')}</Td>
               <Td>{item.startDate}</Td><Td>{item.endDate || 'Ongoing'}</Td><Td>{item.assignmentType}</Td><Td><StatusBadge status={item.status} /></Td>
               <Td><div className="flex flex-wrap gap-2">
                 <button type="button" className="text-xs font-semibold text-blue-700" onClick={() => viewAssignment(item)}>View</button>
@@ -539,27 +745,30 @@ function AssignStaff() {
         <span>{pagination.filteredCount ? `Showing ${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, pagination.filteredCount)} of ${pagination.filteredCount} filtered (${pagination.total} total)` : 'No assignments found'}</span>
         <div className="flex gap-2"><button type="button" className={secondaryButtonClass} disabled={page === 1} onClick={() => setPage((value) => value - 1)}>Previous</button><button type="button" className={secondaryButtonClass} disabled={page >= pagination.totalPages} onClick={() => setPage((value) => value + 1)}>Next</button><button type="button" className={secondaryButtonClass} onClick={() => setRefreshKey((value) => value + 1)}><RefreshCw size={15} /> Refresh</button></div>
       </div>
-      {formAssignment && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="dialog" aria-modal="true" aria-label="Shift assignment form">
-        <form className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onSubmit={onSubmit}>
-          <div className="mb-4 flex items-center justify-between"><div><h2 className="text-lg font-bold text-slate-900">{formAssignment.id ? (formAssignment.reassign ? 'Reassign Shift' : 'Edit Assignment') : 'New Assignment'}</h2><p className="mt-1 text-xs text-slate-500">Staff and shift details are loaded from clinic records.</p></div><button type="button" onClick={clearForm} aria-label="Close"><X size={20} /></button></div>
+      {formAssignment && <div className="fixed bottom-0 left-0 right-0 top-16 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/40 p-3 sm:p-4 lg:left-64" role="dialog" aria-modal="true" aria-label="Shift assignment form">
+        <form className="max-h-[calc(100vh-6rem)] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl sm:p-5" onSubmit={onSubmit}>
+          <div className="mb-4 flex items-center justify-between"><div><h2 className="text-lg font-bold text-slate-900">{formAssignment.id ? (formAssignment.reassign ? 'Reassign Shift' : 'Edit Assignment') : 'New Assign Shift'}</h2><p className="mt-1 text-xs text-slate-500">Staff and shift details are loaded from clinic records.</p></div><button type="button" onClick={clearForm} aria-label="Close"><X size={20} /></button></div>
           {error && <p role="alert" className="mb-4 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <label className="text-xs font-semibold text-slate-600 sm:col-span-2 lg:col-span-1">Select Staff<select className={`${inputClass} mt-1`} value={selectedStaffId} disabled={optionsLoading} onChange={(event) => setSelectedStaffId(event.target.value)} required><option value="">{optionsLoading ? 'Loading active staff...' : 'Choose active staff'}</option>{eligibleStaff.map((member) => <option key={member.id} value={member.id}>{member.name} · {member.staffCode}</option>)}</select></label>
+            <label className="text-xs font-semibold text-slate-600 sm:col-span-2 lg:col-span-1">Select Staff Member<select className={`${inputClass} mt-1`} value={selectedStaffId} disabled={optionsLoading} onChange={(event) => setSelectedStaffId(event.target.value)} required><option value="">{optionsLoading ? 'Loading active staff...' : 'Choose active staff'}</option>{eligibleStaff.map((member) => <option key={member.id} value={member.id}>{member.name} · {member.role} · {member.assignedRoom || 'Room not assigned'}</option>)}</select></label>
             <label className="text-xs font-semibold text-slate-600">Staff ID<input className={`${inputClass} mt-1 bg-slate-50`} value={selectedStaff?.staffCode || ''} readOnly /></label>
             <label className="text-xs font-semibold text-slate-600">Staff Name<input className={`${inputClass} mt-1 bg-slate-50`} value={selectedStaff?.name || ''} readOnly /></label>
-            <label className="text-xs font-semibold text-slate-600">Position<input className={`${inputClass} mt-1 bg-slate-50`} value={selectedStaff?.position || ''} readOnly /></label>
-            <label className="text-xs font-semibold text-slate-600">Department<input className={`${inputClass} mt-1 bg-slate-50`} value={selectedStaff?.department || ''} readOnly /></label>
-            <label className="text-xs font-semibold text-slate-600">Select Shift<select className={`${inputClass} mt-1`} value={formValues.shiftId} onChange={(event) => updateFormValue('shiftId', event.target.value)} required><option value="">Choose active shift</option>{shifts.filter((shift) => shift.status === 'Active').map((shift) => <option key={shift.id} value={shift.id}>{shift.name} · {shift.startTime}–{shift.endTime} Ethiopian clock</option>)}</select></label>
+            <label className="text-xs font-semibold text-slate-600">Role<input className={`${inputClass} mt-1 bg-slate-50`} value={selectedStaff?.role || ''} readOnly /></label>
+            <label className="text-xs font-semibold text-slate-600">Assigned Room<input className={`${inputClass} mt-1 bg-slate-50`} value={selectedStaff?.assignedRoom || 'Room not assigned'} readOnly /></label>
+            <label className="text-xs font-semibold text-slate-600">Select Shift<select className={`${inputClass} mt-1`} value={formValues.shiftId} onChange={(event) => updateFormValue('shiftId', event.target.value)} required><option value="">Choose active shift</option>{shifts.filter((shift) => shift.status === 'Active').map((shift) => <option key={shift.id} value={shift.id}>{shift.name} · {formatShiftHours(shift)}</option>)}</select></label>
+            <label className="text-xs font-semibold text-slate-600">Start Time<input className={`${inputClass} mt-1 bg-slate-50`} value={selectedShift?.startTime || '—'} readOnly /></label>
+            <label className="text-xs font-semibold text-slate-600">End Time<input className={`${inputClass} mt-1 bg-slate-50`} value={selectedShift?.endTime || '—'} readOnly /></label>
             <label className="text-xs font-semibold text-slate-600">Start Date<input type="date" className={`${inputClass} mt-1`} value={formValues.startDate} onChange={(event) => updateFormValue('startDate', event.target.value)} required /></label>
             <label className="text-xs font-semibold text-slate-600">End Date (optional)<input type="date" className={`${inputClass} mt-1`} value={formValues.endDate} min={formValues.startDate || undefined} onChange={(event) => updateFormValue('endDate', event.target.value)} /></label>
             <label className="text-xs font-semibold text-slate-600">Assignment Type<select className={`${inputClass} mt-1`} value={formValues.assignmentType} onChange={(event) => updateFormValue('assignmentType', event.target.value)}><option>Regular</option><option>Temporary</option></select></label>
             <fieldset className="sm:col-span-2 lg:col-span-3"><legend className="mb-2 text-xs font-semibold text-slate-600">Working Days</legend><div className="flex flex-wrap gap-x-4 gap-y-2">{WEEKDAYS.map((day) => <label key={day} className="flex items-center gap-1.5 text-xs text-slate-600"><input type="checkbox" checked={formValues.workingDays.includes(day)} onChange={() => toggleDay(day)} />{day}</label>)}</div></fieldset>
             <label className="text-xs font-semibold text-slate-600 sm:col-span-2 lg:col-span-3">Notes<textarea rows="3" maxLength="1000" className={`${inputClass} mt-1`} value={formValues.notes} onChange={(event) => updateFormValue('notes', event.target.value)} /></label>
           </div>
-          {conflictLookupError && <p role="alert" className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{conflictLookupError} The server will still validate conflicts before saving.</p>}
-          {potentialConflict && <p role="status" className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">Potential overlapping assignment found. The server will validate all assignments before saving.</p>}
-          {selectedStaff && selectedShift && <section className="mt-4 rounded-xl border border-blue-100 bg-blue-50/60 p-4"><h3 className="mb-2 text-sm font-bold text-slate-800">Assignment Preview</h3><div className="grid gap-2 text-xs text-slate-700 sm:grid-cols-2"><p><strong>Staff:</strong> {selectedStaff.name} ({selectedStaff.staffCode})</p><p><strong>Department:</strong> {selectedStaff.department}</p><p><strong>Position:</strong> {selectedStaff.position}</p><p><strong>Shift:</strong> {selectedShift.name}</p><p><strong>Time:</strong> {selectedShift.startTime}–{selectedShift.endTime} Ethiopian clock</p><p><strong>Working days:</strong> {formValues.workingDays.join(', ') || 'Select days'}</p><p className="sm:col-span-2"><strong>Period:</strong> {formValues.startDate || 'Select start date'} – {formValues.endDate || 'Ongoing'}</p></div></section>}
-          <div className="mt-5 flex justify-end gap-2"><button type="button" className={secondaryButtonClass} onClick={clearForm}>Cancel</button><button type="submit" className={buttonClass} disabled={saving || optionsLoading || !eligibleStaff.length || !shifts.length}>{saving ? 'Saving…' : formAssignment.id ? 'Save Changes' : 'Assign Staff'}</button></div>
+          {conflictLookupLoading && selectedStaff && <p role="status" className="mt-4 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-800">Checking this staff member’s active assignments…</p>}
+          {conflictLookupError && <p role="alert" className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700"><span>{conflictLookupError} Assignment is blocked until conflicts can be checked.</span><button type="button" className="font-semibold underline" onClick={() => setConflictRefreshKey((value) => value + 1)}>Retry check</button></p>}
+          {conflictingAssignments.length > 0 && <div role="alert" className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 text-sm text-amber-900"><p className="font-semibold">Assignment blocked: this schedule overlaps an active shift. Adjust the dates, working days, or shift, or edit/cancel the existing assignment first.</p><ul className="mt-2 list-disc space-y-1 pl-5">{conflictingAssignments.map((item) => <li key={item.id}>{item.shiftName} · {item.startTime || '—'}–{item.endTime || '—'} · {item.startDate} – {item.endDate || 'Ongoing'} · {(item.workingDays || []).join(', ') || 'No working days listed'}</li>)}</ul></div>}
+          {selectedStaff && selectedShift && <section className="mt-4 rounded-xl border border-blue-100 bg-blue-50/60 p-4"><h3 className="mb-2 text-sm font-bold text-slate-800">Assignment Preview</h3><div className="grid gap-2 text-xs text-slate-700 sm:grid-cols-2"><p><strong>Staff:</strong> {selectedStaff.name} ({selectedStaff.staffCode})</p><p><strong>Assigned room:</strong> {selectedStaff.assignedRoom || 'Room not assigned'}</p><p><strong>Role:</strong> {selectedStaff.role}</p><p><strong>Shift:</strong> {selectedShift.name}</p><p><strong>Time:</strong> {formatShiftHours(selectedShift)}</p><p><strong>Working days:</strong> {formValues.workingDays.join(', ') || 'Select days'}</p><p className="sm:col-span-2"><strong>Period:</strong> {formValues.startDate || 'Select start date'} – {formValues.endDate || 'Ongoing'}</p></div></section>}
+          <div className="mt-5 flex justify-end gap-2"><button type="button" className={secondaryButtonClass} onClick={clearForm}>Cancel</button><button type="submit" className={`${buttonClass} disabled:bg-blue-700 disabled:text-white disabled:opacity-80`} disabled={saving || optionsLoading || conflictLookupLoading || Boolean(conflictLookupError) || conflictingAssignments.length > 0 || !eligibleStaff.length || !shifts.length}>{saving ? 'Saving…' : formAssignment.id ? 'Save' : 'Assign Shift'}</button></div>
         </form>
       </div>}
       {details && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="dialog" aria-modal="true" aria-label="Assignment details">
@@ -574,148 +783,635 @@ function AssignStaff() {
   );
 }
 
-function WeeklySchedule() {
-  const { token } = useAuth();
-  const [week, setWeek] = useState(() => {
-    const date = new Date();
-    const offset = (date.getDay() + 6) % 7;
-    date.setDate(date.getDate() - offset);
-    date.setHours(0, 0, 0, 0);
-    return date;
-  });
-  const [department, setDepartment] = useState('All');
-  const [shiftFilter, setShiftFilter] = useState('All');
-  const [assignments, setAssignments] = useState([]);
-  const [scheduleShifts, setScheduleShifts] = useState([]);
-  const [loading, setLoading] = useState(true);
+function ShiftRequests() {
+  const { token, expireSession } = useAuth();
+  const [requests, setRequests] = useState([]);
+  const [summary, setSummary] = useState({ pending: 0, approved: 0, rejected: 0 });
+  const [staffOptions, setStaffOptions] = useState([]);
+  const [requestOptions, setRequestOptions] = useState({ staff: [], assignments: [], shifts: [] });
+  const [requestOptionsLoading, setRequestOptionsLoading] = useState(true);
+  const [filters, setFilters] = useState({ search: '', requestType: 'All', status: 'All', staffId: '' });
+  const [selected, setSelected] = useState(null);
+  const [newRequestOpen, setNewRequestOpen] = useState(false);
+  const [newRequestForm, setNewRequestForm] = useState(newHeadRequestForm);
+  const [newRequestSaving, setNewRequestSaving] = useState(false);
+  const [newRequestError, setNewRequestError] = useState('');
+  const [decisionNote, setDecisionNote] = useState('');
+  const [confirmCoverageGaps, setConfirmCoverageGaps] = useState(false);
+  const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const days = WEEKDAYS.map((name, index) => { const date = new Date(week); date.setDate(date.getDate() + index); return { name, date }; });
-  const weekStart = dateToKey(days[0].date);
-  const weekEnd = dateToKey(days[6].date);
-  const scheduleDepartments = [...new Set(assignments.map((item) => item.department).filter(Boolean))].sort();
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState('');
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const loadRequests = useCallback(async (isActive) => {
+    if (!token) return;
+    setLoading(true);
+    setError('');
+    try {
+      const result = await listShiftRequests(token, filters);
+      if (!isActive()) return;
+      setRequests(result.data || []);
+      setSummary(result.summary || { pending: 0, approved: 0, rejected: 0 });
+      setStaffOptions(result.staffOptions || []);
+    } catch (loadError) {
+      if (!isActive()) return;
+      console.error('Unable to load persisted shift requests:', loadError);
+      if (loadError.status === 401) {
+        expireSession();
+        return;
+      }
+      setError(loadError.message || 'Unable to load shift requests.');
+    } finally {
+      if (isActive()) setLoading(false);
+    }
+  }, [expireSession, filters, token]);
+
+  const loadRequestOptions = useCallback(async (isActive) => {
+    if (!token) return;
+    setRequestOptionsLoading(true);
+    try {
+      const result = await getClinicHeadShiftRequestOptions(token);
+      if (isActive()) setRequestOptions(result.data || { staff: [], assignments: [], shifts: [] });
+    } catch (optionsError) {
+      if (!isActive()) return;
+      console.error('Unable to load active staff and shift options:', optionsError);
+      if (optionsError.status === 401) {
+        expireSession();
+        return;
+      }
+      setError(optionsError.message || 'Unable to load active staff and shift options.');
+    } finally {
+      if (isActive()) setRequestOptionsLoading(false);
+    }
+  }, [expireSession, token]);
+
   useEffect(() => {
     if (!token) return undefined;
     let active = true;
-    setLoading(true);
-    setError('');
-    const load = async () => {
-      try {
-        const [firstPage, shiftResult] = await Promise.all([
-          listShiftAssignments(token, {
-          page: 1, limit: 100, status: 'Active', fromDate: weekStart, toDate: weekEnd,
-          }),
-          getAvailableShifts(token),
-        ]);
-        let allAssignments = firstPage.data || [];
-        for (let currentPage = 2; currentPage <= (firstPage.pagination?.totalPages || 1); currentPage += 1) {
-          const nextPage = await listShiftAssignments(token, {
-            page: currentPage, limit: 100, status: 'Active', fromDate: weekStart, toDate: weekEnd,
-          });
-          allAssignments = allAssignments.concat(nextPage.data || []);
-        }
-        if (active) {
-          setAssignments(allAssignments);
-          setScheduleShifts(shiftResult.data || []);
-        }
-      } catch (loadError) {
-        if (active) setError(loadError.message || 'Unable to load the weekly shift schedule.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    void load();
+    void Promise.resolve().then(() => loadRequests(() => active));
     return () => { active = false; };
-  }, [token, weekStart, weekEnd]);
-  const moveWeek = (amount) => setWeek((date) => { const next = new Date(date); next.setDate(next.getDate() + amount * 7); return next; });
-  return (
-    <div>
-      <PageHeading title="Weekly Shift Schedule" description="Weekly assignment calendar. All time labels use Ethiopian clock notation." action={<button className={secondaryButtonClass} onClick={() => window.print()}><Printer size={16} /> Print Schedule</button>} />
-      <ShiftManagementTabs />
-      <div className={`${panelClass} mb-4 flex flex-wrap items-center gap-2`}>
-        <button className={secondaryButtonClass} onClick={() => moveWeek(-1)}><ArrowLeft size={15} /> Previous Week</button><button className={secondaryButtonClass} onClick={() => { const date = new Date(); date.setDate(date.getDate() - ((date.getDay() + 6) % 7)); date.setHours(0, 0, 0, 0); setWeek(date); }}>Current Week</button><button className={secondaryButtonClass} onClick={() => moveWeek(1)}>Next Week <ArrowRight size={15} /></button>
-        <span className="mx-1 text-sm font-semibold text-slate-700">{days[0].date.toLocaleDateString()} – {days[6].date.toLocaleDateString()}</span>
-        <select className={`${inputClass} ml-auto w-auto`} value={department} onChange={(event) => setDepartment(event.target.value)} aria-label="Filter schedule by department"><option>All</option>{scheduleDepartments.map((item) => <option key={item}>{item}</option>)}</select>
-        <select className={`${inputClass} w-auto`} value={shiftFilter} onChange={(event) => setShiftFilter(event.target.value)} aria-label="Filter schedule by shift"><option>All</option>{scheduleShifts.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
-      </div>
-      {error && <p role="alert" className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
-      {loading && <p className="mb-3 text-sm text-slate-500">Loading schedule…</p>}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-7">{days.map((day) => {
-        const dayAssignments = assignments.filter((item) => item.status === 'Active' && item.workingDays.includes(day.name) && item.startDate <= dateToKey(day.date) && (!item.endDate || item.endDate >= dateToKey(day.date)) && (department === 'All' || item.department === department) && (shiftFilter === 'All' || item.shiftId === shiftFilter));
-        return <section className={`${panelClass} min-h-44 p-3`} key={day.name}><h2 className="mb-3 border-b border-slate-100 pb-2 text-sm font-bold text-slate-800">{day.name}<span className="ml-2 font-normal text-slate-500">{day.date.getDate()}</span></h2><div className="space-y-2">{dayAssignments.map((item) => {
-          return <article key={`${day.name}-${item.id}`} className="rounded-lg border border-blue-100 bg-blue-50/60 p-2"><p className="text-xs font-bold text-slate-800">{item.staffName || item.staffId}</p><p className="mt-1 text-[10px] text-slate-600">{item.department}</p><p className="mt-1 text-[10px] font-semibold text-blue-800">{item.shiftName}</p><p className="text-[10px] text-slate-500">{item.startTime}–{item.endTime} Ethiopian clock</p></article>;
-        })}{!dayAssignments.length && <p className="py-4 text-center text-xs text-slate-400">No assignments</p>}</div></section>;
-      })}</div>
-    </div>
-  );
-}
-const dateToKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  }, [filters, loadRequests, refreshKey, token]);
 
-function ShiftRequests() {
-  const { requests, staff, shifts, assignments, decideRequest } = useShiftManagement();
-  const [selected, setSelected] = useState(null);
-  const [notice, setNotice] = useState('');
-  const act = (request, decision) => {
-    const assignment = assignments.find((item) => item.id === request.assignmentId);
-    if (decision === 'Approved' && assignment) {
-      const requestedShift = shifts.find((item) => item.id === request.requestedShiftId);
-      const conflict = assignments.some((item) => item.id !== assignment.id && item.staffId === request.staffId && item.status === 'Active' &&
-        (!item.endDate || item.endDate >= request.effectiveDate) &&
-        item.workingDays.some((day) => assignment.workingDays.includes(day)) &&
-        shiftTimesOverlap(shifts.find((shift) => shift.id === item.shiftId), requestedShift));
-      if (conflict) { setNotice('This request conflicts with another active assignment and cannot be approved.'); return; }
+  useEffect(() => {
+    if (!token) return undefined;
+    let active = true;
+    void Promise.resolve().then(() => loadRequestOptions(() => active));
+    return () => { active = false; };
+  }, [loadRequestOptions, refreshKey, token]);
+
+  useEffect(() => {
+    if (!token) return undefined;
+    const socket = io('/', { path: '/socket.io', auth: { token } });
+    const refreshRequests = () => setRefreshKey((value) => value + 1);
+    socket.on('clinic:shift-request-updated', refreshRequests);
+    socket.on('clinic:shift-assignment-updated', refreshRequests);
+    return () => {
+      socket.off('clinic:shift-request-updated', refreshRequests);
+      socket.off('clinic:shift-assignment-updated', refreshRequests);
+      socket.disconnect();
+    };
+  }, [token]);
+
+  const showDetails = (request) => {
+    setSelected(request);
+    setDecisionNote('');
+    setConfirmCoverageGaps(false);
+    setError('');
+    setNotice('');
+  };
+
+  const act = async (
+    request,
+    decision,
+    note = decisionNote,
+    coverageConfirmation = confirmCoverageGaps
+  ) => {
+    setSaving(`${request.id}:${decision}`);
+    setError('');
+    setNotice('');
+    try {
+      const result = await decideShiftRequest(token, request.id, decision, {
+        decisionNote: note,
+        confirmCoverageGaps: coverageConfirmation,
+      });
+      setNotice(result.message || `Request ${request.requestNumber} ${decision.toLowerCase()}.`);
+      setSelected(null);
+      setRefreshKey((value) => value + 1);
+    } catch (decisionError) {
+      console.error(`Unable to ${decision.toLowerCase()} shift request:`, decisionError);
+      if (decisionError.status === 401) {
+        expireSession();
+        return;
+      }
+      setError(decisionError.message || 'Unable to update shift request.');
+      if (decisionError.checks) {
+        setSelected({ ...request, checks: decisionError.checks });
+        setConfirmCoverageGaps(false);
+      }
+    } finally {
+      setSaving('');
     }
-    decideRequest(request.id, decision);
-    setNotice(`Request ${request.id} ${decision.toLowerCase()}.`);
-    setSelected(null);
   };
-  return (
-    <div>
-      <PageHeading title="Shift Change / Swap Requests" description="Review staff requests. Assignments change only after approval." />
-      <ShiftManagementTabs />
-      {notice && <p role="status" className="mb-3 rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-700">{notice}</p>}
-      <TableWrapper><TableHead><Th>Request ID</Th><Th>Staff Name</Th><Th>Current Shift</Th><Th>Requested Shift</Th><Th>Request Date</Th><Th>Effective Date</Th><Th>Reason</Th><Th>Status</Th><Th>Actions</Th></TableHead><tbody>{requests.length ? requests.map((request) => <tr key={request.id} className="hover:bg-slate-50/70"><Td>{request.id}</Td><Td className="font-semibold">{getStaff(staff, request.staffId)?.name}</Td><Td>{getShiftName(shifts, request.currentShiftId)}</Td><Td>{getShiftName(shifts, request.requestedShiftId)}</Td><Td>{request.requestDate}</Td><Td>{request.effectiveDate}</Td><Td className="max-w-48 truncate">{request.reason}</Td><Td><StatusBadge status={request.status} /></Td><Td><div className="flex gap-2"><button className="text-xs font-semibold text-blue-700" onClick={() => setSelected(request)}>View Details</button>{request.status === 'Pending' && <><button className="text-xs font-semibold text-emerald-700" onClick={() => act(request, 'Approved')}>Approve</button><button className="text-xs font-semibold text-rose-600" onClick={() => act(request, 'Rejected')}>Reject</button></>}</div></Td></tr>) : <TableEmpty message="There are no shift change requests." />}</tbody></TableWrapper>
-      {selected && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="dialog" aria-modal="true" aria-label="Shift request details"><div className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl"><div className="flex justify-between"><h2 className="text-lg font-bold text-slate-900">Request {selected.id}</h2><button aria-label="Close details" onClick={() => setSelected(null)}><X size={20} /></button></div><dl className="mt-4 grid grid-cols-2 gap-3 text-sm">{[['Staff', getStaff(staff, selected.staffId)?.name], ['Current shift', getShiftName(shifts, selected.currentShiftId)], ['Requested shift', getShiftName(shifts, selected.requestedShiftId)], ['Request date', selected.requestDate], ['Effective date', selected.effectiveDate], ['Reason', selected.reason], ['Status', selected.status]].map(([label, value]) => <div key={label}><dt className="text-xs text-slate-500">{label}</dt><dd className="mt-1 font-medium text-slate-800">{value}</dd></div>)}</dl><div className="mt-5 flex justify-end gap-2"><button className={secondaryButtonClass} onClick={() => setSelected(null)}>Close</button>{selected.status === 'Pending' && <><button className={buttonClass} onClick={() => act(selected, 'Approved')}>Approve</button><button className={secondaryButtonClass} onClick={() => act(selected, 'Rejected')}>Reject</button></>}</div></div></div>}
-    </div>
-  );
-}
 
-function ShiftCoverage() {
-  const { shifts, assignments, requirements, setRequirement } = useShiftManagement();
-  const getCoverage = (department, shift) => {
-    const key = `${department}|${shift.id}`;
-    const required = Number(requirements[key] ?? 0);
-    const assigned = assignments.filter((item) => item.status === 'Active' && item.department === department && item.shiftId === shift.id).length;
-    const configured = Object.prototype.hasOwnProperty.call(requirements, key);
-    const status = !configured ? 'Not Configured' : assigned < required ? 'Understaffed' : assigned > required ? 'Overstaffed' : 'Fully Covered';
-    return { key, required, assigned, available: Math.max(0, assigned - required), status };
+  const shiftDetails = (shift) => (
+    <span>
+      {shift?.name || '—'}
+      <span className="block text-xs font-normal text-slate-500">
+        {shift?.startTime || '—'}–{shift?.endTime || '—'}
+      </span>
+    </span>
+  );
+  const statusTone = (status) => status === 'Approved'
+    ? 'bg-emerald-100 text-emerald-800'
+    : status === 'Rejected'
+      ? 'bg-rose-100 text-rose-800'
+      : status === 'Pending'
+        ? 'bg-amber-100 text-amber-800'
+        : 'bg-slate-100 text-slate-600';
+  const selectedConflicts = selected?.checks?.conflicts || [];
+  const selectedCoverageGaps = selected?.checks?.coverageGaps || [];
+  const approveFromList = (request) => {
+    if (request.checks?.coverageGaps?.length) {
+      showDetails(request);
+      return;
+    }
+    void act(request, 'Approved', '', false);
   };
+  const selectedRequestStaff = requestOptions.staff.find((staff) => staff.id === newRequestForm.requesterUserId);
+  const staffAssignments = requestOptions.assignments.filter(
+    (assignment) => assignment.staffId === newRequestForm.requesterUserId
+  );
+  const currentAssignment = staffAssignments.find(
+    (assignment) => assignment.id === newRequestForm.currentAssignmentId
+  );
+  const swapAssignment = requestOptions.assignments.find(
+    (assignment) => assignment.id === newRequestForm.swapPartnerAssignmentId
+  );
+  const requestedShift = newRequestForm.requestType === 'Shift Swap'
+    ? swapAssignment?.shift
+    : requestOptions.shifts.find((shift) => shift.id === newRequestForm.requestedShiftId);
+
+  const updateNewRequestForm = (key, value) => {
+    setNewRequestForm((current) => ({ ...current, [key]: value }));
+  };
+  const openNewRequest = () => {
+    setNewRequestError('');
+    setNewRequestForm(newHeadRequestForm());
+    setNewRequestOpen(true);
+  };
+  const selectRequestingStaff = (staffId) => {
+    const firstAssignment = requestOptions.assignments.find((assignment) => assignment.staffId === staffId);
+    const today = localDateKey();
+    setNewRequestForm((current) => ({
+      ...current,
+      requesterUserId: staffId,
+      currentAssignmentId: firstAssignment?.id || '',
+      requestedShiftId: '',
+      swapPartnerAssignmentId: '',
+      effectiveDate: firstAssignment?.startDate && firstAssignment.startDate > today
+        ? firstAssignment.startDate
+        : today,
+      endDate: '',
+      workingDays: firstAssignment?.workingDays || [],
+    }));
+  };
+  const selectCurrentAssignment = (assignmentId) => {
+    const assignment = staffAssignments.find((item) => item.id === assignmentId);
+    const today = localDateKey();
+    setNewRequestForm((current) => ({
+      ...current,
+      currentAssignmentId: assignmentId,
+      effectiveDate: assignment?.startDate && assignment.startDate > today
+        ? assignment.startDate
+        : today,
+      endDate: '',
+      workingDays: assignment?.workingDays || [],
+    }));
+  };
+  const toggleRequestWorkingDay = (day) => {
+    setNewRequestForm((current) => ({
+      ...current,
+      workingDays: current.workingDays.includes(day)
+        ? current.workingDays.filter((item) => item !== day)
+        : [...current.workingDays, day],
+    }));
+  };
+  const submitNewRequest = async (event) => {
+    event.preventDefault();
+    if (!selectedRequestStaff || !currentAssignment) {
+      setNewRequestError('Select an active staff member with an active shift assignment.');
+      return;
+    }
+    if (!newRequestForm.workingDays.length) {
+      setNewRequestError('Select at least one working day.');
+      return;
+    }
+    if (!newRequestForm.effectiveDate) {
+      setNewRequestError('Select a start date.');
+      return;
+    }
+    if (newRequestForm.endDate && newRequestForm.endDate < newRequestForm.effectiveDate) {
+      setNewRequestError('End date must be on or after the start date.');
+      return;
+    }
+    if (newRequestForm.requestType === 'Shift Change' && !newRequestForm.requestedShiftId) {
+      setNewRequestError('Select a requested shift.');
+      return;
+    }
+    if (newRequestForm.requestType === 'Shift Swap' && !swapAssignment) {
+      setNewRequestError('Select an active swap partner assignment.');
+      return;
+    }
+    setNewRequestSaving(true);
+    setNewRequestError('');
+    setError('');
+    setNotice('');
+    try {
+      const result = await createClinicHeadShiftRequest(token, {
+        requestType: newRequestForm.requestType,
+        requesterUserId: newRequestForm.requesterUserId,
+        currentAssignmentId: newRequestForm.currentAssignmentId,
+        requestedShiftId: requestedShift?.id || '',
+        swapPartnerAssignmentId: newRequestForm.requestType === 'Shift Swap'
+          ? newRequestForm.swapPartnerAssignmentId
+          : undefined,
+        effectiveDate: newRequestForm.effectiveDate,
+        endDate: newRequestForm.endDate || null,
+        workingDays: newRequestForm.workingDays,
+        reason: newRequestForm.reason,
+      });
+      setNewRequestOpen(false);
+      setNotice(result.message || 'New shift request submitted.');
+      setSelected(result.data || null);
+      setDecisionNote('');
+      setConfirmCoverageGaps(false);
+      setRefreshKey((value) => value + 1);
+    } catch (requestError) {
+      console.error('Unable to create Clinic Head shift request:', requestError);
+      if (requestError.status === 401) {
+        expireSession();
+        return;
+      }
+      setNewRequestError(requestError.message || 'Unable to save the shift request.');
+    } finally {
+      setNewRequestSaving(false);
+    }
+  };
+
   return (
     <div>
-      <PageHeading title="Shift Coverage Monitoring" description="Set staffing requirements by department and shift; no requirements are assumed." />
+      <PageHeading
+        title="Shift Change / Swap Requests"
+        description="Review persisted staff requests, check schedule conflicts and room coverage, then record a decision."
+        action={<div className="flex flex-wrap gap-2"><button type="button" className={buttonClass} disabled={requestOptionsLoading} onClick={openNewRequest}><Plus size={16} />New Request</button><button type="button" className={secondaryButtonClass} disabled={loading} onClick={() => setRefreshKey((value) => value + 1)}><RefreshCw size={15} className={loading ? 'animate-spin' : ''} />Refresh</button></div>}
+      />
       <ShiftManagementTabs />
-      <p className="mb-3 rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-xs text-blue-800">Required staffing starts unconfigured. Enter clinic-approved values; available staff is the surplus above that requirement.</p>
-      <TableWrapper><TableHead><Th>Department</Th><Th>Shift</Th><Th>Required Staff (configurable)</Th><Th>Assigned Staff</Th><Th>Available Staff</Th><Th>Coverage Status</Th></TableHead><tbody>{DEPARTMENTS.flatMap((department) => shifts.filter((shift) => shift.status === 'Active').map((shift) => {
-        const item = getCoverage(department, shift);
-        return <tr key={item.key}><Td className="font-medium">{department}</Td><Td>{shift.name}<p className="mt-0.5 text-[10px] text-slate-500">{getShiftTime(shift)}</p></Td><Td><input aria-label={`Required staff for ${department} ${shift.name}`} type="number" min="0" className="w-24 rounded-md border border-slate-200 px-2 py-1.5" value={item.required} onChange={(event) => setRequirement(item.key, Number(event.target.value))} /></Td><Td>{item.assigned}</Td><Td>{item.available}</Td><Td><StatusBadge status={item.status} /></Td></tr>;
-      }))}</tbody></TableWrapper>
+      {notice && <p role="status" className="mb-3 flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800"><CheckCircle2 size={16} />{notice}</p>}
+      {error && <p role="alert" className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
+      <div className="mb-4 grid gap-3 sm:grid-cols-3">
+        {[
+          ['Pending', summary.pending ?? 0],
+          ['Approved', summary.approved ?? 0],
+          ['Rejected', summary.rejected ?? 0],
+        ].map(([label, value]) => (
+          <article key={label} className={`${panelClass} p-4`}>
+            <p className="text-xs font-semibold text-slate-500">{label} requests</p>
+            <p className="mt-1 text-2xl font-bold text-slate-900">{value}</p>
+          </article>
+        ))}
+      </div>
+      <section className={`${panelClass} mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4`}>
+        <label className="relative sm:col-span-2 lg:col-span-1">
+          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input className={`${inputClass} pl-9`} aria-label="Search shift requests" placeholder="Search staff, request, reason" value={filters.search} onChange={(event) => setFilters((current) => ({ ...current, search: event.target.value }))} />
+        </label>
+        <label className="flex items-center gap-2 text-xs font-semibold text-slate-600"><Filter size={15} />Request type
+          <select className={inputClass} value={filters.requestType} onChange={(event) => setFilters((current) => ({ ...current, requestType: event.target.value }))}><option>All</option><option>Shift Change</option><option>Shift Swap</option></select>
+        </label>
+        <label className="text-xs font-semibold text-slate-600">Status
+          <select className={`${inputClass} mt-1`} value={filters.status} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value }))}><option>All</option><option>Pending</option><option>Approved</option><option>Rejected</option></select>
+        </label>
+        <label className="text-xs font-semibold text-slate-600">Staff member
+          <select className={`${inputClass} mt-1`} value={filters.staffId} onChange={(event) => setFilters((current) => ({ ...current, staffId: event.target.value }))}><option value="">All staff</option>{staffOptions.map((staff) => <option key={staff.id} value={staff.id}>{staff.name}</option>)}</select>
+        </label>
+      </section>
+      <TableWrapper>
+        <TableHead><Th>Request</Th><Th>Requesting Staff</Th><Th>Current Shift</Th><Th>Requested Shift</Th><Th>Dates / Working Days</Th><Th>Reason</Th><Th>Status</Th><Th>Checks</Th><Th>Actions</Th></TableHead>
+        <tbody>
+          {loading ? <TableEmpty colSpan={9} message="Loading shift requests…" /> : requests.length ? requests.map((request) => (
+            <tr key={request.id} className="hover:bg-slate-50/70">
+              <Td><p className="font-semibold">{request.requestNumber}</p><p className="text-xs text-slate-500">{request.requestType}</p></Td>
+              <Td><p className="font-semibold">{request.requester?.name || '—'}</p><p className="text-xs text-slate-500">{request.requester?.role || '—'} · {request.requester?.assignedRoom || 'Room not assigned'}</p>{request.swapPartner && <p className="mt-1 text-xs text-slate-500">Swap: {request.swapPartner.name}</p>}</Td>
+              <Td>{shiftDetails(request.currentShift)}</Td>
+              <Td>{shiftDetails(request.requestedShift)}</Td>
+              <Td>{request.effectiveDate || '—'} – {request.endDate || 'Ongoing'}<p className="mt-1 text-xs text-slate-500">{request.workingDays.join(', ') || '—'}</p></Td>
+              <Td className="max-w-48"><span className="line-clamp-2">{request.reason}</span></Td>
+              <Td><span className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold ${statusTone(request.status)}`}>{request.status}</span></Td>
+              <Td>{request.checks?.conflicts?.length ? <span className="text-xs font-semibold text-rose-700">Conflict</span> : request.checks?.coverageGaps?.length ? <span className="text-xs font-semibold text-amber-700">Coverage warning</span> : <span className="text-xs text-emerald-700">Clear</span>}</Td>
+              <Td><div className="flex flex-wrap items-center gap-2"><button type="button" className="text-xs font-semibold text-blue-700 hover:underline" onClick={() => showDetails(request)}>View details</button>{request.status === 'Pending' && <><button type="button" className="text-xs font-semibold text-rose-700 hover:underline disabled:cursor-not-allowed disabled:opacity-50" onClick={() => void act(request, 'Rejected', '', false)} disabled={Boolean(saving)}>Reject</button><button type="button" className="text-xs font-semibold text-emerald-700 hover:underline disabled:cursor-not-allowed disabled:opacity-50" onClick={() => approveFromList(request)} disabled={Boolean(saving) || Boolean(request.checks?.conflicts?.length)}>Approve</button></>}</div></Td>
+            </tr>
+          )) : <TableEmpty colSpan={9} message="No shift requests match the selected filters." />}
+        </tbody>
+      </TableWrapper>
+
+      {newRequestOpen && (
+        <div className="fixed bottom-0 left-0 right-0 top-16 z-40 flex items-center justify-center bg-slate-950/40 p-3 lg:left-64 sm:p-5" role="dialog" aria-modal="true" aria-labelledby="new-shift-request-title">
+          <section className="max-h-full w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl sm:p-6">
+            <header className="mb-5 flex items-start justify-between gap-3">
+              <div><h2 id="new-shift-request-title" className="text-lg font-bold text-slate-900">New Swap / Change Request</h2><p className="mt-1 text-sm text-slate-500">Create a request on behalf of an active clinic staff member.</p></div>
+              <button type="button" aria-label="Close new request" onClick={() => setNewRequestOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={20} /></button>
+            </header>
+            {newRequestError && <p role="alert" className="mb-4 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{newRequestError}</p>}
+            {requestOptionsLoading && <p className="mb-4 text-sm text-slate-500">Loading active staff and shift options…</p>}
+            <form onSubmit={submitNewRequest} className="space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="text-xs font-semibold text-slate-600">Request Type
+                  <select className={`${inputClass} mt-1`} value={newRequestForm.requestType} onChange={(event) => updateNewRequestForm('requestType', event.target.value)}>
+                    <option>Shift Change</option><option>Shift Swap</option>
+                  </select>
+                </label>
+                <label className="text-xs font-semibold text-slate-600">Requesting Staff
+                  <select className={`${inputClass} mt-1`} value={newRequestForm.requesterUserId} onChange={(event) => selectRequestingStaff(event.target.value)} required>
+                    <option value="">Choose active staff</option>
+                    {requestOptions.staff.map((staff) => <option key={staff.id} value={staff.id}>{staff.name} · {staff.role} · {staff.assignedRoom || 'Room not assigned'}</option>)}
+                  </select>
+                </label>
+                <label className="text-xs font-semibold text-slate-600">Staff ID
+                  <input className={`${inputClass} mt-1 bg-slate-50`} value={selectedRequestStaff?.id || '—'} readOnly />
+                </label>
+                <label className="text-xs font-semibold text-slate-600">Staff Name
+                  <input className={`${inputClass} mt-1 bg-slate-50`} value={selectedRequestStaff?.name || '—'} readOnly />
+                </label>
+                <label className="text-xs font-semibold text-slate-600">Role
+                  <input className={`${inputClass} mt-1 bg-slate-50`} value={selectedRequestStaff?.role || '—'} readOnly />
+                </label>
+                <label className="text-xs font-semibold text-slate-600">Assigned Room
+                  <input className={`${inputClass} mt-1 bg-slate-50`} value={currentAssignment?.assignedRoom || selectedRequestStaff?.assignedRoom || 'Room not assigned'} readOnly />
+                </label>
+                <label className="text-xs font-semibold text-slate-600 sm:col-span-2">Current Shift Assignment
+                  <select className={`${inputClass} mt-1`} value={newRequestForm.currentAssignmentId} onChange={(event) => selectCurrentAssignment(event.target.value)} required disabled={!staffAssignments.length}>
+                    <option value="">Choose current assignment</option>
+                    {staffAssignments.map((assignment) => <option key={assignment.id} value={assignment.id}>{assignment.shift?.name || 'Shift'} · {assignment.shift?.startTime || '—'}–{assignment.shift?.endTime || '—'} · {assignment.startDate || '—'} to {assignment.endDate || 'Ongoing'}</option>)}
+                  </select>
+                </label>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs sm:col-span-2">
+                  <p className="font-semibold text-slate-600">Current Shift Details</p>
+                  <p className="mt-1 text-sm text-slate-800">{currentAssignment?.shift?.name || '—'} · {currentAssignment?.shift?.startTime || '—'}–{currentAssignment?.shift?.endTime || '—'}</p>
+                  <p className="mt-1 text-slate-500">Working days: {currentAssignment?.workingDays?.join(', ') || '—'}</p>
+                </div>
+                {newRequestForm.requestType === 'Shift Swap' ? (
+                  <label className="text-xs font-semibold text-slate-600 sm:col-span-2">Swap Partner
+                    <select className={`${inputClass} mt-1`} value={newRequestForm.swapPartnerAssignmentId} onChange={(event) => updateNewRequestForm('swapPartnerAssignmentId', event.target.value)} required>
+                      <option value="">Choose staff and current shift</option>
+                      {requestOptions.assignments.filter((assignment) => assignment.staffId !== newRequestForm.requesterUserId).map((assignment) => <option key={assignment.id} value={assignment.id}>{assignment.staffName} · {assignment.role} · {assignment.assignedRoom || 'Room not assigned'} · {assignment.shift?.name || 'Shift'} ({assignment.shift?.startTime || '—'}–{assignment.shift?.endTime || '—'})</option>)}
+                    </select>
+                  </label>
+                ) : (
+                  <label className="text-xs font-semibold text-slate-600 sm:col-span-2">Requested Shift
+                    <select className={`${inputClass} mt-1`} value={newRequestForm.requestedShiftId} onChange={(event) => updateNewRequestForm('requestedShiftId', event.target.value)} required>
+                      <option value="">Choose active shift</option>
+                      {requestOptions.shifts.map((shift) => <option key={shift.id} value={shift.id}>{shift.name} · {shift.startTime || '—'}–{shift.endTime || '—'} · {shift.workingDays?.join(', ') || 'Days not set'}</option>)}
+                    </select>
+                  </label>
+                )}
+                <div className="rounded-lg border border-blue-100 bg-blue-50 p-3 text-xs sm:col-span-2">
+                  <p className="font-semibold text-blue-800">Requested Shift Hours</p>
+                  <p className="mt-1 text-sm text-blue-900">{requestedShift?.name || '—'} · {requestedShift?.startTime || '—'}–{requestedShift?.endTime || '—'}</p>
+                  <p className="mt-1 text-blue-700">Scheduled days: {requestedShift?.workingDays?.join(', ') || '—'}</p>
+                </div>
+                <label className="text-xs font-semibold text-slate-600">Start Date
+                  <input type="date" className={`${inputClass} mt-1`} value={newRequestForm.effectiveDate} onChange={(event) => updateNewRequestForm('effectiveDate', event.target.value)} required />
+                </label>
+                <label className="text-xs font-semibold text-slate-600">End Date (optional)
+                  <input type="date" min={newRequestForm.effectiveDate || undefined} className={`${inputClass} mt-1`} value={newRequestForm.endDate} onChange={(event) => updateNewRequestForm('endDate', event.target.value)} />
+                </label>
+              </div>
+              <fieldset>
+                <legend className="mb-2 text-xs font-semibold text-slate-600">Working Days</legend>
+                <div className="flex flex-wrap gap-2">
+                  {WEEKDAYS.map((day) => <label key={day} className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium ${newRequestForm.workingDays.includes(day) ? 'border-blue-300 bg-blue-50 text-blue-800' : 'border-slate-200 text-slate-600'}`}><input type="checkbox" checked={newRequestForm.workingDays.includes(day)} onChange={() => toggleRequestWorkingDay(day)} />{day}</label>)}
+                </div>
+              </fieldset>
+              <label className="block text-xs font-semibold text-slate-600">Reason
+                <textarea className={`${inputClass} mt-1`} rows="3" maxLength="1000" value={newRequestForm.reason} onChange={(event) => updateNewRequestForm('reason', event.target.value)} required />
+              </label>
+              <footer className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4">
+                <button type="button" className={secondaryButtonClass} onClick={() => setNewRequestOpen(false)} disabled={newRequestSaving}>Cancel</button>
+                <button type="submit" className={buttonClass} disabled={newRequestSaving || requestOptionsLoading}>{newRequestSaving ? 'Saving…' : 'Submit Request'}</button>
+              </footer>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {selected && (
+        <div className="fixed bottom-0 left-0 right-0 top-16 z-40 flex items-center justify-center bg-slate-950/40 p-3 lg:left-64 sm:p-5" role="dialog" aria-modal="true" aria-label="Shift request details">
+          <section className="max-h-full w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl sm:p-6">
+            <header className="mb-4 flex items-start justify-between gap-3">
+              <div><p className="text-xs font-bold uppercase tracking-wide text-blue-700">{selected.requestType}</p><h2 className="mt-1 text-lg font-bold text-slate-900">{selected.requestNumber}</h2></div>
+              <button type="button" aria-label="Close details" onClick={() => setSelected(null)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={20} /></button>
+            </header>
+            <dl className="grid gap-3 text-sm sm:grid-cols-2">
+              <div><dt className="text-xs font-semibold text-slate-500">Requesting Staff</dt><dd className="mt-1 font-medium text-slate-800">{selected.requester?.name || '—'} · {selected.requester?.role || '—'}</dd><dd className="text-xs text-slate-500">{selected.requester?.assignedRoom || 'Room not assigned'}</dd></div>
+              {selected.swapPartner && <div><dt className="text-xs font-semibold text-slate-500">Swap Partner</dt><dd className="mt-1 font-medium text-slate-800">{selected.swapPartner.name} · {selected.swapPartner.role}</dd><dd className="text-xs text-slate-500">{selected.swapPartner.assignedRoom || 'Room not assigned'}</dd></div>}
+              <div><dt className="text-xs font-semibold text-slate-500">Current Shift</dt><dd className="mt-1 font-medium text-slate-800">{selected.currentShift?.name || '—'} · {selected.currentShift?.startTime || '—'}–{selected.currentShift?.endTime || '—'}</dd><dd className="text-xs text-slate-500">{selected.currentShift?.workingDays?.join(', ') || 'Scheduled days not set'}</dd></div>
+              <div><dt className="text-xs font-semibold text-slate-500">Requested Shift</dt><dd className="mt-1 font-medium text-slate-800">{selected.requestedShift?.name || '—'} · {selected.requestedShift?.startTime || '—'}–{selected.requestedShift?.endTime || '—'}</dd><dd className="text-xs text-slate-500">{selected.requestedShift?.workingDays?.join(', ') || 'Scheduled days not set'}</dd></div>
+              <div><dt className="text-xs font-semibold text-slate-500">Effective Period</dt><dd className="mt-1 text-slate-800">{selected.effectiveDate || '—'} – {selected.endDate || 'Ongoing'}</dd><dd className="text-xs text-slate-500">Working days: {selected.workingDays.join(', ') || '—'}</dd></div>
+              <div><dt className="text-xs font-semibold text-slate-500">Status</dt><dd className="mt-1"><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusTone(selected.status)}`}>{selected.status}</span></dd></div>
+              <div className="sm:col-span-2"><dt className="text-xs font-semibold text-slate-500">Reason</dt><dd className="mt-1 whitespace-pre-wrap text-slate-800">{selected.reason}</dd></div>
+              {selected.decisionNote && <div className="sm:col-span-2"><dt className="text-xs font-semibold text-slate-500">Decision Note</dt><dd className="mt-1 text-slate-800">{selected.decisionNote}</dd></div>}
+            </dl>
+            {selectedConflicts.length > 0 && <div role="alert" className="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800"><p className="flex items-center gap-2 font-semibold"><AlertTriangle size={16} />Schedule conflicts must be resolved before approval.</p><ul className="mt-2 list-disc space-y-1 pl-5">{selectedConflicts.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>}
+            {selectedCoverageGaps.length > 0 && <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p className="flex items-center gap-2 font-semibold"><AlertTriangle size={16} />Potential room coverage gap</p><ul className="mt-2 list-disc space-y-1 pl-5">{selectedCoverageGaps.map((item, index) => <li key={`${index}-${item.message}`}>{item.message}</li>)}</ul>{selected.status === 'Pending' && <label className="mt-3 flex items-start gap-2 text-xs font-medium"><input type="checkbox" className="mt-0.5" checked={confirmCoverageGaps} onChange={(event) => setConfirmCoverageGaps(event.target.checked)} />I reviewed this coverage warning and confirm that the Clinic Head may proceed.</label>}</div>}
+            {selected.status === 'Pending' && <label className="mt-4 block text-xs font-semibold text-slate-600">Decision Note (optional)<textarea className={`${inputClass} mt-1`} rows="2" maxLength="1000" value={decisionNote} onChange={(event) => setDecisionNote(event.target.value)} /></label>}
+            <footer className="mt-5 flex flex-wrap justify-end gap-2">
+              <button type="button" className={secondaryButtonClass} onClick={() => setSelected(null)} disabled={Boolean(saving)}>Close</button>
+              {selected.status === 'Pending' && <>
+                <button type="button" className="inline-flex items-center justify-center rounded-lg border border-rose-200 bg-white px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50" onClick={() => act(selected, 'Rejected')} disabled={Boolean(saving)}>{saving.endsWith(':Rejected') ? 'Rejecting…' : 'Reject'}</button>
+                <button type="button" className={buttonClass} onClick={() => act(selected, 'Approved')} disabled={Boolean(saving) || selectedConflicts.length > 0 || (selectedCoverageGaps.length > 0 && !confirmCoverageGaps)}>{saving.endsWith(':Approved') ? 'Approving…' : 'Approve'}</button>
+              </>}
+            </footer>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
 
 function ShiftHistory() {
-  const { history, staff, shifts } = useShiftManagement();
-  const [query, setQuery] = useState('');
-  const filtered = history.filter((entry) => `${getStaff(staff, entry.staffId)?.name || ''} ${entry.reason}`.toLowerCase().includes(query.toLowerCase()));
+  const { token } = useAuth();
+  const [historyRows, setHistoryRows] = useState([]);
+  const [filters, setFilters] = useState({
+    search: '',
+    staffId: '',
+    action: 'All',
+    shiftId: '',
+    status: 'All',
+    date: '',
+  });
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [todayKey] = useState(() => {
+    const today = new Date();
+    return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  });
+
+  useEffect(() => {
+    if (!token) return undefined;
+    let active = true;
+    listShiftManagementHistory(token)
+      .then((result) => {
+        if (!active) return;
+        setHistoryRows(Array.isArray(result.data) ? result.data : []);
+      })
+      .catch((loadError) => {
+        if (active) setError(loadError.message || 'Unable to load shift history.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [token, refreshKey]);
+
+  useEffect(() => {
+    if (!token) return undefined;
+    const socket = io('/', { path: '/socket.io', auth: { token } });
+    const refreshHistory = () => setRefreshKey((value) => value + 1);
+    socket.on('clinic:shift-updated', refreshHistory);
+    socket.on('clinic:shift-assignment-updated', refreshHistory);
+    socket.on('clinic:shift-request-updated', refreshHistory);
+    return () => {
+      socket.off('clinic:shift-updated', refreshHistory);
+      socket.off('clinic:shift-assignment-updated', refreshHistory);
+      socket.off('clinic:shift-request-updated', refreshHistory);
+      socket.disconnect();
+    };
+  }, [token]);
+
+  const refreshHistory = () => {
+    setLoading(true);
+    setError('');
+    setRefreshKey((value) => value + 1);
+  };
+  const localDayKey = (value) => {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return '';
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  };
+  const staffOptionsById = new Map();
+  const shiftOptionsById = new Map();
+  historyRows.forEach((entry) => {
+    [entry.staff, entry.previousStaff, entry.swapPartner].filter(Boolean).forEach((staff) => {
+      if (staff.id) staffOptionsById.set(staff.id, staff);
+    });
+    [entry.shift, entry.currentShift, entry.requestedShift].filter(Boolean).forEach((shift) => {
+      if (shift.id) shiftOptionsById.set(shift.id, shift);
+    });
+  });
+  const staffOptions = [...staffOptionsById.values()].sort((first, second) => first.name.localeCompare(second.name));
+  const shiftOptions = [...shiftOptionsById.values()].sort((first, second) => first.name.localeCompare(second.name));
+  const normalizedQuery = filters.search.trim().toLowerCase();
+  const filtered = historyRows.filter((entry) => {
+    const staffIds = [entry.staff?.id, entry.previousStaff?.id, entry.swapPartner?.id].filter(Boolean);
+    const shiftIds = [entry.shift?.id, entry.currentShift?.id, entry.requestedShift?.id].filter(Boolean);
+    const searchValues = [
+      entry.action,
+      entry.status,
+      entry.timestamp,
+      entry.staff?.name,
+      entry.staff?.role,
+      entry.staff?.assignedRoom,
+      entry.previousStaff?.name,
+      entry.previousStaff?.role,
+      entry.swapPartner?.name,
+      entry.swapPartner?.role,
+      entry.swapPartner?.assignedRoom,
+      entry.shift?.name,
+      entry.currentShift?.name,
+      entry.requestedShift?.name,
+      entry.shift?.startTime,
+      entry.shift?.endTime,
+      entry.startDate,
+      entry.endDate,
+      ...(entry.workingDays || []),
+      entry.actor?.name,
+      entry.actor?.role,
+      entry.reason,
+      entry.note,
+      entry.requestNumber,
+    ];
+    return (!normalizedQuery || searchValues.some((value) => String(value || '').toLowerCase().includes(normalizedQuery)))
+      && (!filters.staffId || staffIds.includes(filters.staffId))
+      && (filters.action === 'All' || entry.action === filters.action)
+      && (!filters.shiftId || shiftIds.includes(filters.shiftId))
+      && (filters.status === 'All' || entry.status === filters.status)
+      && (!filters.date || localDayKey(entry.timestamp) === filters.date);
+  });
+  const summary = [
+    ['Total logged events', historyRows.length],
+    ['Shift assignments / reassignments', historyRows.filter((entry) => ['Shift Assigned', 'Shift Reassigned'].includes(entry.action)).length],
+    ['Approved / rejected requests', historyRows.filter((entry) => /^(Swap|Shift Change) (Approved|Rejected)$/.test(entry.action)).length],
+    ["Today's updates", historyRows.filter((entry) => localDayKey(entry.timestamp) === todayKey).length],
+  ];
+  const statusClass = (status) => status === 'Approved'
+    ? 'bg-emerald-100 text-emerald-800'
+    : status === 'Rejected'
+      ? 'bg-rose-100 text-rose-800'
+      : 'bg-slate-100 text-slate-700';
+  const displayShift = (shift) => shift
+    ? `${shift.name || '—'} · ${shift.startTime || '—'}–${shift.endTime || '—'}`
+    : '—';
   return (
     <div>
-      <PageHeading title="Shift History" description="Read-only audit trail of assignments, modifications, and request decisions." />
+      <PageHeading title="Shift History" description="Chronological, read-only log of shift creation, assignments, reassignments, changes, and request decisions." action={<button type="button" className={secondaryButtonClass} disabled={loading} onClick={refreshHistory}><RefreshCw size={15} className={loading ? 'animate-spin' : ''} />Refresh</button>} />
       <ShiftManagementTabs />
-      <label className={`${panelClass} mb-4 flex items-center gap-2`}><Search className="text-slate-400" size={16} /><input className="w-full text-sm outline-none" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search staff or reason" aria-label="Search shift history" /></label>
-      <TableWrapper><TableHead><Th>Staff Name</Th><Th>Previous Shift</Th><Th>New Shift</Th><Th>Previous Department</Th><Th>New Department</Th><Th>Effective Date</Th><Th>Changed By</Th><Th>Reason</Th><Th>Change Date</Th></TableHead><tbody>{filtered.length ? filtered.map((item) => <tr key={item.id}><Td className="font-semibold">{getStaff(staff, item.staffId)?.name || 'Unknown staff'}</Td><Td>{item.previousShiftId ? getShiftName(shifts, item.previousShiftId) : '—'}</Td><Td>{getShiftName(shifts, item.newShiftId)}</Td><Td>{item.previousDepartment || '—'}</Td><Td>{item.newDepartment || '—'}</Td><Td>{item.effectiveDate || '—'}</Td><Td>{item.changedBy}</Td><Td>{item.reason}</Td><Td>{item.changeDate}</Td></tr>) : <TableEmpty message="No shift history matches your search." />}</tbody></TableWrapper>
+      {error && <p role="alert" className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
+      <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {summary.map(([label, value]) => <article key={label} className={`${panelClass} p-4`}><p className="text-xs font-semibold text-slate-500">{label}</p><p className="mt-1 text-2xl font-bold text-slate-900">{value ?? '—'}</p></article>)}
+      </div>
+      <section className={`${panelClass} mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-6`}>
+        <label className="relative sm:col-span-2 xl:col-span-2">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+          <input className={`${inputClass} pl-9`} value={filters.search} onChange={(event) => setFilters((current) => ({ ...current, search: event.target.value }))} placeholder="Search staff, action, shift, reason" aria-label="Search shift history" />
+        </label>
+        <label className="text-xs font-semibold text-slate-600">Staff member
+          <select className={`${inputClass} mt-1`} value={filters.staffId} onChange={(event) => setFilters((current) => ({ ...current, staffId: event.target.value }))}><option value="">All staff</option>{staffOptions.map((staff) => <option key={staff.id} value={staff.id}>{staff.name}</option>)}</select>
+        </label>
+        <label className="text-xs font-semibold text-slate-600">Action type
+          <select className={`${inputClass} mt-1`} value={filters.action} onChange={(event) => setFilters((current) => ({ ...current, action: event.target.value }))}><option>All</option>{[...new Set(historyRows.map((entry) => entry.action))].sort().map((action) => <option key={action}>{action}</option>)}</select>
+        </label>
+        <label className="text-xs font-semibold text-slate-600">Shift
+          <select className={`${inputClass} mt-1`} value={filters.shiftId} onChange={(event) => setFilters((current) => ({ ...current, shiftId: event.target.value }))}><option value="">All shifts</option>{shiftOptions.map((shift) => <option key={shift.id} value={shift.id}>{shift.name}</option>)}</select>
+        </label>
+        <label className="text-xs font-semibold text-slate-600">Status
+          <select className={`${inputClass} mt-1`} value={filters.status} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value }))}><option>All</option><option>Completed</option><option>Approved</option><option>Rejected</option></select>
+        </label>
+        <label className="text-xs font-semibold text-slate-600">Date
+          <input type="date" className={`${inputClass} mt-1`} value={filters.date} onChange={(event) => setFilters((current) => ({ ...current, date: event.target.value }))} />
+        </label>
+      </section>
+      <TableWrapper>
+        <TableHead><Th>Timestamp</Th><Th>Action</Th><Th>Staff / Swap Partner</Th><Th>Shift &amp; Schedule</Th><Th>Actor</Th><Th>Reason / Note</Th><Th>Status</Th></TableHead>
+        <tbody>
+          {loading ? <TableEmpty colSpan={7} message="Loading shift history…" /> : filtered.length ? filtered.map((entry) => (
+            <tr key={entry.id} className="align-top hover:bg-slate-50/70">
+              <Td className="whitespace-nowrap">{entry.timestamp ? new Date(entry.timestamp).toLocaleString() : '—'}</Td>
+              <Td className="font-semibold">{entry.action || '—'}{entry.requestNumber && <span className="mt-1 block text-xs font-normal text-slate-500">{entry.requestNumber}</span>}</Td>
+              <Td><p className="font-semibold">{entry.staff?.name || '—'}</p><p className="text-xs text-slate-500">{entry.staff?.role || '—'} · {entry.staff?.assignedRoom || 'Room not assigned'}</p>{entry.previousStaff && <p className="mt-1 text-xs text-slate-500">Previously: {entry.previousStaff.name} · {entry.previousStaff.role} · {entry.previousStaff.assignedRoom}</p>}{entry.swapPartner && <p className="mt-1 text-xs text-slate-500">Swap partner: {entry.swapPartner.name} · {entry.swapPartner.role} · {entry.swapPartner.assignedRoom}</p>}</Td>
+              <Td><p className="font-medium">{entry.currentShift && entry.requestedShift ? `${displayShift(entry.currentShift)} → ${displayShift(entry.requestedShift)}` : displayShift(entry.shift)}</p><p className="mt-1 text-xs text-slate-500">{entry.startDate || entry.endDate ? `${entry.startDate || '—'} – ${entry.endDate || 'Ongoing'}` : '—'}</p><p className="text-xs text-slate-500">{entry.workingDays?.join(', ') || '—'}</p></Td>
+              <Td>{entry.actor?.name || '—'}<p className="text-xs text-slate-500">{entry.actor?.role || '—'}</p></Td>
+              <Td className="max-w-56 whitespace-pre-wrap">{entry.reason || '—'}{entry.note && entry.note !== '—' && <p className="mt-1 text-xs text-slate-500">Note: {entry.note}</p>}</Td>
+              <Td><span className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold ${statusClass(entry.status)}`}>{entry.status || '—'}</span></Td>
+            </tr>
+          )) : <TableEmpty colSpan={7} message={historyRows.length ? 'No shift history matches the selected filters.' : 'No shift history events have been recorded yet.'} />}
+        </tbody>
+      </TableWrapper>
     </div>
   );
 }
 
 export {
-  ShiftDashboard, ShiftList, AssignStaff, WeeklySchedule, ShiftRequests, ShiftCoverage, ShiftHistory, ShiftManagementTabs,
+  ShiftDashboard, ShiftList, AssignStaff, ShiftRequests, ShiftHistory, ShiftManagementTabs,
 };

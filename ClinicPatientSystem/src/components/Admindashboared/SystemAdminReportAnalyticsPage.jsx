@@ -114,7 +114,7 @@ export default function SystemAdminReportAnalyticsPage({ currentUser, onNotify }
     setLoading(true);
     setErrorMsg('');
     try {
-      const [overviewRes, auditRes] = await Promise.all([
+      const [overviewResult, auditResult] = await Promise.allSettled([
         systemAdminReportAnalyticsApi.getUserActivity(token, queryParams),
         systemAdminReportAnalyticsApi.getAuditLogs(token, {
           ...queryParams,
@@ -123,9 +123,23 @@ export default function SystemAdminReportAnalyticsPage({ currentUser, onNotify }
           limit: 5,
         }),
       ]);
-      setAdminOverview(overviewRes.data?.data || null);
-      setAuditLogs(auditRes.data?.items || []);
-      setAuditTotalPages(auditRes.data?.pagination?.totalPages || 1);
+      if (overviewResult.status === 'fulfilled') {
+        setAdminOverview(overviewResult.value.data?.data || null);
+      } else {
+        const message = overviewResult.reason?.response?.data?.message
+          || overviewResult.reason?.message
+          || 'Failed to load System Admin overview.';
+        setErrorMsg(message);
+        setAdminOverview(null);
+      }
+
+      if (auditResult.status === 'fulfilled') {
+        setAuditLogs(auditResult.value.data?.items || []);
+        setAuditTotalPages(auditResult.value.data?.pagination?.totalPages || 1);
+      } else {
+        setAuditLogs([]);
+        setAuditTotalPages(1);
+      }
     } catch (err) {
       const message = err.response?.data?.message || 'Failed to load System Admin reports.';
       setErrorMsg(message);
@@ -147,12 +161,24 @@ export default function SystemAdminReportAnalyticsPage({ currentUser, onNotify }
       const option =
         SYSTEM_ADMIN_CLINIC_REPORT_OPTIONS.find((item) => item.value === selectedReportType) ||
         SYSTEM_ADMIN_CLINIC_REPORT_OPTIONS[0];
-      const [reportRes, sentRes] = await Promise.all([
+      const [reportResult, sentResult] = await Promise.allSettled([
         systemAdminReportAnalyticsApi.getClinicReport(token, option.endpoint, queryParams),
         systemAdminReportAnalyticsApi.getSentReports(token),
       ]);
-      setClinicReportData(reportRes.data?.data || null);
-      setSentReports(sentRes.data?.data || []);
+      if (reportResult.status === 'fulfilled') {
+        setClinicReportData(reportResult.value.data?.data || null);
+      } else {
+        const message = reportResult.reason?.response?.data?.message
+          || reportResult.reason?.message
+          || 'Failed to load Clinic Head report.';
+        setErrorMsg(message);
+        setClinicReportData(null);
+      }
+      if (sentResult.status === 'fulfilled') {
+        setSentReports(sentResult.value.data?.data || []);
+      } else {
+        setSentReports([]);
+      }
     } catch (err) {
       const message = err.response?.data?.message || 'Failed to load Clinic Head report.';
       setErrorMsg(message);

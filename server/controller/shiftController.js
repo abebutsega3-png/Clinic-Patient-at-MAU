@@ -1,9 +1,40 @@
 import prisma from '../db/db.js';
+import { countUniqueStaffPerShift } from '../utils/shiftAssignmentRules.js';
 
 const validDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
 const isValidRecordId = (value) =>
   typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 128;
+
+const getActorId = (user) => String(user?.id ?? user?._id ?? '').trim();
+
+const shiftSnapshot = (shift) => ({
+  shiftId: shift.shiftId,
+  shiftName: shift.shiftName,
+  startTime: shift.startTime,
+  endTime: shift.endTime,
+  workingDays: Array.isArray(shift.workingDays) ? shift.workingDays : [],
+  description: shift.description || '',
+  status: shift.status,
+});
+
+const emitShiftUpdated = (req, action, shift) => {
+  req.app?.get?.('io')?.emit('clinic:shift-updated', {
+    action,
+    shiftId: String(shift?.id || ''),
+    shiftCode: shift?.shiftId || '',
+  });
+};
+
+const withLegacyShiftCreation = (shift) => {
+  if (Array.isArray(shift.history) && shift.history.length) return shift.history;
+  return [{
+    action: 'created',
+    changedBy: shift.createdBy,
+    changedAt: shift.createdAt.toISOString(),
+    snapshot: shiftSnapshot(shift),
+  }];
+};
 
 const attachIdAliases = (record) => {
   if (!record || typeof record !== 'object') return record;
@@ -106,15 +137,10 @@ const getAssignedCounts = async (shifts) => {
       shiftId: { in: shiftIds },
       status: 'Active',
     },
-    select: { shiftId: true },
+    select: { shiftId: true, staff: true },
   });
 
-  const countMap = new Map();
-  for (const row of assignments) {
-    const key = String(row.shiftId);
-    countMap.set(key, (countMap.get(key) || 0) + 1);
-  }
-  return countMap;
+  return countUniqueStaffPerShift(assignments);
 };
 
 export const getShifts = async (req, res) => {
@@ -234,7 +260,13 @@ export const createShift = async (req, res) => {
         .json({ success: false, message: 'A shift with this name already exists.' });
     }
 
-    const actorId = req.user?.id ?? req.user?._id ?? null;
+    const actorId = getActorId(req.user);
+    if (!actorId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authentication is required to create a shift.',
+      });
+    }
     let shiftId = await nextShiftId();
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -251,10 +283,26 @@ export const createShift = async (req, res) => {
             workingDays: [...new Set(body.workingDays)],
             description: String(body.description || '').trim(),
             status: body.status || 'Active',
-            ...(actorId ? { createdById: String(actorId), updatedById: String(actorId) } : {}),
+            createdBy: actorId,
+            updatedBy: actorId,
+            history: [{
+              action: 'created',
+              changedBy: actorId,
+              changedAt: new Date().toISOString(),
+              snapshot: {
+                shiftId,
+                shiftName,
+                startTime: String(body.startTime).trim(),
+                endTime: String(body.endTime).trim(),
+                workingDays: [...new Set(body.workingDays)],
+                description: String(body.description || '').trim(),
+                status: body.status || 'Active',
+              },
+            }],
           },
         });
 
+        emitShiftUpdated(req, 'created', created);
         return res.status(201).json({
           success: true,
           message: 'Shift created successfully.',
@@ -310,24 +358,45 @@ export const updateShift = async (req, res) => {
         .json({ success: false, message: 'A shift with this name already exists.' });
     }
 
-    const actorId = req.user?.id ?? req.user?._id ?? null;
+    const actorId = getActorId(req.user);
+    if (!actorId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authentication is required to update a shift.',
+      });
+    }
 
+    const updatedSnapshot = {
+      shiftId: existing.shiftId,
+      shiftName,
+      startTime: String(body.startTime).trim(),
+      endTime: String(body.endTime).trim(),
+      workingDays: [...new Set(body.workingDays)],
+      description: String(body.description || '').trim(),
+      status: body.status || existing.status,
+    };
+    const updatedAt = new Date().toISOString();
     const updated = await prisma.shift.update({
       where: { id: existing.id },
       data: {
-        shiftName,
-        startTime: String(body.startTime).trim(),
-        endTime: String(body.endTime).trim(),
+        ...updatedSnapshot,
         durationMinutes: getDurationMinutes(body.startTime, body.endTime),
         breakDuration: Number(body.breakDuration),
         gracePeriod: Number(body.gracePeriod),
-        workingDays: [...new Set(body.workingDays)],
-        description: String(body.description || '').trim(),
-        status: body.status || existing.status,
-        ...(actorId ? { updatedById: String(actorId) } : {}),
+        updatedBy: actorId,
+        history: [
+          ...withLegacyShiftCreation(existing),
+          {
+            action: 'updated',
+            changedBy: actorId,
+            changedAt: updatedAt,
+            snapshot: updatedSnapshot,
+          },
+        ],
       },
     });
 
+    emitShiftUpdated(req, 'updated', updated);
     const counts = await getAssignedCounts([updated]);
     return res.status(200).json({
       success: true,
@@ -357,16 +426,37 @@ export const updateShiftStatus = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Shift not found.' });
     }
 
-    const actorId = req.user?.id ?? req.user?._id ?? null;
+    const actorId = getActorId(req.user);
+    if (!actorId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authentication is required to update shift status.',
+      });
+    }
 
+    const updatedSnapshot = {
+      ...shiftSnapshot(existing),
+      status: req.body.status,
+    };
+    const updatedAt = new Date().toISOString();
     const updated = await prisma.shift.update({
       where: { id: existing.id },
       data: {
         status: req.body.status,
-        ...(actorId ? { updatedById: String(actorId) } : {}),
+        updatedBy: actorId,
+        history: [
+          ...withLegacyShiftCreation(existing),
+          {
+            action: 'updated',
+            changedBy: actorId,
+            changedAt: updatedAt,
+            snapshot: updatedSnapshot,
+          },
+        ],
       },
     });
 
+    emitShiftUpdated(req, 'updated', updated);
     const counts = await getAssignedCounts([updated]);
     return res.status(200).json({
       success: true,

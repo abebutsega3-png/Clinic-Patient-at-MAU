@@ -33,7 +33,7 @@ const initialData = {
     activeUsers: 0,
   },
   events: [],
-  pagination: { page: 1, limit: 20, total: 0, pages: 1 },
+  pagination: { page: 1, limit: 5, total: 0, pages: 1 },
   options: { users: [], roles: [], modules: [], actions: [], departments: [] },
 };
 
@@ -132,7 +132,7 @@ export default function AdminAuditLogs() {
   const [action, setAction] = useState('');
   const [status, setStatus] = useState('');
   const [page, setPage] = useState(1);
-  const [limit, setLimit] = useState(20);
+  const limit = 5;
   const [sortBy, setSortBy] = useState('createdAt');
   const [sortOrder, setSortOrder] = useState('desc');
   const [refreshKey, setRefreshKey] = useState(0);
@@ -598,14 +598,8 @@ export default function AdminAuditLogs() {
             <span>{firstRow}–{lastRow} of {new Intl.NumberFormat().format(data.pagination.total)} events</span>
             <div className="flex items-center gap-3">
               <span>Page {Math.min(page, pageCount)} of {pageCount}</span>
-              <label className="inline-flex items-center gap-1.5">
-                Rows
-                <select value={limit} onChange={(event) => { setLimit(Number(event.target.value)); setPage(1); }} aria-label="Rows per page" className="rounded border border-slate-300 bg-white px-1.5 py-1">
-                  {[20, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}
-                </select>
-              </label>
-              <button type="button" aria-label="Previous page" disabled={loading || page <= 1} onClick={() => setPage((current) => current - 1)} className="rounded border border-slate-300 bg-white p-1.5 hover:bg-slate-50 disabled:opacity-40"><ChevronLeft size={15} /></button>
-              <button type="button" aria-label="Next page" disabled={loading || page >= pageCount} onClick={() => setPage((current) => current + 1)} className="rounded border border-slate-300 bg-white p-1.5 hover:bg-slate-50 disabled:opacity-40"><ChevronRight size={15} /></button>
+              <button type="button" aria-label="Previous page" disabled={loading || page <= 1} onClick={() => setPage((current) => current - 1)} className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"><ChevronLeft size={15} />Previous</button>
+              <button type="button" aria-label="Next page" disabled={loading || page >= pageCount} onClick={() => setPage((current) => current + 1)} className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">Next<ChevronRight size={15} /></button>
             </div>
           </footer>
         </section>

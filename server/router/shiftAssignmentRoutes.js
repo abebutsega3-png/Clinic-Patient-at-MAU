@@ -9,12 +9,14 @@ import {
   listShiftAssignments,
   updateShiftAssignment,
 } from '../controller/shiftAssignmentController.js';
+import { getShiftManagementHistory } from '../controller/shiftHistoryController.js';
 
 const router = express.Router();
 
 router.use(verifyUser, isClinicHead);
 router.get('/available-staff', getAvailableStaff);
 router.get('/available-shifts', getAvailableShifts);
+router.get('/history', getShiftManagementHistory);
 router.get('/', listShiftAssignments);
 router.post('/', createShiftAssignment);
 router.get('/:id', getShiftAssignment);

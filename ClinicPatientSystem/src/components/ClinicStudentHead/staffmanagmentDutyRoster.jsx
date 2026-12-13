@@ -681,6 +681,247 @@ const StaffProfile = ({ staff, onClose }) => {
   );
 };
 
+const RoomAssignmentDirectory = () => {
+  const { token } = useAuth();
+  const [staff, setStaff] = useState([]);
+  const [rooms, setRooms] = useState([]);
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get('staff') || '');
+  const [roomFilter, setRoomFilter] = useState('All');
+  const [roleFilter, setRoleFilter] = useState('All');
+  const [statusFilter, setStatusFilter] = useState('All');
+  const [selectedStaff, setSelectedStaff] = useState(null);
+  const [assignmentOpen, setAssignmentOpen] = useState(false);
+  const [assignmentStaffId, setAssignmentStaffId] = useState('');
+  const [assignmentRoomId, setAssignmentRoomId] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [savingAssignment, setSavingAssignment] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  useEffect(() => { window.scrollTo(0, 0); }, []);
+
+  const loadAssignments = useCallback(async () => {
+    setLoading(true);
+    try {
+      const { data } = await axios.get('/api/roster/staff/room-assignments', authHeaders(token));
+      const staffRows = Array.isArray(data.data) ? data.data : [];
+      setStaff(staffRows);
+      setRooms(Array.isArray(data.rooms) ? data.rooms : []);
+      setError('');
+    } catch (loadError) {
+      console.error('Failed to load clinic room assignments:', loadError);
+      setError(loadError.response?.data?.message || 'Unable to load clinic room assignments.');
+    } finally {
+      setLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    void Promise.resolve().then(loadAssignments);
+  }, [loadAssignments]);
+
+  useEffect(() => {
+    if (!token) return undefined;
+    const socket = io({ auth: { token } });
+    const handleRoomAssignmentUpdate = () => { void loadAssignments(); };
+    socket.on('clinic:staff-room-assignment-updated', handleRoomAssignmentUpdate);
+    return () => {
+      socket.off('clinic:staff-room-assignment-updated', handleRoomAssignmentUpdate);
+      socket.disconnect();
+    };
+  }, [loadAssignments, token]);
+
+  const roles = [...new Set(staff.map((member) => member.roleLabel || member.role).filter(Boolean))].sort();
+  const activeStaff = staff.filter((member) => (member.status || 'Active') === 'Active');
+  const assignmentStaff = staff.find((member) => (member.userId || member.id) === assignmentStaffId);
+  const selectedRoom = rooms.find((room) => room.departmentId === assignmentRoomId);
+  const visibleStaff = staff.filter((member) => (
+    (!search || String(member.name || '').toLowerCase().includes(search.trim().toLowerCase()))
+    && (roomFilter === 'All' || (roomFilter === 'Unassigned' ? !member.roomName : member.roomName === roomFilter))
+    && (roleFilter === 'All' || (member.roleLabel || member.role) === roleFilter)
+    && (statusFilter === 'All' || (member.status || 'Active') === statusFilter)
+  ));
+
+  const openAssignment = () => {
+    const initialStaff = activeStaff.find((member) => !member.roomName) || activeStaff[0];
+    setAssignmentStaffId(initialStaff ? (initialStaff.userId || initialStaff.id) : '');
+    setAssignmentRoomId(initialStaff?.roomDepartmentId || '');
+    setError('');
+    setAssignmentOpen(true);
+  };
+
+  const updateAssignmentStaff = (userId) => {
+    const member = staff.find((item) => (item.userId || item.id) === userId);
+    setAssignmentStaffId(userId);
+    setAssignmentRoomId(member?.roomDepartmentId || '');
+  };
+
+  const saveRoomAssignment = async () => {
+    if (!assignmentStaff || !selectedRoom) {
+      setError('Choose an active staff member and an available clinical room.');
+      setSuccess('');
+      return;
+    }
+    if (assignmentRoomId === assignmentStaff.roomDepartmentId) {
+      setError('Choose a different room to update this assignment.');
+      setSuccess('');
+      return;
+    }
+
+    const userId = assignmentStaff.userId || assignmentStaff.id;
+    if (!userId) {
+      setError('The selected staff account is missing its account ID.');
+      setSuccess('');
+      return;
+    }
+
+    setSavingAssignment(true);
+    setError('');
+    setSuccess('');
+    try {
+      const { data } = await axios.patch(
+        `/api/roster/staff/${encodeURIComponent(userId)}/room-assignment`,
+        { departmentId: assignmentRoomId },
+        authHeaders(token)
+      );
+      setSuccess(data.message || 'Room assignment saved.');
+      setAssignmentOpen(false);
+      await loadAssignments();
+    } catch (saveError) {
+      console.error('Failed to save clinic room assignment:', saveError);
+      setError(saveError.response?.data?.message || 'Unable to save the room assignment.');
+    } finally {
+      setSavingAssignment(false);
+    }
+  };
+
+  return (
+    <section className="space-y-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h2 className="text-lg font-bold text-slate-800">Staff List</h2>
+        </div>
+        <button
+          type="button"
+          onClick={openAssignment}
+          disabled={loading}
+          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          <Users size={17} />
+          Assign Staff Room
+        </button>
+      </div>
+      <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-4">
+        <label className="relative sm:col-span-2">
+          <Search size={16} className="absolute left-3 top-2.5 text-slate-400" />
+          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search staff name" className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm" />
+        </label>
+        <select aria-label="Filter staff by room" value={roomFilter} onChange={(event) => setRoomFilter(event.target.value)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm">
+          <option value="All">All rooms</option>
+          {rooms.map((room) => <option key={room.name} value={room.name}>{room.name}</option>)}
+          <option value="Unassigned">Not assigned</option>
+        </select>
+        <select aria-label="Filter staff by role" value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm">
+          <option value="All">All roles</option>
+          {roles.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
+        <select aria-label="Filter staff by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm">
+          <option value="All">All statuses</option>
+          {['Active', 'On Leave', 'Inactive'].map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
+      </div>
+
+      {error && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}
+      {success && <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">{success}</div>}
+      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+        {loading ? <p className="p-8 text-center text-sm text-slate-500">Loading staff and room coverage...</p> : (
+          <table className="w-full min-w-[900px] text-left text-sm">
+            <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+              <tr>{['Staff member', 'Role', 'Assigned room', 'Status', 'Profile'].map((heading) => <th key={heading} className="p-3">{heading}</th>)}</tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {visibleStaff.length ? visibleStaff.map((member) => (
+                <tr key={member.userId || member.id} className="hover:bg-slate-50">
+                  <td className="p-3 font-semibold text-slate-800">{member.name}<small className="block text-xs font-normal text-slate-500">{member.email || 'No email listed'}</small></td>
+                  <td className="p-3">{member.roleLabel || member.role || '—'}</td>
+                  <td className="p-3">{member.roomName || '—'}</td>
+                  <td className="p-3"><span className="rounded-full bg-slate-100 px-2 py-1 text-xs">{member.status || 'Active'}</span></td>
+                  <td className="p-3"><button onClick={() => setSelectedStaff(member)} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-teal-800"><UserRound size={14} /> View profile</button></td>
+                </tr>
+              )) : <tr><td colSpan="5" className="p-8 text-center text-slate-500">{loading ? 'Loading staff...' : 'No staff found for these filters.'}</td></tr>}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {assignmentOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !savingAssignment) setAssignmentOpen(false);
+          }}
+        >
+          <section className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="assign-staff-room-title">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 id="assign-staff-room-title" className="text-lg font-bold text-slate-800">Assign Staff Room</h2>
+                <p className="mt-1 text-sm text-slate-500">Select an active staff account and the clinical room to assign.</p>
+              </div>
+              <button type="button" onClick={() => setAssignmentOpen(false)} disabled={savingAssignment} aria-label="Close room assignment" className="rounded-lg px-2 py-1 text-xl leading-none text-slate-500 hover:bg-slate-100 disabled:opacity-50">×</button>
+            </div>
+            {error && <div role="alert" className="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}
+            {activeStaff.length ? (
+              <div className="mt-5 space-y-4">
+                <label className="block text-sm font-medium text-slate-700">
+                  Staff member
+                  <select value={assignmentStaffId} onChange={(event) => updateAssignmentStaff(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm">
+                    <option value="">Choose staff member</option>
+                    {activeStaff.map((member) => (
+                      <option key={member.userId || member.id} value={member.userId || member.id}>
+                        {member.name} · {member.roleLabel || member.role || 'Staff'} · {member.email || 'No email'}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="rounded-lg bg-slate-50 p-3 text-sm">
+                  <span className="text-slate-500">Current room: </span>
+                  <span className="font-semibold text-slate-800">{assignmentStaff?.roomName || 'Not assigned'}</span>
+                </div>
+                <label className="block text-sm font-medium text-slate-700">
+                  Assign to room
+                  <select value={assignmentRoomId} onChange={(event) => setAssignmentRoomId(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm">
+                    <option value="">Choose clinical room</option>
+                    {rooms.filter((room) => room.available).map((room) => (
+                      <option key={room.name} value={room.departmentId}>{room.name}</option>
+                    ))}
+                  </select>
+                </label>
+                {!rooms.some((room) => room.available) && <p className="text-sm text-rose-700">No active clinical rooms are configured.</p>}
+              </div>
+            ) : (
+              <p className="mt-5 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">No active staff accounts are available to assign.</p>
+            )}
+            <div className="mt-6 flex justify-end gap-2">
+              <button type="button" onClick={() => setAssignmentOpen(false)} disabled={savingAssignment} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50">Cancel</button>
+              <button
+                type="button"
+                onClick={saveRoomAssignment}
+                disabled={!assignmentStaff || !selectedRoom || assignmentRoomId === assignmentStaff?.roomDepartmentId || savingAssignment}
+                className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {savingAssignment ? 'Saving...' : assignmentStaff?.roomName ? 'Reassign' : 'Assign'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {selectedStaff && <StaffProfile staff={selectedStaff} onClose={() => setSelectedStaff(null)} />}
+    </section>
+  );
+};
+
 const StaffDirectory = () => {
   const { token } = useAuth();
   const [staff, setStaff] = useState([]);
@@ -1001,10 +1242,20 @@ const TodayAttendance = () => {
 
 const DutyRoster = ({ initialView = 'roster' }) => {
   const [activeView, setActiveView] = useState(initialView);
-  const title = initialView === 'staff' ? 'Staff Management' : 'Staff Shift Management';
-  const description = initialView === 'staff'
-    ? 'View and manage clinic staff profiles.'
-    : 'Plan and manage weekly staff shifts.';
+  if (initialView === 'staff') {
+    return (
+      <div className="space-y-5">
+        <header>
+          <h1 className="text-2xl font-bold text-slate-800">Staff Management</h1>
+          <p className="mt-1 text-sm text-slate-500">View System Admin staff accounts and manage clinical room coverage.</p>
+        </header>
+        <RoomAssignmentDirectory />
+      </div>
+    );
+  }
+
+  const title = 'Staff Shift Management';
+  const description = 'Plan and manage weekly staff shifts.';
   const views = [
     { id: 'staff', label: 'Staff List', icon: Users },
     { id: 'roster', label: 'Duty Roster', icon: Calendar },

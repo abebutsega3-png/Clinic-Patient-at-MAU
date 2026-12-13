@@ -1,7 +1,7 @@
 import prisma from '../db/db.js';
 
 const securityActionRegex = /^(AUTH_LOGIN_FAILED|UNAUTHORIZED_ACCESS|ACCESS_DENIED)/i;
-const recentActivityLimit = 8;
+const recentActivityLimit = 5;
 const securityAlertPeriodDays = 30;
 
 const getActivityModule = (event) => {

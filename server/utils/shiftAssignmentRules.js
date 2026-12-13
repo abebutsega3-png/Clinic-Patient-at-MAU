@@ -85,6 +85,20 @@ export const shiftsOverlap = (first, second) => {
   );
 };
 
+export const countUniqueStaffPerShift = (assignments) => {
+  const staffByShift = new Map();
+  for (const assignment of Array.isArray(assignments) ? assignments : []) {
+    const shiftId = String(assignment?.shiftId || '').trim();
+    const staffId = String(assignment?.staff || assignment?.staffId || '').trim();
+    if (!shiftId || !staffId) continue;
+    if (!staffByShift.has(shiftId)) staffByShift.set(shiftId, new Set());
+    staffByShift.get(shiftId).add(staffId);
+  }
+  return new Map(
+    [...staffByShift.entries()].map(([shiftId, staffIds]) => [shiftId, staffIds.size])
+  );
+};
+
 export const validateAssignmentPayload = (payload) => {
   const body = payload && typeof payload === 'object' ? payload : {};
   if (typeof body.staffId !== 'string' || !body.staffId.trim() || body.staffId.trim().length > 128) {

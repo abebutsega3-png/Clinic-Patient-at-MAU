@@ -165,7 +165,7 @@ const ClinicHeadNavbar = ({ onToggleSidebar }) => {
           </div>
           <div className="min-w-0">
             <h2 className="truncate text-sm font-bold tracking-wide text-white sm:text-base">MAU Clinic Management System</h2>
-            <p className="hidden text-[11px] font-medium text-blue-100 sm:block">Motherhood University · Clinic Student Head</p>
+            <p className="hidden text-[11px] font-medium text-blue-100 sm:block">Mekdela Amba University · Clinic Student Head</p>
           </div>
         </div>
       </div>

@@ -35,6 +35,10 @@ export const listShiftAssignments = (token, filters = {}) => request(
   axios.get(API_URL, authConfig(token, { params: filters })),
 );
 
+export const listShiftManagementHistory = (token) => request(
+  axios.get(`${API_URL}/history`, authConfig(token)),
+);
+
 export const createShiftAssignment = (token, assignment) => request(
   axios.post(API_URL, assignment, authConfig(token)),
 );

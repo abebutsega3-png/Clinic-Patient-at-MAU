@@ -168,44 +168,15 @@ export default function AdminDashboardMain() {
           ))}
         </section>
 
-        <div className="grid gap-4 xl:grid-cols-2">
-          <Panel
-            title="User Statistics"
-            description="Active and inactive accounts grouped by role."
-            icon={UsersRound}
-            action={<Link to="/admin/reports" className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:text-teal-900">Detailed reports<ChevronRight size={14} /></Link>}
-          >
-            {loading ? (
-              <div className="space-y-4">{[1, 2, 3].map((item) => <div key={item} className="h-10 animate-pulse rounded bg-slate-100" />)}</div>
-            ) : error ? (
-              <p className="py-6 text-center text-sm text-slate-500">Statistics are unavailable until the dashboard data loads.</p>
-            ) : dashboard.userRoleStats.length ? (
-              <div className="space-y-4">
-                <div className="divide-y divide-slate-100">
-                  {dashboard.userRoleStats.map((item) => (
-                    <div key={item.role} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
-                      <span className="flex min-w-0 items-center gap-2.5">
-                        <UsersRound size={15} className="shrink-0 text-teal-600" aria-hidden="true" />
-                        <span className="truncate text-xs font-medium text-slate-700" title={item.role}>{item.role === 'Admin' ? 'System Admins' : item.role}</span>
-                      </span>
-                      <span className="shrink-0 text-xs font-semibold tabular-nums text-slate-700">
-                        {item.total}
-                        <span className="ml-2 font-normal text-emerald-600">{item.active} active</span>
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : <p className="py-6 text-center text-sm text-slate-500">No user records are available.</p>}
-          </Panel>
+        <div className="grid gap-4">
           <Panel title="Department Overview" description="Departments and active assigned staff from current records." icon={Building2}>
             {loading ? (
               <div className="space-y-3">{[1, 2, 3].map((item) => <div key={item} className="h-12 animate-pulse rounded bg-slate-100" />)}</div>
             ) : error ? (
               <p className="py-8 text-center text-sm text-slate-500">Department information is unavailable.</p>
             ) : dashboard.departments.length ? (
-              <div className="max-h-[380px] divide-y divide-slate-100 overflow-y-auto">
-                {dashboard.departments.map((department) => (
+              <div className="divide-y divide-slate-100">
+                {dashboard.departments.slice(0, 5).map((department) => (
                   <div key={department.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold text-slate-800">{department.name}</p>
@@ -241,7 +212,7 @@ export default function AdminDashboardMain() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {dashboard.recentActivities.map((event) => (
+                  {dashboard.recentActivities.slice(0, 5).map((event) => (
                     <tr key={event.id} className="align-top hover:bg-slate-50">
                       <td className="max-w-[240px] px-3 py-3">
                         <span className="block font-semibold text-slate-800">{(event.action || 'Activity recorded').replaceAll('_', ' ')}</span>

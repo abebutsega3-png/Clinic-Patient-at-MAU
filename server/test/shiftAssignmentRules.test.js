@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  countUniqueStaffPerShift,
   isValidAssignmentDate,
   sharesScheduledDate,
   shiftsOverlap,
@@ -56,4 +57,15 @@ test('validates assignment fields and date ordering', () => {
   assert.equal(validateAssignmentPayload(validPayload), null);
   assert.match(validateAssignmentPayload({ ...validPayload, endDate: '2025-01-05' }), /on or after/);
   assert.match(validateAssignmentPayload({ ...validPayload, workingDays: ['Funday'] }), /working day/);
+});
+
+test('counts distinct assigned staff when a schedule is split into multiple records', () => {
+  const counts = countUniqueStaffPerShift([
+    { shiftId: 'shift-1', staff: 'staff-1' },
+    { shiftId: 'shift-1', staff: 'staff-1' },
+    { shiftId: 'shift-1', staff: 'staff-2' },
+    { shiftId: 'shift-2', staff: 'staff-1' },
+  ]);
+  assert.equal(counts.get('shift-1'), 2);
+  assert.equal(counts.get('shift-2'), 1);
 });

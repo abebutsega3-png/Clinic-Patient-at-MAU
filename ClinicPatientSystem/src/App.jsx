@@ -44,12 +44,10 @@ import ClinicHeadDepartmentReports from './components/ClinicStudentHead/ClinicHe
 import ClinicHeadFeatureUnavailable from './components/ClinicStudentHead/ClinicHeadFeatureUnavailable.jsx';
 import {
   AssignStaff,
-  ShiftCoverage,
   ShiftDashboard,
   ShiftHistory,
   ShiftList,
   ShiftRequests,
-  WeeklySchedule,
 } from './components/ClinicStudentHead/shiftManagement/ShiftManagementPages.jsx';
 import { ShiftManagementProvider } from './components/ClinicStudentHead/shiftManagement/ShiftManagementContext.jsx';
 import DepartmentReportSubmission from './components/DepartmentReports/DepartmentReportSubmission.jsx';
@@ -79,6 +77,7 @@ import PrescriptionsDispensing from './components/Dispensary Room/Prescriptions 
 import StoreRequisition from './components/Dispensary Room/StoreRequisition.jsx';
 import { DispensaryChangePassword, DispensaryProfile, DispensarySettings } from './components/Dispensary Room/DispensaryAccount.jsx';
 import MyAttendance from './components/Dispensary Room/MyAttendance.jsx';
+import MyShiftRequests from './components/ClinicStudentHead/shiftManagement/MyShiftRequests.jsx';
 import ExaminationRoom from './page/Examination Room.jsx';
 import InjectionDressingRoom from './page/InjectionDressingRoom.jsx';
 
@@ -162,6 +161,26 @@ function MyAttendancePage() {
   );
 }
 
+function MyShiftRequestsPage() {
+  const { user, token } = useAuth();
+  const location = useLocation();
+  if (!user || !token) {
+    return <Navigate to="/login" replace state={{ from: location }} />;
+  }
+  if (user.mustChangePassword) {
+    return <Navigate to="/change-password" replace />;
+  }
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <Navbar />
+      <main className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8">
+        <MyShiftRequests />
+      </main>
+      <Footer />
+    </div>
+  );
+}
+
 function DispensarySection() {
   const { pathname } = useLocation();
   const currentPath = pathname.replace(/\/+$/, '');
@@ -179,12 +198,13 @@ function DispensarySection() {
 
 function ClinicHeadLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const location = useLocation();
 
   return (
     <div className="min-h-screen bg-slate-50">
       <ClinicHeadNavbar onToggleSidebar={() => setSidebarOpen((current) => !current)} />
       {sidebarOpen && <button type="button" aria-label="Close navigation menu" className="fixed inset-x-0 bottom-0 top-16 z-20 bg-slate-950/40 lg:hidden" onClick={() => setSidebarOpen(false)} />}
-      <ClinicHeadSidebar isOpen={sidebarOpen} onNavigate={() => setSidebarOpen(false)} />
+      <ClinicHeadSidebar isOpen={sidebarOpen} onNavigate={() => setSidebarOpen(false)} showUniversity={location.pathname === '/clinic-head/staff'} />
       <div className="min-h-screen pt-16 lg:pl-64">
         <main className="p-4 sm:p-6 lg:p-8">
           <Outlet />
@@ -268,6 +288,7 @@ function App() {
         <Route path="/appointments" element={<><Navbar /><AppointmentSection /><Footer /></>} />
         <Route path="/login" element={<div className="flex min-h-screen flex-col"><Navbar /><LoginPage /><Footer /></div>} />
         <Route path="/my-attendance" element={<MyAttendancePage />} />
+        <Route path="/my-shift-requests" element={<MyShiftRequestsPage />} />
         <Route path="/purchase-requests" element={<DepartmentPurchaseRequests />} />
         <Route path="/announcements" element={<StaffAnnouncements />} />
         <Route path="/department-reports" element={<DepartmentReportSubmission />} />
@@ -313,9 +334,9 @@ function App() {
             <Route path="dashboard" element={<ShiftDashboard />} />
             <Route path="list" element={<ShiftList />} />
             <Route path="assign" element={<AssignStaff />} />
-            <Route path="schedule" element={<WeeklySchedule />} />
+            <Route path="schedule" element={<Navigate to="/clinic-head/shift-management/dashboard" replace />} />
             <Route path="requests" element={<ShiftRequests />} />
-            <Route path="coverage" element={<ShiftCoverage />} />
+            <Route path="coverage" element={<Navigate to="/clinic-head/shift-management/dashboard" replace />} />
             <Route path="history" element={<ShiftHistory />} />
           </Route>
           <Route path="inventory" element={<PharmacyAndInventory />} />

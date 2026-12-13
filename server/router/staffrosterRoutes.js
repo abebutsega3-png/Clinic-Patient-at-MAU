@@ -2,12 +2,14 @@ import express from 'express';
 import {
   assignAttendanceReplacement,
   copyLastWeekRoster,
+  getClinicRoomAssignments,
   getAllStaff,
   getStaffProfile,
   getTodayAttendance,
   getWeeklyRoster,
   publishWeeklyRoster,
-  saveWeeklyRoster
+  saveWeeklyRoster,
+  updateClinicRoomAssignment,
 } from '../controller/Staff and rosterController.js';
 import {
   decideAttendanceCorrection,
@@ -25,6 +27,8 @@ import verifyUser, { isClinicHead } from '../middleware/authmiddleware.js';
 const router = express.Router();
 
 router.use(verifyUser, isClinicHead);
+router.get('/staff/room-assignments', getClinicRoomAssignments);
+router.patch('/staff/:staffId/room-assignment', updateClinicRoomAssignment);
 router.get('/staff', getAllStaff);
 router.get('/staff/:staffId/profile', getStaffProfile);
 router.get('/weekly', getWeeklyRoster);

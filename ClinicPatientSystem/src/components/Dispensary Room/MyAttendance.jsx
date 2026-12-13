@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import { CalendarDays, CheckCircle2, Clock3, LogIn, LogOut, RefreshCw } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
 
 const currentMonth = () => {
@@ -49,7 +50,7 @@ const statusLabel = (status) => {
 };
 
 export default function MyAttendance() {
-  const { token, expireSession } = useAuth();
+  const { token, expireSession, user } = useAuth();
   const [month, setMonth] = useState(currentMonth);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -114,6 +115,18 @@ export default function MyAttendance() {
   const hasCheckedOut = Boolean(attendance?.timeOut);
   const schedule = data?.schedule;
   const history = data?.history || [];
+  const roles = [
+    user?.activeRole,
+    user?.position,
+    user?.role,
+    ...(Array.isArray(user?.roles) ? user.roles : []),
+  ].filter(Boolean).map((role) => String(role).toLowerCase().replace(/[_-]+/g, ' ').trim());
+  const canRequestShift = roles.length > 0 && !roles.some((role) =>
+    role.includes('student') ||
+    role === 'admin' ||
+    role === 'system admin' ||
+    role.includes('clinic head')
+  );
 
   return (
     <section className="mx-auto max-w-5xl space-y-5">
@@ -123,15 +136,26 @@ export default function MyAttendance() {
           <h1 className="mt-1 text-2xl font-bold text-slate-900">My Attendance</h1>
           <p className="mt-1 text-sm text-slate-500">Check in and out for your assigned shift and review your attendance history.</p>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadAttendance()}
-          disabled={loading}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50"
-        >
-          <RefreshCw size={16} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
-          Refresh
-        </button>
+        <div className="flex flex-wrap gap-2">
+          {canRequestShift && (
+            <Link
+              to="/my-shift-requests"
+              className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-800"
+            >
+              <CalendarDays size={16} aria-hidden="true" />
+              My Shift Requests
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={() => void loadAttendance()}
+            disabled={loading}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
+            Refresh
+          </button>
+        </div>
       </header>
 
       {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}

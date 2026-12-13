@@ -50,10 +50,7 @@ const initialState = {
   shifts: seedShifts,
   staff: seedStaff,
   assignments: seedAssignments,
-  requests: [
-    { id: 'RQ-001', staffId: 'ST-1008', currentShiftId: 'SH-002', requestedShiftId: 'SH-001', requestDate: dayOffset(-1), effectiveDate: dayOffset(2), reason: 'Temporary family commitment', status: 'Pending', assignmentId: 'AS-008' },
-    { id: 'RQ-002', staffId: 'ST-1009', currentShiftId: 'SH-003', requestedShiftId: 'SH-002', requestDate: dayOffset(-2), effectiveDate: dayOffset(4), reason: 'Training schedule adjustment', status: 'Pending', assignmentId: 'AS-009' },
-  ],
+  requests: [],
   history: [
     { id: 'HI-001', staffId: 'ST-1001', previousShiftId: '', newShiftId: 'SH-001', previousDepartment: '', newDepartment: 'Examination Room', effectiveDate: dayOffset(-30), changedBy: 'Clinic Head', reason: 'Initial shift assignment', changeDate: dayOffset(-30) },
   ],
@@ -109,49 +106,6 @@ export function ShiftManagementProvider({ children }) {
         ...current,
         assignments: current.assignments.map((item) => item.id === id ? { ...item, status: 'Inactive', endDate: dateKey(new Date()) } : item),
       }));
-    },
-    decideRequest(id, decision) {
-      setState((current) => {
-        const request = current.requests.find((item) => item.id === id);
-        if (!request || request.status !== 'Pending') return current;
-        const assignment = current.assignments.find((item) => item.id === request.assignmentId);
-        const approved = decision === 'Approved';
-        const effectiveDate = new Date(`${request.effectiveDate}T00:00:00`);
-        effectiveDate.setDate(effectiveDate.getDate() - 1);
-        const previousEndDate = dateKey(effectiveDate);
-        const history = {
-          id: `HI-${String(Date.now()).slice(-6)}`,
-          staffId: request.staffId,
-          previousShiftId: assignment?.shiftId || request.currentShiftId,
-          newShiftId: approved ? request.requestedShiftId : (assignment?.shiftId || request.currentShiftId),
-          previousDepartment: assignment?.department || '',
-          newDepartment: assignment?.department || '',
-          effectiveDate: request.effectiveDate,
-          changedBy: 'Clinic Head',
-          reason: `${decision} shift request: ${request.reason}`,
-          changeDate: dateKey(new Date()),
-        };
-        return {
-          ...current,
-          requests: current.requests.map((item) => item.id === id ? { ...item, status: decision } : item),
-          assignments: approved && assignment
-            ? [
-              ...current.assignments.map((item) => item.id === assignment.id
-                ? { ...item, endDate: previousEndDate, status: 'Inactive' }
-                : item),
-              {
-                ...assignment,
-                id: `AS-${String(Date.now()).slice(-6)}`,
-                shiftId: request.requestedShiftId,
-                startDate: request.effectiveDate,
-                endDate: '',
-                status: 'Active',
-              },
-            ]
-            : current.assignments,
-          history: [history, ...current.history],
-        };
-      });
     },
     setRequirement(key, amount) {
       setState((current) => ({ ...current, requirements: { ...current.requirements, [key]: amount } }));

@@ -40,6 +40,7 @@ import opdRegisterRoutes from './router/opdRegisterRoutes.js';
 import staffAnnouncementRoutes from './router/staffAnnouncementRoutes.js';
 import shiftRoutes from './router/shiftRoutes.js';
 import shiftAssignmentRoutes from './router/shiftAssignmentRoutes.js';
+import shiftRequestRoutes from './router/shiftRequestRoutes.js';
 import contactRoutes from './router/contactRoutes.js';
 import { seedRolesAndPermissions } from './module/seedRolesAndPermissions.js';
 import { seedMasterDataDefaults } from './module/masterDataCatalog.js';
@@ -100,6 +101,7 @@ app.use('/api/opd', opdRegisterRoutes);
 app.use('/api/announcements', staffAnnouncementRoutes);
 app.use('/api/shifts', shiftRoutes);
 app.use('/api/shift-assignments', shiftAssignmentRoutes);
+app.use('/api/shift-requests', shiftRequestRoutes);
 app.use('/api/contact', contactRoutes);
 
 app.get('/', (req, res) => {

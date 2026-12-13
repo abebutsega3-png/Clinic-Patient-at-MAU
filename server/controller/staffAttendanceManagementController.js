@@ -105,7 +105,7 @@ const getAssignedShiftMap = async (staffIds, from, to) => {
 
   const rawAssignments = await prisma.shiftAssignment.findMany({
     where: {
-      staffId: { in: cleanStaffIds },
+      staff: { in: cleanStaffIds },
       status: 'Active',
       startDate: { lte: toDateObj },
       OR: [{ endDate: null }, { endDate: { gte: fromDateObj } }],

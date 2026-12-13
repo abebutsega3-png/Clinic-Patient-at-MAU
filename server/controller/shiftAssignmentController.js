@@ -31,13 +31,17 @@ const dateKey = (value) => (value ? new Date(value).toISOString().slice(0, 10) :
 
 const normalizeStaff = (member) => {
   const rawId = String(member?._id ?? member?.id ?? '');
+  const role = member?.roleLabel || member?.role || member?.position || 'Clinic staff';
+  const department = String(member?.department || '').trim();
   return {
     id: rawId,
     _id: rawId,
     staffCode: member?.employeeId || member?.username || rawId,
     name: member?.name || member?.username || 'Unnamed staff member',
-    position: member?.roleLabel || member?.role || member?.position || 'Clinic staff',
-    department: String(member?.department || '').trim(),
+    role,
+    position: role,
+    department,
+    assignedRoom: department,
     email: member?.email || '',
     username: member?.username || '',
     status: member?.status || 'Inactive',
@@ -49,12 +53,12 @@ const roleIsEligible = (member) => {
     .trim()
     .toLowerCase()
     .replace(/[_-]+/g, ' ');
-  return !['student', 'admin', 'system admin', 'clinic head'].includes(role);
+  return !['student', 'admin', 'system admin'].includes(role) && !role.includes('clinic head');
 };
 
 const getDirectory = async () => {
   const [members, departments] = await Promise.all([
-    findStaffMembers({ includeStudents: false }),
+    findStaffMembers({ includeStudents: false, usersOnly: true }),
     prisma.department.findMany({
       where: { status: 'Active' },
       select: { name: true },
@@ -83,10 +87,19 @@ const getShiftMap = async (ids) => {
 };
 
 const resolveAssignmentStaffId = (assignment) =>
-  String(assignment?.staffId ?? assignment?.staff ?? '');
+  String(assignment?.staff ?? assignment?.staffId ?? '');
 
 const resolveAssignmentShiftId = (assignment) =>
   String(assignment?.shiftId ?? assignment?.shift ?? '');
+
+const emitShiftAssignmentUpdated = (req, action, assignment) => {
+  req.app?.get?.('io')?.emit('clinic:shift-assignment-updated', {
+    action,
+    assignmentId: String(assignment?.assignmentId || ''),
+    staffId: resolveAssignmentStaffId(assignment),
+    shiftId: resolveAssignmentShiftId(assignment),
+  });
+};
 
 const mapAssignment = (assignment, staffMap, shiftMap) => {
   const a = attachIdAliases(assignment);
@@ -104,7 +117,9 @@ const mapAssignment = (assignment, staffMap, shiftMap) => {
     staffCode: member?.staffCode || staffKey,
     staffName: member?.name || 'Staff member unavailable',
     position: member?.position || '—',
+    role: member?.role || member?.position || '—',
     department: a.departmentName,
+    assignedRoom: a.departmentName,
     shiftId: shiftKey,
     shiftName: shift?.shiftName || 'Shift unavailable',
     startTime: shift?.startTime || '',
@@ -149,7 +164,7 @@ const ensureNoConflict = async ({
 
   const current = await prisma.shiftAssignment.findMany({
     where: {
-      staffId: sid,
+      staff: sid,
       status: 'Active',
       startDate: { lte: effectiveEnd },
       OR: [{ endDate: null }, { endDate: { gte: startDate } }],
@@ -287,13 +302,15 @@ export const getAvailableStaff = async (req, res) => {
     const directory = await getDirectory();
     const data = directory
       .filter((member) => member.status === 'Active' && member.departmentActive)
-      .map(({ id, _id, staffCode, name, position, department, status }) => ({
+      .map(({ id, _id, staffCode, name, role, position, department, assignedRoom, status }) => ({
         id,
         _id,
         staffCode,
         name,
+        role,
         position,
         department,
+        assignedRoom,
         status,
       }));
     return res.status(200).json({ success: true, data });
@@ -404,7 +421,7 @@ export const listShiftAssignments = async (req, res) => {
           ...(status !== 'All' ? { status } : {}),
           ...(selectedDepartmentId ? { departmentId: selectedDepartmentId } : {}),
           ...(shiftId !== 'All' ? { shiftId } : {}),
-          ...(staffId ? { staffId } : {}),
+          ...(staffId ? { staff: staffId } : {}),
           ...(fromBound && toBound
             ? {
                 startDate: { lte: toBound },
@@ -558,7 +575,7 @@ export const createShiftAssignment = async (req, res) => {
         const assignmentId = await makeAssignmentId();
         const baseRecord = {
           assignmentId,
-          staffId: cleanStaffId,
+          staff: cleanStaffId,
           staffModel,
           shiftId: String(shift.id),
           departmentId: String(department.id),
@@ -569,7 +586,7 @@ export const createShiftAssignment = async (req, res) => {
           assignmentType: body.assignmentType || 'Regular',
           notes: String(body.notes || '').trim(),
           status: 'Active',
-          ...(actorId ? { assignedById: actorId, updatedById: actorId } : {}),
+          ...(actorId ? { assignedBy: actorId, updatedBy: actorId } : {}),
         };
 
         const initialHistory = [
@@ -578,6 +595,13 @@ export const createShiftAssignment = async (req, res) => {
             changedBy: actorId || null,
             changedAt: new Date().toISOString(),
             snapshot: snapshot(baseRecord),
+            shiftSnapshot: {
+              id: String(shift.id),
+              name: shift.shiftName,
+              startTime: shift.startTime,
+              endTime: shift.endTime,
+              workingDays: shift.workingDays || [],
+            },
           },
         ];
 
@@ -589,6 +613,7 @@ export const createShiftAssignment = async (req, res) => {
         });
 
         const formattedAssignment = attachIdAliases(created);
+        emitShiftAssignmentUpdated(req, 'created', formattedAssignment);
         const shiftMap = new Map([[String(shift.id), shift]]);
         const staffMap = new Map([[member.id, member]]);
 
@@ -711,20 +736,45 @@ export const updateShiftAssignment = async (req, res) => {
       resolveAssignmentShiftId(assignment) !== String(shift.id);
 
     const existingHistory = Array.isArray(assignment.history) ? assignment.history : [];
+    const changedAt = new Date().toISOString();
+    const nextState = {
+      ...assignment,
+      staff: cleanStaffId,
+      staffModel,
+      shiftId: String(shift.id),
+      departmentId: String(department.id),
+      departmentName: member.department,
+      startDate,
+      endDate,
+      workingDays,
+      assignmentType: body.assignmentType || 'Regular',
+      notes: String(body.notes || '').trim(),
+      status: assignment.status,
+    };
     const nextHistory = [
       ...existingHistory,
       {
         action: reassigning ? 'reassigned' : 'updated',
         changedBy: actorId || null,
-        changedAt: new Date().toISOString(),
+        changedByName: req.user?.name || req.user?.username || '',
+        changedByRole: req.user?.activeRole || req.user?.role || '',
+        changedAt,
         snapshot: previous,
+        stateSnapshot: snapshot(nextState),
+        shiftSnapshot: {
+          id: String(shift.id),
+          name: shift.shiftName,
+          startTime: shift.startTime,
+          endTime: shift.endTime,
+          workingDays: shift.workingDays || [],
+        },
       },
     ];
 
     const updated = await prisma.shiftAssignment.update({
       where: { id: assignment.id },
       data: {
-        staffId: cleanStaffId,
+        staff: cleanStaffId,
         staffModel,
         shiftId: String(shift.id),
         departmentId: String(department.id),
@@ -734,12 +784,13 @@ export const updateShiftAssignment = async (req, res) => {
         workingDays,
         assignmentType: body.assignmentType || 'Regular',
         notes: String(body.notes || '').trim(),
-        ...(actorId ? { updatedById: actorId } : {}),
+        ...(actorId ? { updatedBy: actorId } : {}),
         history: nextHistory,
       },
     });
 
     const formattedAssignment = attachIdAliases(updated);
+    emitShiftAssignmentUpdated(req, reassigning ? 'reassigned' : 'updated', formattedAssignment);
     const shiftMap = new Map([[String(shift.id), shift]]);
     const staffMap = new Map([[member.id, member]]);
 
@@ -781,6 +832,7 @@ export const cancelShiftAssignment = async (req, res) => {
         changedBy: actorId || null,
         changedAt: new Date().toISOString(),
         snapshot: snapshot(assignment),
+        stateSnapshot: snapshot({ ...assignment, status: 'Cancelled' }),
       },
     ];
 
@@ -788,12 +840,13 @@ export const cancelShiftAssignment = async (req, res) => {
       where: { id: assignment.id },
       data: {
         status: 'Cancelled',
-        ...(actorId ? { updatedById: actorId } : {}),
+        ...(actorId ? { updatedBy: actorId } : {}),
         history: nextHistory,
       },
     });
 
     const formattedAssignment = attachIdAliases(updated);
+    emitShiftAssignmentUpdated(req, 'cancelled', formattedAssignment);
     const [directory, shiftMap] = await Promise.all([
       getDirectory(),
       getShiftMap([resolveAssignmentShiftId(formattedAssignment)]),

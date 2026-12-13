@@ -1,10 +1,33 @@
 import prisma from '../db/db.js';
 import { notifyClinicHeads } from '../utils/clinicHeadAlert.js';
+import { writeAuditEvent } from '../utils/auditLogger.js';
 
 const normalizeRoleName = (value) => String(value || '').trim().toLowerCase();
 
 const isValidRecordId = (value) =>
   typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 128;
+
+const normalizeDepartmentName = (value) => String(value || '').trim().toLowerCase();
+
+const clinicRoomOptions = [
+  { name: 'Card Room', departmentNames: ['Card Room'] },
+  { name: 'Examination Room', departmentNames: ['Examination Room'] },
+  { name: 'Emergency Room', departmentNames: ['Emergency Room'] },
+  { name: 'Laboratory Room', departmentNames: ['Laboratory Room'] },
+  { name: 'Dispensary', departmentNames: ['Dispensary', 'Dispensary Room'] },
+  { name: 'Drug Store', departmentNames: ['Drug Store'] },
+  { name: 'Injection & Dressing Room', departmentNames: ['Injection & Dressing Room'] },
+];
+
+const resolveClinicRooms = (departments) =>
+  clinicRoomOptions.map((option) => ({
+    ...option,
+    department: departments.find((department) =>
+      option.departmentNames.some(
+        (name) => normalizeDepartmentName(name) === normalizeDepartmentName(department.name)
+      )
+    ) || null,
+  }));
 
 const attachIdAliases = (record) => {
   if (!record || typeof record !== 'object') return record;
@@ -84,6 +107,7 @@ export const findStaffMembers = async ({
   search,
   status,
   includeStudents = false,
+  usersOnly = false,
 } = {}) => {
   const activeRoles = (await getActiveStaffRoles()).filter(
     (staffRole) => includeStudents || normalizeRoleName(staffRole.roleName) !== 'student'
@@ -116,7 +140,7 @@ export const findStaffMembers = async ({
   const searchLower = typeof search === 'string' && search.trim() ? search.trim().toLowerCase() : '';
 
   const [storedStaffRows, allUsers] = await Promise.all([
-    prisma.staff.findMany({ orderBy: { name: 'asc' } }),
+    usersOnly ? Promise.resolve([]) : prisma.staff.findMany({ orderBy: { name: 'asc' } }),
     prisma.user.findMany({
       select: {
         id: true,
@@ -131,6 +155,7 @@ export const findStaffMembers = async ({
         roles: true,
         position: true,
         department: true,
+        departmentId: true,
         dateJoined: true,
         status: true,
       },
@@ -181,6 +206,7 @@ export const findStaffMembers = async ({
         department: user.department || '',
         joinedDate: user.dateJoined,
         status: user.status,
+        ...(usersOnly ? { userId: uid, departmentId: user.departmentId || '' } : {}),
       };
     })
     .filter(
@@ -189,6 +215,8 @@ export const findStaffMembers = async ({
         (!roleFilter || normalizeRoleName(staff.role) === normalizeRoleName(roleFilter.roleName)) &&
         (!status || status === 'All' || staff.status === status)
     );
+
+  if (usersOnly) return userStaffMembers;
 
   const usersByEmail = new Map(
     allUsers
@@ -248,6 +276,176 @@ export const findStaffMembers = async ({
         (!staff.email || !storedEmails.has(String(staff.email).toLowerCase()))
     ),
   ];
+};
+
+export const getClinicRoomAssignments = async (req, res) => {
+  try {
+    const [staffMembers, departments] = await Promise.all([
+      findStaffMembers({ usersOnly: true }),
+      prisma.department.findMany({
+        where: { status: 'Active' },
+        select: { id: true, name: true, status: true },
+        orderBy: { name: 'asc' },
+      }),
+    ]);
+
+    const rooms = resolveClinicRooms(departments).map(({ name, department }) => ({
+      name,
+      departmentId: department?.id || null,
+      available: Boolean(department),
+      assignedCount: 0,
+    }));
+    const roomsByDepartmentId = new Map(
+      rooms.filter((room) => room.departmentId).map((room) => [room.departmentId, room])
+    );
+    const roomsByDepartmentName = new Map();
+    resolveClinicRooms(departments).forEach(({ name, departmentNames, department }) => {
+      if (!department) return;
+      departmentNames.forEach((departmentName) => {
+        roomsByDepartmentName.set(normalizeDepartmentName(departmentName), name);
+      });
+      roomsByDepartmentName.set(normalizeDepartmentName(department.name), name);
+    });
+
+    const staff = staffMembers.map((member) => {
+      const room = roomsByDepartmentId.get(member.departmentId)
+        || roomsByDepartmentName.get(normalizeDepartmentName(member.department));
+      const roomName = typeof room === 'string' ? room : room?.name || '';
+      const roomRecord = typeof room === 'string' ? rooms.find((item) => item.name === room) : room;
+      if (roomRecord && member.status === 'Active') roomRecord.assignedCount += 1;
+      return {
+        ...member,
+        roomName,
+        roomDepartmentId: roomRecord?.departmentId || '',
+      };
+    });
+
+    return res.status(200).json({ success: true, data: staff, rooms });
+  } catch (error) {
+    console.error('Failed to load clinic room assignments:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to load clinic room assignments.',
+    });
+  }
+};
+
+export const updateClinicRoomAssignment = async (req, res) => {
+  const staffId = typeof req.params?.staffId === 'string' ? req.params.staffId.trim() : '';
+  const departmentId = typeof req.body?.departmentId === 'string' ? req.body.departmentId.trim() : '';
+
+  if (!isValidRecordId(staffId) || !isValidRecordId(departmentId)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Choose a staff account and a clinic room.',
+    });
+  }
+
+  try {
+    const staffMember = (await findStaffMembers({ usersOnly: true })).find(
+      (member) => member.userId === staffId
+    );
+    if (!staffMember) {
+      return res.status(404).json({ success: false, message: 'Staff account not found.' });
+    }
+    if (staffMember.status !== 'Active') {
+      return res.status(409).json({
+        success: false,
+        message: 'Only active staff accounts can be assigned to a clinical room.',
+      });
+    }
+
+    const [target, departments] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: staffId },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          activeRole: true,
+          roles: true,
+          department: true,
+          departmentId: true,
+          status: true,
+        },
+      }),
+      prisma.department.findMany({
+        where: { status: 'Active' },
+        select: { id: true, name: true, status: true },
+      }),
+    ]);
+
+    if (!target) {
+      return res.status(404).json({ success: false, message: 'Staff account not found.' });
+    }
+    const assignedRoles = [target.role, target.activeRole, ...(Array.isArray(target.roles) ? target.roles : [])]
+      .map(normalizeDepartmentName);
+    if (assignedRoles.some((role) => ['admin', 'system admin', 'system_admin'].includes(role))) {
+      return res.status(403).json({ success: false, message: 'System Admin accounts cannot be assigned here.' });
+    }
+
+    const room = resolveClinicRooms(departments).find(
+      (option) => option.department?.id === departmentId
+    );
+    if (!room?.department) {
+      return res.status(400).json({
+        success: false,
+        message: 'Choose an active clinical room from the room list.',
+      });
+    }
+
+    await prisma.$transaction(async (transaction) => {
+      await transaction.user.update({
+        where: { id: staffId },
+        data: {
+          department: room.department.name,
+          departmentId: room.department.id,
+        },
+      });
+      if (target.email) {
+        await transaction.staff.updateMany({
+          where: { email: target.email },
+          data: { department: room.department.name },
+        });
+      }
+    });
+
+    let auditLogRecorded = true;
+    try {
+      await writeAuditEvent({
+        req,
+        action: 'STAFF_ROOM_ASSIGNED',
+        details: `Assigned ${target.name} to ${room.name}.`,
+        entityType: 'staff',
+        entityId: target.id,
+        changes: [{ field: 'department', from: target.department || '', to: room.department.name }],
+      });
+    } catch (auditError) {
+      auditLogRecorded = false;
+      console.error(`Failed to audit clinic room assignment for staff ${target.id}:`, auditError);
+    }
+
+    req.app.get('io')?.emit('clinic:staff-room-assignment-updated', {
+      staffId: target.id,
+      departmentId: room.department.id,
+      room: room.name,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: auditLogRecorded
+        ? `${target.name} assigned to ${room.name}.`
+        : `${target.name} assigned to ${room.name}, but the audit event could not be recorded.`,
+      auditLogRecorded,
+    });
+  } catch (error) {
+    console.error('Failed to update clinic room assignment:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to update the clinic room assignment.',
+    });
+  }
 };
 
 const findCurrentStaffMembers = async () =>
