@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Clock, FileText, PackagePlus, Plus, RefreshCw, Send, Trash2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, FileText, PackagePlus, Plus, RefreshCw, Send } from 'lucide-react';
+import { io } from 'socket.io-client';
 import { useAuth } from '../context/AuthContext.jsx';
 
 const blankItem = () => ({
@@ -8,6 +9,8 @@ const blankItem = () => ({
   uom: 'PKT',
   itemCategory: 'Medical Supplies',
   requestedQty: 1,
+  dateRequired: '',
+  remark: '',
 });
 
 const formatDate = (value) => {
@@ -27,7 +30,13 @@ const statusClassNames = {
   Rejected: 'bg-rose-100 text-rose-800',
 };
 
-export default function StoreRequisition() {
+const autoGrowTextArea = (textarea) => {
+  if (!textarea) return;
+  textarea.style.height = '0px';
+  textarea.style.height = `${textarea.scrollHeight}px`;
+};
+
+export default function StoreRequisition({ initialTab = '', receivingOnly = false }) {
   const { token, user } = useAuth();
   const roleNames = [user?.activeRole, user?.role, ...(Array.isArray(user?.roles) ? user.roles : [])]
     .filter(Boolean)
@@ -37,7 +46,7 @@ export default function StoreRequisition() {
     'clinic head', 'clinic manager', 'drug store', 'drug store manager',
     'main store keeper', 'main storekeeper', 'store keeper', 'storekeeper',
   ].includes(role));
-  const [activeTab, setActiveTab] = useState(canCreate ? 'new' : 'history');
+  const [activeTab, setActiveTab] = useState(initialTab || (canCreate ? 'new' : 'history'));
   const [reason, setReason] = useState('Routine Restock');
   const [items, setItems] = useState([blankItem()]);
   const [history, setHistory] = useState([]);
@@ -49,6 +58,11 @@ export default function StoreRequisition() {
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [sourceSubInventory, setSourceSubInventory] = useState('Dispensary Main Store');
+  const [preparedBy, setPreparedBy] = useState(user?.name || user?.username || '');
+  const [model20Number, setModel20Number] = useState('');
+  const [dateRequested, setDateRequested] = useState(() => new Date().toISOString().slice(0, 10));
+  const [transactionType, setTransactionType] = useState('Regular');
 
   const loadRequisitions = useCallback(async () => {
     setLoading(true);
@@ -86,6 +100,17 @@ export default function StoreRequisition() {
     void Promise.resolve().then(loadRequisitions);
   }, [loadRequisitions]);
 
+  useEffect(() => {
+    const socket = io({ auth: { token } });
+    socket.on('store-requisition-updated', loadRequisitions);
+    socket.on('clinic:inventory-updated', loadRequisitions);
+    return () => {
+      socket.off('store-requisition-updated', loadRequisitions);
+      socket.off('clinic:inventory-updated', loadRequisitions);
+      socket.disconnect();
+    };
+  }, [loadRequisitions, token]);
+
   const handleItemChange = (index, field, value) => {
     setItems((current) => current.map((item, itemIndex) => (
       itemIndex === index
@@ -102,6 +127,12 @@ export default function StoreRequisition() {
     try {
       const payload = {
         reason,
+        model20Number: model20Number.trim(),
+        sourceSubInventory,
+        preparedBy,
+        dateRequested,
+        destination: 'Drug Store',
+        transactionType,
         items: items.map((item) => ({
           ...item,
           itemCode: item.itemCode.trim(),
@@ -125,6 +156,9 @@ export default function StoreRequisition() {
       setHistory((current) => [result.data, ...current.filter((entry) => entry._id !== result.data._id)]);
       setItems([blankItem()]);
       setReason('Routine Restock');
+      setModel20Number('');
+      setDateRequested(new Date().toISOString().slice(0, 10));
+      setTransactionType('Regular');
       setNotice(`Requisition ${result.data.requisitionNo} submitted successfully.`);
       setActiveTab('history');
     } catch (submitError) {
@@ -228,12 +262,12 @@ export default function StoreRequisition() {
     <section className="min-h-screen space-y-5 bg-slate-100 p-4 text-xs sm:p-6">
       <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div>
-          <h1 className="text-sm font-bold text-slate-800">Store Requisition</h1>
-          <p className="mt-1 text-[11px] text-slate-500">Request drugs and supplies from the MAU Main Medical Store</p>
+          <h1 className="text-sm font-bold text-slate-800">{receivingOnly ? 'Stock Receiving (Model 22)' : 'Drug Requisition (Model 20)'}</h1>
+          <p className="mt-1 text-[11px] text-slate-500">{receivingOnly ? 'Verify and receive issued stock from the MAU Drug Store' : 'Submit an MKDU Model 20 requisition to the MAU Drug Store'}</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {canCreate && <button type="button" onClick={() => { setActiveTab('new'); setError(''); setNotice(''); }} className={`rounded-lg px-3.5 py-2 font-bold transition ${activeTab === 'new' ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-600'}`}>New Request</button>}
-          <button type="button" onClick={() => { setActiveTab('history'); setError(''); setNotice(''); }} className={`rounded-lg px-3.5 py-2 font-bold transition ${activeTab === 'history' ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-600'}`}>Request History</button>
+          {canCreate && !receivingOnly && <button type="button" onClick={() => { setActiveTab('new'); setError(''); setNotice(''); }} className={`rounded-lg px-3.5 py-2 font-bold transition ${activeTab === 'new' ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-600'}`}>New Model 20</button>}
+          <button type="button" onClick={() => { setActiveTab('history'); setError(''); setNotice(''); }} className={`rounded-lg px-3.5 py-2 font-bold transition ${activeTab === 'history' ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-600'}`}>{receivingOnly ? 'Receive Model 22 Stock' : 'Model 20 History'}</button>
           <button type="button" aria-label="Refresh requisitions" disabled={loading} onClick={() => void loadRequisitions()} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
           </button>
@@ -244,26 +278,52 @@ export default function StoreRequisition() {
       {notice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
 
       {activeTab === 'new' && (
-        <form onSubmit={(event) => void handleSubmit(event)} className="space-y-5 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
-          <div className="grid gap-4 border-b border-slate-200 pb-4 sm:grid-cols-2">
-            <label className="block space-y-1 font-bold text-slate-700">
-              Requisition Reason / Priority
-              <select value={reason} onChange={(event) => setReason(event.target.value)} className="w-full rounded-lg border border-slate-300 p-2 text-sm font-normal">
-                <option value="Routine Restock">Routine Restock</option>
-                <option value="Emergency Shortage">Emergency Shortage</option>
-                <option value="Seasonal Outbreak">Seasonal Outbreak</option>
+        <form
+          onSubmit={(event) => void handleSubmit(event)}
+          style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }}
+          className="space-y-4 rounded-lg border border-slate-400 bg-white p-3 shadow-sm sm:p-5"
+        >
+          {!receivingOnly && (
+            <header className="border-b-2 border-slate-700 pb-3 text-center leading-tight">
+              <p className="text-xs font-bold text-slate-950">The Federal Democratic Republic of Ethiopia</p>
+              <p className="mt-1 text-sm font-black text-slate-950">Mekdela Amba University</p>
+              <h1 className="mt-1 text-sm font-black text-slate-950">Print Model20 Report</h1>
+            </header>
+          )}
+          <div className="grid gap-3 border-y border-slate-300 py-3 sm:grid-cols-3">
+            <label className="text-xs font-bold text-slate-800">Source Sub-Inventory *
+              <select value={sourceSubInventory} onChange={(event) => setSourceSubInventory(event.target.value)} style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="mt-1 h-11 min-w-0 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal">
+                <option value="Dispensary Main Store">Dispensary Main Store</option>
+                <option value="Clinical Pharmacy">Clinical Pharmacy</option>
               </select>
             </label>
-            <label className="block space-y-1 font-bold text-slate-700">
-              Requested By
-              <input type="text" value={user?.name || ''} readOnly className="w-full rounded-lg border border-slate-300 bg-slate-50 p-2 text-sm font-normal" />
+            <label className="text-xs font-bold text-slate-800">Prepared By *
+              <select value={preparedBy} onChange={(event) => setPreparedBy(event.target.value)} style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="mt-1 h-11 min-w-0 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal">
+                <option value={user?.name || user?.username || ''}>{user?.name || user?.username || '—'}</option>
+              </select>
+            </label>
+            <label className="text-xs font-bold text-slate-800">Destination *
+              <input value="Drug Store" readOnly style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="mt-1 h-11 min-w-0 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 font-normal" />
+            </label>
+            <label className="text-xs font-bold text-slate-800">Model 20 Number
+              <input value={model20Number} onChange={(event) => setModel20Number(event.target.value)} placeholder="Generated when submitted" maxLength={100} style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="mt-1 h-11 min-w-0 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+            </label>
+            <label className="text-xs font-bold text-slate-800">Date Requested *
+              <input type="date" value={dateRequested} onChange={(event) => setDateRequested(event.target.value)} required style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="mt-1 h-11 min-w-0 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+            </label>
+            <label className="text-xs font-bold text-slate-800">Transaction Type *
+              <select value={transactionType} onChange={(event) => setTransactionType(event.target.value)} style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="mt-1 h-11 min-w-0 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal">
+                <option value="Regular">Regular</option>
+                <option value="Emergency">Emergency</option>
+                <option value="Move Order Issue">Move Order Issue</option>
+              </select>
             </label>
           </div>
 
-          <section className="rounded-lg border border-amber-200 bg-amber-50 p-4">
+          <section className="rounded border border-slate-300 bg-slate-50 p-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div><h2 className="font-bold text-amber-900">Low / Out-of-Stock Suggestions</h2><p className="mt-1 text-[11px] text-amber-800">Suggested quantity restores stock to the configured reorder level.</p></div>
-              <span className="rounded-full bg-white px-2.5 py-1 font-bold text-amber-800">{inventory.filter((item) => ['low_stock', 'out_of_stock'].includes(item.computedStatus)).length} items</span>
+              <h2 className="font-bold text-slate-800">Low / Out-of-Stock Suggestions</h2>
+              <span className="font-bold text-slate-700">{inventory.filter((item) => ['low_stock', 'out_of_stock'].includes(item.computedStatus)).length} items</span>
             </div>
             {inventoryError && <p role="status" className="mt-3 text-amber-900">{inventoryError}</p>}
             {!inventoryError && inventory.length === 0 && <p className="mt-3 text-amber-900">No stock suggestions are currently available.</p>}
@@ -286,22 +346,59 @@ export default function StoreRequisition() {
               <button type="button" onClick={addItem} className="inline-flex items-center gap-1 rounded-lg bg-sky-100 px-3 py-1.5 font-bold text-sky-700 hover:bg-sky-200"><Plus className="h-3.5 w-3.5" /> Add Item</button>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[720px] text-left">
-                <thead className="border-b border-slate-200 text-slate-500"><tr>
-                  <th className="pb-2 pr-2">Item Code</th><th className="pb-2 pr-2">Item Description</th><th className="pb-2 pr-2">UOM</th><th className="pb-2 pr-2">Requested Qty</th><th className="pb-2 text-center">Action</th>
+              <table className="w-full min-w-[1250px] border-collapse text-center">
+                <thead className="bg-slate-100 text-slate-700"><tr>
+                  <th className="border border-slate-300 p-2">S/No.</th><th className="border border-slate-300 p-2">Item Code</th><th className="border border-slate-300 p-2">Item Description</th><th className="border border-slate-300 p-2">UOM</th><th className="border border-slate-300 p-2">Quantity</th><th className="border border-slate-300 p-2">Date Required</th><th className="border border-slate-300 p-2">Remark</th>
                 </tr></thead>
                 <tbody className="divide-y divide-slate-100">
                   {items.map((item, index) => (
                     <tr key={index}>
-                      <td className="py-2 pr-2"><input type="text" placeholder="Item code" value={item.itemCode} onChange={(event) => handleItemChange(index, 'itemCode', event.target.value)} className="w-full rounded border border-slate-300 p-2" required maxLength={80} /></td>
-                      <td className="py-2 pr-2"><input type="text" placeholder="Medicine / supply description" value={item.itemDescription} onChange={(event) => handleItemChange(index, 'itemDescription', event.target.value)} className="w-full rounded border border-slate-300 p-2" required maxLength={200} /><input type="text" aria-label="Item category" placeholder="Category (optional)" value={item.itemCategory} onChange={(event) => handleItemChange(index, 'itemCategory', event.target.value)} className="mt-1 w-full rounded border border-slate-300 p-2 text-[11px]" maxLength={120} /></td>
-                      <td className="py-2 pr-2">
-                        <select value={item.uom} onChange={(event) => handleItemChange(index, 'uom', event.target.value)} className="rounded border border-slate-300 p-2">
+                      <td className="border border-slate-300 p-2 text-center">{index + 1}</td>
+                      <td className="w-40 border border-slate-300 p-2 align-top">
+                        <textarea
+                          rows={1}
+                          placeholder="Item code"
+                          value={item.itemCode}
+                          onChange={(event) => handleItemChange(index, 'itemCode', event.target.value)}
+                          onInput={(event) => autoGrowTextArea(event.currentTarget)}
+                          maxLength={80}
+                          required
+                          style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt', overflowWrap: 'anywhere', wordBreak: 'break-word', resize: 'none', overflowY: 'hidden' }}
+                          className="h-11 min-h-11 min-w-0 w-full rounded border border-slate-300 px-3 py-2 leading-relaxed whitespace-pre-wrap break-words"
+                        />
+                      </td>
+                      <td className="w-[22rem] border border-slate-300 p-2 align-top">
+                        <textarea
+                          rows={1}
+                          placeholder="Medicine / supply description"
+                          value={item.itemDescription}
+                          onChange={(event) => handleItemChange(index, 'itemDescription', event.target.value)}
+                          onInput={(event) => autoGrowTextArea(event.currentTarget)}
+                          maxLength={200}
+                          required
+                          style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt', overflowWrap: 'anywhere', wordBreak: 'break-word', resize: 'none', overflowY: 'hidden' }}
+                          className="h-11 min-h-11 min-w-0 w-full rounded border border-slate-300 px-3 py-2 text-left leading-relaxed whitespace-pre-wrap break-words"
+                        />
+                      </td>
+                      <td className="w-28 border border-slate-300 p-2">
+                        <select value={item.uom} onChange={(event) => handleItemChange(index, 'uom', event.target.value)} style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="h-11 min-w-0 w-full rounded border border-slate-300 px-2 py-2">
                           <option value="PKT">PKT</option><option value="EA">EA</option><option value="LT">LT</option><option value="Tablet">Tablet</option><option value="Bottle">Bottle</option>
                         </select>
                       </td>
-                      <td className="py-2 pr-2"><input type="number" min="1" step="1" value={item.requestedQty} onChange={(event) => handleItemChange(index, 'requestedQty', event.target.value)} className="w-28 rounded border border-slate-300 p-2 font-bold text-sky-700" required /></td>
-                      <td className="py-2 text-center"><button type="button" aria-label={`Remove item ${index + 1}`} onClick={() => removeItem(index)} disabled={items.length === 1} className="rounded p-1.5 text-rose-600 hover:bg-rose-50 disabled:opacity-40"><Trash2 className="h-4 w-4" /></button></td>
+                      <td className="w-32 border border-slate-300 p-2"><input type="number" min="1" step="1" value={item.requestedQty} onChange={(event) => handleItemChange(index, 'requestedQty', event.target.value)} style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="h-11 min-w-0 w-full rounded border border-slate-300 px-3 py-2 text-sky-700" required /></td>
+                      <td className="w-44 border border-slate-300 p-2"><input type="date" value={item.dateRequired} onChange={(event) => handleItemChange(index, 'dateRequired', event.target.value)} style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="h-11 min-w-0 w-full rounded border border-slate-300 px-3 py-2" /></td>
+                      <td className="w-[18rem] border border-slate-300 p-2 align-top">
+                        <textarea
+                          rows={1}
+                          value={item.remark}
+                          onChange={(event) => handleItemChange(index, 'remark', event.target.value)}
+                          onInput={(event) => autoGrowTextArea(event.currentTarget)}
+                          placeholder="Remark"
+                          maxLength={250}
+                          style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt', overflowWrap: 'anywhere', wordBreak: 'break-word', resize: 'none', overflowY: 'hidden' }}
+                          className="h-11 min-h-11 min-w-0 w-full rounded border border-slate-300 px-3 py-2 leading-relaxed whitespace-pre-wrap break-words"
+                        />
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -310,7 +407,7 @@ export default function StoreRequisition() {
           </div>
           <div className="flex justify-end border-t border-slate-200 pt-4">
             <button type="submit" disabled={saving || loading} className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-5 py-2.5 font-bold text-white shadow-sm hover:bg-sky-700 disabled:opacity-50">
-              <Send className="h-4 w-4" />{saving ? 'Submitting…' : 'Submit Requisition'}
+              <Send className="h-4 w-4" />{saving ? 'Submitting…' : 'Submit to Drug Store'}
             </button>
           </div>
         </form>
@@ -318,11 +415,18 @@ export default function StoreRequisition() {
 
       {activeTab === 'history' && (
         <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-          <header className="border-b border-slate-200 p-4"><h2 className="font-bold text-slate-800">Requisition History</h2><p className="mt-1 text-slate-500">Requests submitted to the Main Store</p></header>
+          {receivingOnly && (
+            <header className="border-b-2 border-slate-700 px-5 py-4 text-center">
+              <p className="text-xs font-bold text-slate-950">The Federal Democratic Republic of Ethiopia</p>
+              <p className="mt-1 text-sm font-black text-slate-950">Mekdela Amba University</p>
+              <h2 className="mt-1 text-sm font-black text-slate-950">Receipt For Articles Or Property Issued</h2>
+            </header>
+          )}
+          <header className="border-b border-slate-200 p-4"><h2 className="font-bold text-slate-800">{receivingOnly ? 'Model 22 Receiving' : 'Model 20 Requisition History'}</h2><p className="mt-1 text-slate-500">{receivingOnly ? 'Verify issued items and receive them into Dispensary Inventory' : 'Requests submitted to the MAU Drug Store'}</p></header>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[1000px] text-left">
               <thead className="bg-slate-50 text-slate-500"><tr>
-                <th className="p-3">Requisition No.</th><th className="p-3">Date</th><th className="p-3">Requested By</th><th className="p-3">Reason</th><th className="p-3">Status</th><th className="p-3">Model 22 Ref</th><th className="p-3">Items</th><th className="p-3">Workflow</th>
+                <th className="p-3">Model 20 Number</th><th className="p-3">Date Requested</th><th className="p-3">Requested By</th><th className="p-3">Reason</th><th className="p-3">Status</th><th className="p-3">Model 22 No.</th><th className="p-3">Items</th><th className="p-3">Workflow</th>
               </tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {loading ? <tr><td colSpan="8" className="p-8 text-center text-slate-500">Loading requisition history…</td></tr>
@@ -340,7 +444,15 @@ export default function StoreRequisition() {
                           <td className="p-3 text-slate-600">{formatDate(request.createdAt)}</td>
                           <td className="p-3 text-slate-600">{request.requestedBy || '—'}</td>
                           <td className="p-3 font-semibold text-slate-800">{request.reason}</td>
-                          <td className="p-3"><StatusBadge status={request.status} /></td>
+                          <td className="p-3">
+                            {request.status === 'Pending Approval' ? (
+                              <button type="button" disabled className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2.5 py-1.5 text-[11px] font-bold text-emerald-800">
+                                Submitted to Drug Store
+                              </button>
+                            ) : (
+                              <StatusBadge status={request.status} />
+                            )}
+                          </td>
                           <td className="p-3 font-mono text-slate-600">{(request.model22Issues || []).map((entry) => entry.model22Reference).join(', ') || request.model22Reference || '—'}</td>
                           <td className="p-3">{Array.isArray(request.items) ? request.items.length : 0} items</td>
                           <td className="p-3">
@@ -397,24 +509,63 @@ export default function StoreRequisition() {
                                     </section>
                                   )}
                                   {canReceive && (
-                                    <section className="space-y-2 border-t border-slate-200 pt-3">
-                                      <h3 className="font-bold text-slate-800">Cross-check and confirm physical receipt</h3>
-                                      <p className="text-[11px] text-slate-600">Confirm only quantities physically received against the Model 22 voucher. Batch, expiry, and unit price are required to update stock safely.</p>
-                                      <div className="space-y-3">
+                                    <section
+                                      style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }}
+                                      className="space-y-3 border-t border-slate-200 pt-3"
+                                    >
+                                      <div className="grid gap-2 border-y border-slate-300 py-2 text-left sm:grid-cols-2">
+                                        <p><strong>Model 22 No.:</strong> {request.model22Reference || '—'}</p>
+                                        <p><strong>Issued Date:</strong> {formatDate(request.issuedAt)}</p>
+                                        <p><strong>Transaction Type:</strong> Move Order Issue</p>
+                                        <p><strong>Destination:</strong> Clinical Pharmacy</p>
+                                      </div>
+                                      <p className="text-left">Confirm only quantities physically received against the Model 22 voucher. Batch, expiry, and unit price are required to update stock safely.</p>
+                                      <div className="overflow-x-auto">
+                                        <table className="w-full min-w-[1500px] border-collapse text-center">
+                                          <thead className="bg-slate-100 text-slate-800">
+                                            <tr>
+                                              <th className="border border-slate-300 p-2">S/No.</th>
+                                              <th className="border border-slate-300 p-2">Item / Item Code</th>
+                                              <th className="border border-slate-300 p-2">Item Description</th>
+                                              <th className="border border-slate-300 p-2">UOM</th>
+                                              <th className="border border-slate-300 p-2">Sub Inventory</th>
+                                              <th className="border border-slate-300 p-2">Item Category</th>
+                                              <th className="border border-slate-300 p-2">Lot / Batch No.</th>
+                                              <th className="border border-slate-300 p-2">Serial</th>
+                                              <th className="border border-slate-300 p-2">Sequence # Printed Pad<br />From / To</th>
+                                              <th className="border border-slate-300 p-2">Qty</th>
+                                              <th className="border border-slate-300 p-2">Unit Price</th>
+                                              <th className="border border-slate-300 p-2">Total Amount</th>
+                                              <th className="border border-slate-300 p-2">Remark</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody>
                                         {request.items.map((item, index) => {
                                           const outstanding = Math.max(0, item.issuedQty - item.receivedQty);
                                           if (!outstanding) return null;
                                           return (
-                                            <div key={item._id} className="grid gap-2 rounded border border-slate-200 bg-white p-3 sm:grid-cols-2 xl:grid-cols-3">
-                                              <p className="sm:col-span-2 xl:col-span-3"><strong>{item.itemDescription}</strong> · Issued {item.issuedQty} · Already received {item.receivedQty || 0} · Outstanding {outstanding} {item.uom}</p>
-                                              <label>Received quantity<input type="number" min="0.001" max={outstanding} step="any" value={workflow.receipts[index].quantity} onChange={(event) => updateWorkflow('receipts', index, 'quantity', event.target.value)} className="mt-1 w-full rounded border border-slate-300 p-2" required /></label>
-                                              <label>Batch / Lot number<input value={workflow.receipts[index].batchNumber} onChange={(event) => updateWorkflow('receipts', index, 'batchNumber', event.target.value)} className="mt-1 w-full rounded border border-slate-300 p-2" required maxLength={100} /></label>
-                                              <label>Serial number (optional)<input value={workflow.receipts[index].serialNumber} onChange={(event) => updateWorkflow('receipts', index, 'serialNumber', event.target.value)} className="mt-1 w-full rounded border border-slate-300 p-2" maxLength={100} /></label>
-                                              <label>Expiry date<input type="date" value={workflow.receipts[index].expiryDate} onChange={(event) => updateWorkflow('receipts', index, 'expiryDate', event.target.value)} className="mt-1 w-full rounded border border-slate-300 p-2" required /></label>
-                                              <label>Unit price (ETB)<input type="number" min="0" step="0.01" value={workflow.receipts[index].unitPrice} onChange={(event) => updateWorkflow('receipts', index, 'unitPrice', event.target.value)} className="mt-1 w-full rounded border border-slate-300 p-2" required /></label>
-                                            </div>
+                                            <tr key={item._id}>
+                                              <td className="border border-slate-300 p-2">{index + 1}</td>
+                                              <td className="border border-slate-300 p-2 font-mono">{item.itemCode || '—'}</td>
+                                              <td className="border border-slate-300 p-2">{item.itemDescription || '—'}</td>
+                                              <td className="border border-slate-300 p-2">{item.uom || '—'}</td>
+                                              <td className="border border-slate-300 p-2">Clinical Pharmacy</td>
+                                              <td className="border border-slate-300 p-2">{item.itemCategory || 'Medical Supplies'}</td>
+                                              <td className="border border-slate-300 p-2">
+                                                <input aria-label={`${item.itemDescription} batch or lot number`} value={workflow.receipts[index].batchNumber} onChange={(event) => updateWorkflow('receipts', index, 'batchNumber', event.target.value)} style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="min-h-11 min-w-32 w-full rounded border border-slate-300 px-2 py-2" required maxLength={100} />
+                                                <input aria-label={`${item.itemDescription} expiry date`} type="date" value={workflow.receipts[index].expiryDate} onChange={(event) => updateWorkflow('receipts', index, 'expiryDate', event.target.value)} style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="mt-1 min-h-11 min-w-32 w-full rounded border border-slate-300 px-2 py-2" required />
+                                              </td>
+                                              <td className="border border-slate-300 p-2"><input value={workflow.receipts[index].serialNumber} onChange={(event) => updateWorkflow('receipts', index, 'serialNumber', event.target.value)} style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="min-h-11 min-w-24 w-full rounded border border-slate-300 px-2 py-2" maxLength={100} /></td>
+                                              <td className="border border-slate-300 p-2"><span>— / —</span></td>
+                                              <td className="border border-slate-300 p-2"><input type="number" min="0.001" max={outstanding} step="any" value={workflow.receipts[index].quantity} onChange={(event) => updateWorkflow('receipts', index, 'quantity', event.target.value)} style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="min-h-11 min-w-24 w-full rounded border border-slate-300 px-2 py-2" required /></td>
+                                              <td className="border border-slate-300 p-2"><input type="number" min="0" step="0.01" value={workflow.receipts[index].unitPrice} onChange={(event) => updateWorkflow('receipts', index, 'unitPrice', event.target.value)} style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="min-h-11 min-w-28 w-full rounded border border-slate-300 px-2 py-2" required /></td>
+                                              <td className="border border-slate-300 p-2 font-bold">{((Number(workflow.receipts[index].quantity) || 0) * (Number(workflow.receipts[index].unitPrice) || 0)).toFixed(2)} ETB</td>
+                                              <td className="border border-slate-300 p-2"><input value="" readOnly placeholder="—" style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} className="min-h-11 min-w-32 w-full rounded border border-slate-300 px-2 py-2" /></td>
+                                            </tr>
                                           );
                                         })}
+                                          </tbody>
+                                        </table>
                                       </div>
                                       <button type="button" disabled={processing} onClick={() => void submitWorkflow(request._id, 'receive', { model22Reference: request.model22Reference, items: workflow.receipts.filter((item) => item.quantity > 0) }, 'Receipt confirmed and stock updated.')} className="rounded bg-emerald-700 px-3 py-2 font-bold text-white disabled:opacity-50">Confirm Receipt &amp; Update Inventory</button>
                                     </section>

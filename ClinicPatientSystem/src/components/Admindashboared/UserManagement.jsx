@@ -39,6 +39,20 @@ const initialForm = {
   requirePasswordChange: true,
 };
 
+const PROFESSIONAL_QUALIFICATIONS = [
+  'General Practitioner (MD)',
+  'Health Officer (BSc)',
+  'BSc Nurse',
+  'Clinical Nurse (Diploma)',
+  'Medical Laboratory Technologist (BSc)',
+  'Medical Laboratory Technician (Diploma)',
+  'Pharmacist (BPharm)',
+  'Pharmacy Technician (Diploma)',
+  'Health Informatics / HIT',
+  'Midwife',
+  'Administrative / Support Staff',
+];
+
 const isValidFullName = (value) => {
   const name = value.trim();
   return name.length >= 3 && name.length <= 120 && /^\p{L}+(?:\s+\p{L}+)*$/u.test(name);
@@ -588,7 +602,12 @@ const UserManagement = () => {
                             <input type="tel" pattern="(09[0-9]{8}|\+2519[0-9]{8})" title="Use 09 followed by 8 digits, or +2519 followed by 8 digits." placeholder="09XXXXXXXX or +2519XXXXXXXX" required={!form.email} maxLength="13" autoComplete="tel" value={form.phoneNumber} onChange={(event) => setForm({ ...form, phoneNumber: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100" />
                           </label>
                           <label className="text-xs font-semibold text-slate-700">Professional qualification
-                            <input maxLength="120" value={form.qualification} onChange={(event) => setForm({ ...form, qualification: event.target.value })} placeholder="e.g. General Practitioner" className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" />
+                            <select value={form.qualification} onChange={(event) => setForm({ ...form, qualification: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal">
+                              <option value="">Select qualification</option>
+                              {PROFESSIONAL_QUALIFICATIONS.map((qualification) => (
+                                <option key={qualification} value={qualification}>{qualification}</option>
+                              ))}
+                            </select>
                           </label>
                           <label className="text-xs font-semibold text-slate-700">Professional registration number
                             <input maxLength="120" value={form.registrationNo} onChange={(event) => setForm({ ...form, registrationNo: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" />

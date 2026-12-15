@@ -62,6 +62,7 @@ export const getDispensaryDashboard = async (req, res) => {
       allPatients,
       allQueueRows,
       recentDispensingLogs,
+      recentRequisitions,
     ] = await Promise.all([
       prisma.clinicInventory.findMany({
         orderBy: { itemName: 'asc' },
@@ -96,6 +97,8 @@ export const getDispensaryDashboard = async (req, res) => {
           patientName: true,
           patientRecordId: true,
           visitDate: true,
+          department: true,
+          emergency: true,
           diagnosis: true,
           examination: true,
         },
@@ -140,6 +143,12 @@ export const getDispensaryDashboard = async (req, res) => {
           dispensedToPatientId: true,
           dispensedAt: true,
         },
+      }),
+      prisma.storeRequisition.findMany({
+        where: { department: { contains: 'Dispensary', mode: 'insensitive' } },
+        orderBy: { updatedAt: 'desc' },
+        take: 20,
+        select: { status: true, requisitionNo: true, model22Reference: true, updatedAt: true },
       }),
     ]);
 
@@ -240,6 +249,19 @@ export const getDispensaryDashboard = async (req, res) => {
 
     const todayQueueCount = isPharmacist && dispensaryDepartment ? filteredQueue.length : null;
     const pendingDispenseCount = isPharmacist && dispensaryDepartment ? prescriptionVisits.length : null;
+    const dispensedTodayCount = recentDispensingLogs
+      .filter((log) => getClinicDateKey(new Date(log.dispensedAt)) === today)
+      .reduce((sum, log) => sum + Number(log.quantityDispensed || 0), 0);
+    const latestRequisition = recentRequisitions[0] || null;
+    const pendingRequisitionCount = recentRequisitions.filter((request) =>
+      ['Pending Approval', 'Partially Issued', 'Partially Received'].includes(request.status)
+    ).length;
+    const pendingModel20Count = recentRequisitions.filter((request) =>
+      ['Pending Approval', 'Approved', 'Partially Issued'].includes(request.status)
+    ).length;
+    const pendingModel22Count = recentRequisitions.filter((request) =>
+      ['Issued', 'Issued (Model 22)', 'Partially Issued', 'Partially Received'].includes(request.status)
+    ).length;
     const queue = filteredQueue.slice(0, 8);
 
     const trendMap = new Map();
@@ -321,6 +343,12 @@ export const getDispensaryDashboard = async (req, res) => {
         summary: {
           todayQueueCount,
           pendingDispenseCount,
+          dispensedTodayCount,
+          pendingRequisitionCount,
+          pendingModel20Count,
+          pendingModel22Count,
+          latestRequisitionStatus: latestRequisition?.status || null,
+          latestRequisitionNo: latestRequisition?.requisitionNo || null,
           lowStockCount: inventoryStatus.filter((item) =>
             ['low_stock', 'out_of_stock'].includes(item.computedStatus)
           ).length,
@@ -364,6 +392,11 @@ export const getDispensaryDashboard = async (req, res) => {
             kebele: patient?.kebele || '',
             visitDate: visit.visitDate,
             diagnosis: visit.diagnosis || '',
+            sourceRoom: visit.emergency
+              ? 'Emergency Room'
+              : (['Examination Room', 'Emergency Room'].includes(visit.department)
+                  ? visit.department
+                  : 'Examination Room'),
             studentId: patient?.universityIdNumber || '',
             allergies: patient?.allergies || [],
             status: exam.prescriptionStatus || 'Pending',
@@ -420,6 +453,15 @@ export const getDispensaryDashboard = async (req, res) => {
           };
         }),
         alerts: { lowStockItems, expiryItems },
+        model22Alerts: recentRequisitions
+          .filter((request) => ['Issued', 'Issued (Model 22)', 'Partially Issued', 'Partially Received'].includes(request.status))
+          .slice(0, 5)
+          .map((request) => ({
+            requisitionNo: request.requisitionNo,
+            model22Reference: request.model22Reference || '—',
+            status: request.status,
+            updatedAt: request.updatedAt,
+          })),
         inventory: inventoryStatus,
         expiryWarningDays,
         weeklyTrend: completeWeeklyTrend,
@@ -472,8 +514,84 @@ export const getDispensaryHistory = async (req, res) => {
       orderBy: { dispensedAt: 'desc' },
       take: 500,
     });
+    const patientIds = [...new Set(logs.map((log) => log.dispensedToPatientId).filter(Boolean))];
+    const [patients, visits] = await Promise.all([
+      prisma.patient.findMany({
+        where: { patientId: { in: patientIds } },
+        select: {
+          patientId: true,
+          fullName: true,
+          cardNumber: true,
+          sex: true,
+          age: true,
+          universityIdNumber: true,
+          governmentIdNumber: true,
+          phoneNumber: true,
+          region: true,
+          town: true,
+          woreda: true,
+          kebele: true,
+        },
+      }),
+      prisma.clinicVisit.findMany({
+        where: { patientId: { in: patientIds } },
+        orderBy: { visitDate: 'desc' },
+        take: 1000,
+        select: { patientId: true, visitDate: true, diagnosis: true, examination: true },
+      }),
+    ]);
+    const patientMap = new Map(patients.map((patient) => [patient.patientId, patient]));
+    const visitMap = new Map();
+    for (const visit of visits) {
+      if (visit.patientId && !visitMap.has(visit.patientId)) visitMap.set(visit.patientId, visit);
+    }
+    const data = logs.map((log) => {
+      const patient = patientMap.get(log.dispensedToPatientId);
+      const visit = visitMap.get(log.dispensedToPatientId);
+      const examination = visit?.examination && typeof visit.examination === 'object'
+        ? visit.examination
+        : {};
+      const prescription = (Array.isArray(examination.prescriptions) ? examination.prescriptions : [])
+        .find((item) => String(item.medicine || '').trim().toLowerCase() === String(log.medicineName || '').trim().toLowerCase());
+      const prescriptions = Array.isArray(examination.prescriptions) ? examination.prescriptions : [];
+      const totalPriceCents = prescriptions.length
+        ? prescriptions.reduce((sum, item) => sum + (Number(item.priceCents) || 0), 0)
+        : prescription?.priceCents != null
+          ? Number(prescription.priceCents)
+          : null;
+      return attachIdAliases({
+        ...log,
+        patientName: patient?.fullName || '',
+        mrn: patient?.cardNumber || log.dispensedToPatientId || '',
+        sex: patient?.sex || '',
+        age: patient?.age ?? null,
+        weight: examination.vitals?.weight || '',
+        studentId: patient?.universityIdNumber || '',
+        governmentIdNumber: patient?.governmentIdNumber || '',
+        phoneNumber: patient?.phoneNumber || '',
+        region: patient?.region || '',
+        town: patient?.town || '',
+        woreda: patient?.woreda || '',
+        kebele: patient?.kebele || '',
+        patientType: examination.prescriptionPatientType || 'outpatient',
+        diagnosis: visit?.diagnosis || examination.diagnosis || examination.mainDiagnosis || '',
+        drugDetails: prescription || null,
+        totalPriceCents: Number.isFinite(totalPriceCents) ? totalPriceCents : null,
+        prescriberQualification: examination.prescriber?.qualification || '',
+        prescriberRegistration: examination.prescriber?.registration || '',
+        prescriberSignedAt: examination.prescriber?.signedAt || null,
+        evaluatedBy: examination.prescriptionEvaluatedBy || '',
+        evaluatedAt: examination.prescriptionEvaluatedAt || null,
+        evaluatorQualification: examination.prescriptionEvaluatorQualification || '',
+        evaluatorRegistration: examination.prescriptionEvaluatorRegistration || '',
+        prescriber: examination.prescriptionPrescriberName
+          || examination.prescriberName
+          || examination.prescriber?.name
+          || '',
+      });
+    });
 
-    return res.status(200).json({ success: true, data: logs.map(attachIdAliases) });
+    return res.status(200).json({ success: true, data });
   } catch (error) {
     console.error('Failed to load dispensary issue history:', error);
     return res

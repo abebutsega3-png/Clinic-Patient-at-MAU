@@ -1,67 +1,65 @@
 import React from 'react';
 import {
   BarChart3,
-  ChevronRight,
   ClipboardList,
-  Clock3,
-  FileText,
+  History,
   LayoutDashboard,
-  Megaphone,
   Package,
   ReceiptText,
+  Settings,
 } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 import MauClinicLogo from '../MauClinicLogo.jsx';
 
 const navigationGroups = [
   {
-    id: 'prescriptions',
-    label: 'Prescriptions & Dispensing',
+    id: 'prescription-queue',
+    label: 'Prescription Queue',
     icon: ClipboardList,
     path: '/dispensary/pending-orders',
   },
   {
-    id: 'inventory',
+    id: 'dispensing-history',
+    label: 'Dispensing History',
+    icon: History,
+    path: '/dispensary/history',
+  },
+  {
+    id: 'dispensary-stock',
     label: 'Dispensary Inventory',
     icon: Package,
     path: '/dispensary/stock',
   },
   {
-    id: 'requisition',
-    label: 'Store Requisition',
+    id: 'model20',
+    label: 'Drug Requisition (Model 20)',
     icon: ReceiptText,
-    path: '/dispensary/requisitions',
+    path: '/dispensary/model20',
   },
   {
-    id: 'reports',
-    label: 'Reports',
-    icon: BarChart3,
-    path: '/dispensary/reports/daily',
-  },
-  {
-    id: 'attendance',
-    label: 'My Attendance',
-    icon: Clock3,
-    path: '/dispensary/attendance',
+    id: 'model22',
+    label: 'Stock Receiving (Model 22)',
+    icon: Package,
+    path: '/dispensary/model22',
   },
   {
     id: 'department-report',
     label: 'Department Report',
-    icon: FileText,
-    path: '/department-reports',
+    icon: BarChart3,
+    path: '/dispensary/department-report',
   },
   {
-    id: 'announcements',
-    label: 'Announcements',
-    icon: Megaphone,
-    path: '/announcements',
+    id: 'settings',
+    label: 'Settings',
+    icon: Settings,
+    path: '/dispensary/settings',
   },
 ];
 
 const DispensaryRoomSidebar = ({ isOpen = true, onNavigate }) => {
   return (
     <aside
-      className={`fixed left-0 top-0 z-30 flex h-screen w-64 flex-col overflow-hidden bg-[#0B1E36] text-slate-300 shadow-xl transition-transform duration-200 ${
+      className={`fixed left-0 top-0 z-30 flex h-screen w-64 flex-col overflow-hidden bg-[#081b33] text-slate-300 shadow-xl transition-transform duration-200 ${
         isOpen ? 'translate-x-0' : '-translate-x-full'
       } lg:translate-x-0`}
     >
@@ -91,9 +89,8 @@ const DispensaryRoomSidebar = ({ isOpen = true, onNavigate }) => {
         >
           <div className="flex items-center gap-3">
             <LayoutDashboard size={16} className="shrink-0" aria-hidden="true" />
-            <span>Dispensary Dashboard</span>
+            <span>Dashboard</span>
           </div>
-          <ChevronRight size={14} className="text-slate-400" />
         </NavLink>
 
         {/* Categories Links (No sub-items array) */}
@@ -114,7 +111,6 @@ const DispensaryRoomSidebar = ({ isOpen = true, onNavigate }) => {
               <Icon size={16} className="shrink-0 text-sky-400" aria-hidden="true" />
               <span>{label}</span>
             </div>
-            <ChevronRight size={14} className="text-slate-400" />
           </NavLink>
         ))}
       </nav>

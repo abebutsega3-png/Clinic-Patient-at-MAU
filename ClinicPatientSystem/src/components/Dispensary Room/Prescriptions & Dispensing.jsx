@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, FileText, Pill, RefreshCw } from 'lucide-react';
+import { io } from 'socket.io-client';
 import { useAuth } from '../context/AuthContext.jsx';
 
 const formatDate = (value) => {
@@ -8,9 +9,9 @@ const formatDate = (value) => {
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString();
 };
 
-const PrescriptionsDispensing = () => {
+const PrescriptionsDispensing = ({ initialTab = 'pending' }) => {
   const { token, user } = useAuth();
-  const [activeTab, setActiveTab] = useState('pending');
+  const [activeTab, setActiveTab] = useState(initialTab);
   const [pendingPrescriptions, setPendingPrescriptions] = useState([]);
   const [historyLogs, setHistoryLogs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -20,6 +21,11 @@ const PrescriptionsDispensing = () => {
   const [success, setSuccess] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [priceInputs, setPriceInputs] = useState({});
+  const [historySearch, setHistorySearch] = useState('');
+  const [historyDate, setHistoryDate] = useState('');
+  const [historyDispenser, setHistoryDispenser] = useState('');
+  const [selectedHistoryLog, setSelectedHistoryLog] = useState(null);
+  const [selectedPrescriptionVisitId, setSelectedPrescriptionVisitId] = useState('');
 
   const loadPendingPrescriptions = useCallback(async () => {
     const response = await fetch('/api/dispensary/dashboard', {
@@ -72,6 +78,17 @@ const PrescriptionsDispensing = () => {
   useEffect(() => {
     void Promise.resolve().then(loadData);
   }, [loadData, refreshKey]);
+
+  useEffect(() => {
+    const socket = io({ auth: { token } });
+    socket.on('clinic:prescription-updated', loadData);
+    socket.on('clinic:inventory-updated', loadData);
+    return () => {
+      socket.off('clinic:prescription-updated', loadData);
+      socket.off('clinic:inventory-updated', loadData);
+      socket.disconnect();
+    };
+  }, [loadData, token]);
 
   const saveAllergyVerification = async (visit) => {
     const verification = visit.verificationSelection || '';
@@ -145,6 +162,28 @@ const PrescriptionsDispensing = () => {
     }
   };
 
+  const filteredHistoryLogs = useMemo(() => {
+    const search = historySearch.trim().toLowerCase();
+    return historyLogs.filter((log) => {
+      const matchesSearch = !search || [
+        log.dispensedToPatientId,
+        log.dispensedByDoctorOrPharmacist,
+        log.medicineName,
+        log.prescribedBy,
+        log.patientName,
+        log.mrn,
+        log.studentId,
+      ].some((value) => String(value || '').toLowerCase().includes(search));
+      const matchesDate = !historyDate || (() => {
+        const date = new Date(log.dispensedAt);
+        return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === historyDate;
+      })();
+      const matchesDispenser = !historyDispenser
+        || String(log.dispensedByDoctorOrPharmacist || '').toLowerCase() === historyDispenser;
+      return matchesSearch && matchesDate && matchesDispenser;
+    });
+  }, [historyDate, historyDispenser, historyLogs, historySearch]);
+
   return (
     <div className="min-h-screen space-y-6 bg-slate-100 px-2 py-4 text-xs sm:px-4 sm:py-6 lg:px-6">
       <header className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -180,7 +219,51 @@ const PrescriptionsDispensing = () => {
           </div>
         ) : (
           <div className="space-y-4">
-            {pendingPrescriptions.map((visit) => {
+            {!selectedPrescriptionVisitId ? (
+              <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[900px] text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600">
+                      <tr>
+                        <th scope="col" className="px-3 py-3">#</th>
+                        <th scope="col" className="px-3 py-3">Card No.</th>
+                        <th scope="col" className="px-3 py-3">Patient&apos;s Full Name</th>
+                        <th scope="col" className="px-3 py-3">Source Room</th>
+                        <th scope="col" className="px-3 py-3">Prescription Date &amp; Time</th>
+                        <th scope="col" className="px-3 py-3">Status</th>
+                        <th scope="col" className="px-3 py-3">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {pendingPrescriptions.map((visit, index) => (
+                        <tr key={visit.visitId} className="hover:bg-slate-50">
+                          <td className="px-3 py-3 text-slate-500">{index + 1}</td>
+                          <td className="px-3 py-3 font-bold text-slate-800">{visit.cardNumber || '—'}</td>
+                          <td className="px-3 py-3 font-semibold text-slate-800">{visit.patientName || '—'}</td>
+                          <td className="px-3 py-3 text-slate-700">{visit.sourceRoom || '—'}</td>
+                          <td className="px-3 py-3 text-slate-600">{formatDate(visit.visitDate)}</td>
+                          <td className="px-3 py-3"><span className="rounded-full bg-amber-100 px-2.5 py-1 font-bold text-amber-800">{visit.status || 'Pending'}</span></td>
+                          <td className="px-3 py-3">
+                            <button type="button" onClick={() => setSelectedPrescriptionVisitId(visit.visitId)} className="rounded-md border border-blue-300 bg-blue-50 px-3 py-1.5 font-bold text-blue-700 hover:bg-blue-100">
+                              Open Prescription
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            ) : (
+              <div className="flex justify-start">
+                <button type="button" onClick={() => setSelectedPrescriptionVisitId('')} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">
+                  Back to Prescription Queue
+                </button>
+              </div>
+            )}
+            {pendingPrescriptions.filter((visit) => (
+              selectedPrescriptionVisitId && visit.visitId === selectedPrescriptionVisitId
+            )).map((visit) => {
               const knownAllergies = (visit.allergies || []).filter((allergy) => (
                 typeof allergy === 'string' && allergy.trim() && !/^(nka|no known allergies)$/i.test(allergy.trim())
               ));
@@ -200,10 +283,10 @@ const PrescriptionsDispensing = () => {
                 return total + (Number(price.birr) || 0) * 100 + (Number(price.cent) || 0);
               }, 0);
               return (
-                <article key={visit.visitId} className="mx-auto w-full max-w-6xl space-y-4 rounded-xl border border-slate-300 bg-white p-4 font-serif text-slate-900 shadow-sm sm:p-6 lg:p-8">
+                <article id={`prescription-${visit.visitId}`} key={visit.visitId} className="mx-auto w-full max-w-6xl max-h-[calc(100dvh-9rem)] space-y-4 overflow-y-auto rounded-xl border border-slate-300 bg-white p-4 font-serif text-slate-900 shadow-sm sm:p-6 lg:p-8">
                   <header className="border-b border-slate-700 pb-2 text-center">
                     <h2 className="text-lg font-extrabold tracking-wide">MEKDELA AMBA UNIVERSITY</h2>
-                    <p className="text-xs font-bold uppercase underline">Prescription Paper</p>
+                    <p className="text-xs font-bold uppercase underline">PRESCRIPTION PAPER</p>
                     <p className="mt-1 text-[11px] text-slate-600">{visit.visitNumber || visit.visitId} · {formatDate(visit.visitDate)}</p>
                   </header>
 
@@ -215,7 +298,7 @@ const PrescriptionsDispensing = () => {
                     <p><strong>Card No. / MRN:</strong> {visit.cardNumber || '—'}</p>
                     <p><strong>ID No.:</strong> {visit.governmentIdNumber || visit.studentId || '—'}</p>
                     <p><strong>Tel. No.:</strong> {visit.phoneNumber || '—'}</p>
-                    <p><strong>Patient type:</strong> {visit.patientType === 'inpatient' ? 'Inpatient' : 'Outpatient'}</p>
+                    <p><strong>Patient type:</strong> <span className="inline-flex gap-3"><span>{visit.patientType === 'inpatient' ? '☒' : '☐'} Inpatient</span><span>{visit.patientType === 'inpatient' ? '☐' : '☒'} Outpatient</span></span></p>
                     <p><strong>Region:</strong> {visit.region || '—'}</p>
                     <p><strong>Town:</strong> {visit.town || '—'}</p>
                     <p><strong>Woreda:</strong> {visit.woreda || '—'}</p>
@@ -284,9 +367,9 @@ const PrescriptionsDispensing = () => {
                   </div>
 
                   <footer className="grid gap-3 border-t border-slate-300 pt-3 text-[11px] sm:grid-cols-3">
-                    <div><strong className="underline">Prescriber’s</strong><p>Name: {visit.prescriber?.name || '—'}</p><p>Qualification: {visit.prescriber?.qualification || '—'}</p><p>Registration: {visit.prescriber?.registration || '—'}</p><p>Date: {formatDate(visit.prescriber?.signedAt)}</p></div>
-                    <div><strong className="underline">Evaluator’s (Pharmacist / Dispenser)</strong><p>Name: {visit.evaluatedBy || user?.name || '—'}</p><p>Date: {visit.evaluatedAt ? formatDate(visit.evaluatedAt) : 'Recorded when order is processed'}</p><p>Allergy review: {visit.allergyReviewed ? `${visit.allergyVerification === 'nka' ? 'NKA confirmed' : 'Known allergies reviewed'} by ${visit.allergyReviewedBy} · ${formatDate(visit.allergyReviewedAt)}` : visit.allergyReviewedBy ? 'Re-verify: patient allergy record has changed' : 'Required before dispensing'}</p></div>
-                    <div><strong className="underline">Dispenser’s</strong><p>Name: {visit.dispensedBy || '—'}</p><p>Date: {formatDate(visit.dispensedAt)}</p></div>
+                    <div><strong className="underline">Prescriber’s</strong><p>Full Name: {visit.prescriber?.name || '—'}</p><p>Qualification: {visit.prescriber?.qualification || '—'}</p><p>Registration: {visit.prescriber?.registration || '—'}</p><p>Signature: __________________</p><p>Date: {formatDate(visit.prescriber?.signedAt)}</p></div>
+                    <div><strong className="underline">Evaluation’s</strong><p>Full Name: {visit.evaluatedBy || user?.name || '—'}</p><p>Qualification: {user?.qualification || '—'}</p><p>Registration: {user?.registrationNo || user?.registration || '—'}</p><p>Signature: __________________</p><p>Date: {visit.evaluatedAt ? formatDate(visit.evaluatedAt) : 'Recorded when order is processed'}</p><p>Allergy review: {visit.allergyReviewed ? `${visit.allergyVerification === 'nka' ? 'NKA confirmed' : 'Known allergies reviewed'} by ${visit.allergyReviewedBy || '—'} · ${formatDate(visit.allergyReviewedAt)}` : 'Required before dispensing'}</p></div>
+                    <div><strong className="underline">Dispenser’s</strong><p>Full Name: {visit.dispensedBy || '—'}</p><p>Qualification: {visit.dispensedBy === user?.name ? (user?.qualification || '—') : '—'}</p><p>Registration: {visit.dispensedBy === user?.name ? (user?.registrationNo || user?.registration || '—') : '—'}</p><p>Signature: __________________</p><p>Date: {formatDate(visit.dispensedAt)}</p></div>
                   </footer>
 
                   <div className="flex flex-wrap justify-end gap-2 border-t pt-3 font-sans">
@@ -332,25 +415,87 @@ const PrescriptionsDispensing = () => {
       {!loading && activeTab === 'history' && (
         <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="flex items-center gap-2 border-b pb-3 font-bold text-slate-800"><FileText className="h-4 w-4 text-sky-600" />Dispensing History</h2>
+          {selectedHistoryLog ? (
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-sm font-semibold text-slate-700">Completed Prescription View</p>
+              <button type="button" onClick={() => setSelectedHistoryLog(null)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">Back to History</button>
+            </div>
+          ) : null}
+          {!selectedHistoryLog && (
+          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_180px_180px]">
+            <label className="text-xs font-semibold text-slate-700">
+              Search Card No., patient name, or drug name
+              <input type="search" value={historySearch} onChange={(event) => setHistorySearch(event.target.value)} placeholder="Search Card No., patient, or drug" className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
+            </label>
+            <label className="text-xs font-semibold text-slate-700">
+              Dispensed date
+              <input type="date" value={historyDate} onChange={(event) => setHistoryDate(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" />
+            </label>
+            <label className="text-xs font-semibold text-slate-700">
+              Dispenser
+              <select value={historyDispenser} onChange={(event) => setHistoryDispenser(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal">
+                <option value="">All dispensers</option>
+                {[...new Set(historyLogs.map((log) => String(log.dispensedByDoctorOrPharmacist || '').trim()).filter(Boolean))]
+                  .sort((left, right) => left.localeCompare(right))
+                  .map((dispenser) => <option key={dispenser} value={dispenser.toLowerCase()}>{dispenser}</option>)}
+              </select>
+            </label>
+          </div>
+          )}
+          {!selectedHistoryLog ? (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[600px] text-left">
+            <table className="w-full min-w-[700px] text-left text-xs">
               <thead><tr className="border-b text-slate-500">
-                <th className="p-2">Patient ID / MRN</th><th className="p-2">Medicine</th><th className="p-2">Quantity</th><th className="p-2">Dispensed by</th><th className="p-2">Date &amp; Time</th>
+                <th className="p-2">#</th><th className="p-2">Card No.</th><th className="p-2">Patient&apos;s Full Name</th><th className="p-2">Dispensed Date &amp; Time</th><th className="p-2">Actions</th>
               </tr></thead>
               <tbody className="divide-y divide-slate-100">
-                {historyLogs.map((log) => (
+                {filteredHistoryLogs.map((log, index) => (
                   <tr key={log._id}>
-                    <td className="p-2 font-semibold text-slate-800">{log.dispensedToPatientId || '—'}</td>
-                    <td className="p-2">{log.medicineName}</td>
-                    <td className="p-2">{log.quantityDispensed}</td>
-                    <td className="p-2">{log.dispensedByDoctorOrPharmacist || '—'}</td>
+                    <td className="p-2 text-slate-500">{index + 1}</td>
+                    <td className="p-2 font-semibold text-slate-800">{log.mrn || log.dispensedToPatientId || '—'}</td>
+                    <td className="p-2">{log.patientName || '—'}</td>
                     <td className="p-2 text-slate-500">{formatDate(log.dispensedAt)}</td>
+                    <td className="p-2"><button type="button" onClick={() => setSelectedHistoryLog(log)} className="rounded-md border border-blue-300 bg-blue-50 px-3 py-1.5 font-bold text-blue-700 hover:bg-blue-100">View Prescription</button></td>
                   </tr>
                 ))}
-                {!historyLogs.length && <tr><td colSpan="5" className="p-6 text-center text-slate-500">No dispensing history found.</td></tr>}
+                {!filteredHistoryLogs.length && <tr><td colSpan="5" className="p-6 text-center text-slate-500">{historyLogs.length ? 'No dispensing records match the filters.' : 'No dispensing history found.'}</td></tr>}
               </tbody>
             </table>
           </div>
+          ) : (
+            <article className="mx-auto max-h-[calc(100dvh-11rem)] w-full max-w-6xl overflow-y-auto rounded-xl border border-slate-300 bg-white p-4 font-serif text-slate-900 shadow-sm sm:p-6 lg:p-8">
+              <header className="border-b border-slate-700 pb-2 text-center">
+                <h2 className="text-lg font-extrabold tracking-wide">MEKDELA AMBA UNIVERSITY</h2>
+                <p className="text-xs font-bold uppercase underline">PRESCRIPTION PAPER</p>
+              </header>
+              <div className="mt-3 grid gap-x-4 gap-y-1 text-[11px] sm:grid-cols-2 lg:grid-cols-4">
+                <p><strong>Patient’s Full Name:</strong> {selectedHistoryLog.patientName || '—'}</p>
+                <p><strong>Sex:</strong> {selectedHistoryLog.sex || '—'}</p>
+                <p><strong>Age:</strong> {selectedHistoryLog.age ?? '—'}</p>
+                <p><strong>Weight:</strong> {selectedHistoryLog.weight ? `${selectedHistoryLog.weight} kg` : '—'}</p>
+                <p><strong>Card No.:</strong> {selectedHistoryLog.mrn || selectedHistoryLog.dispensedToPatientId || '—'}</p>
+                <p><strong>ID No.:</strong> {selectedHistoryLog.studentId || selectedHistoryLog.governmentIdNumber || '—'}</p>
+                <p><strong>Tel. No.:</strong> {selectedHistoryLog.phoneNumber || '—'}</p>
+                <p><strong>Patient type:</strong> {selectedHistoryLog.patientType === 'inpatient' ? '☒ Inpatient ☐ Outpatient' : '☐ Inpatient ☒ Outpatient'}</p>
+                <p><strong>Region:</strong> {selectedHistoryLog.region || '—'}</p>
+                <p><strong>Town:</strong> {selectedHistoryLog.town || '—'}</p>
+                <p><strong>Woreda:</strong> {selectedHistoryLog.woreda || '—'}</p>
+                <p><strong>Kebele:</strong> {selectedHistoryLog.kebele || '—'}</p>
+                <p className="sm:col-span-2 lg:col-span-4"><strong>Diagnosis:</strong> {selectedHistoryLog.diagnosis || '—'}</p>
+              </div>
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full min-w-[640px] border-collapse text-[11px]">
+                  <thead><tr><th className="border border-slate-600 p-2 text-left">Drug Treatment</th><th className="border border-slate-600 p-2 text-center">Birr</th><th className="border border-slate-600 p-2 text-center">Cent</th></tr></thead>
+                  <tbody><tr><td className="border border-slate-600 p-2"><strong>{selectedHistoryLog.medicineName || '—'}</strong><br />Quantity: {selectedHistoryLog.quantityDispensed ?? '—'}</td><td className="border border-slate-600 p-2 text-center">{selectedHistoryLog.totalPriceCents != null ? Math.floor(selectedHistoryLog.totalPriceCents / 100) : 0}</td><td className="border border-slate-600 p-2 text-center">{selectedHistoryLog.totalPriceCents != null ? String(selectedHistoryLog.totalPriceCents % 100).padStart(2, '0') : '00'}</td></tr><tr><td className="border border-slate-600 p-2 text-right font-bold">Total Price</td><td colSpan="2" className="border border-slate-600 p-2 text-center font-bold">{selectedHistoryLog.totalPriceCents != null ? `${Math.floor(selectedHistoryLog.totalPriceCents / 100)} Birr ${String(selectedHistoryLog.totalPriceCents % 100).padStart(2, '0')} Cent` : '0 Birr 00 Cent'}</td></tr></tbody>
+                </table>
+              </div>
+              <footer className="mt-4 grid gap-3 border-t border-slate-300 pt-3 text-[11px] sm:grid-cols-3">
+                <div><strong className="underline">Prescriber’s</strong><p>Full Name: {selectedHistoryLog.prescriber || '—'}</p><p>Qualification: {selectedHistoryLog.prescriberQualification || '—'}</p><p>Registration: {selectedHistoryLog.prescriberRegistration || '—'}</p><p>Signature: __________________</p><p>Date: {formatDate(selectedHistoryLog.prescriberSignedAt)}</p></div>
+                <div><strong className="underline">Evaluation’s</strong><p>Full Name: {selectedHistoryLog.evaluatedBy || '—'}</p><p>Qualification: {selectedHistoryLog.evaluatorQualification || '—'}</p><p>Registration: {selectedHistoryLog.evaluatorRegistration || '—'}</p><p>Signature: __________________</p><p>Date: {formatDate(selectedHistoryLog.evaluatedAt)}</p></div>
+                <div><strong className="underline">Dispenser’s</strong><p>Full Name: {selectedHistoryLog.dispensedByDoctorOrPharmacist || '—'}</p><p>Qualification: {selectedHistoryLog.dispenserQualification || '—'}</p><p>Registration: {selectedHistoryLog.dispenserRegistration || '—'}</p><p>Signature: __________________</p><p>Date: {formatDate(selectedHistoryLog.dispensedAt)}</p></div>
+              </footer>
+            </article>
+          )}
         </section>
       )}
     </div>

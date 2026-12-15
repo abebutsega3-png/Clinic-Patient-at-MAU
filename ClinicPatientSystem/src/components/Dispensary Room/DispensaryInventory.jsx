@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { io } from 'socket.io-client';
 import { AlertTriangle, CalendarDays, ClipboardList, Package, Printer, RefreshCw, Search } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 
@@ -156,6 +158,17 @@ const DispensaryInventory = ({ drugStoreMode = false }) => {
   useEffect(() => {
     void Promise.resolve().then(loadData);
   }, [loadData, refreshKey]);
+
+  useEffect(() => {
+    const socket = io({ auth: { token } });
+    socket.on('clinic:inventory-updated', loadInventory);
+    socket.on('clinic:prescription-updated', loadInventory);
+    return () => {
+      socket.off('clinic:inventory-updated', loadInventory);
+      socket.off('clinic:prescription-updated', loadInventory);
+      socket.disconnect();
+    };
+  }, [loadInventory, token]);
 
   useEffect(() => {
     if (!printDocument) return undefined;
@@ -352,22 +365,25 @@ const DispensaryInventory = ({ drugStoreMode = false }) => {
   return (
     <section className="space-y-5 bg-slate-100 p-1">
       <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="flex items-center gap-3">
-          <div className="rounded-lg bg-sky-100 p-2.5 text-sky-700"><Package className="h-5 w-5" /></div>
-          <div>
-            <h1 className="text-sm font-bold text-slate-800">
-              {drugStoreMode ? 'Drug Store Medicine Stock' : 'Dispensary Inventory & Stock Management'}
-            </h1>
-            <p className="text-[11px] text-slate-500">
-              Mekdela Amba University Clinic · {drugStoreMode ? 'Batch tracking and expiry monitoring' : 'Model 19 receipts and Model 22 issues'}
-            </p>
+        {drugStoreMode ? (
+          <div className="flex items-center gap-3">
+            <div className="rounded-lg bg-sky-100 p-2.5 text-sky-700"><Package className="h-5 w-5" /></div>
+            <div><h1 className="text-sm font-bold text-slate-800">Drug Store Medicine Stock</h1><p className="text-[11px] text-slate-500">Mekdela Amba University Clinic · Batch tracking and expiry monitoring</p></div>
           </div>
-        </div>
+        ) : (
+          <div className="mx-auto text-center leading-tight">
+            <p className="text-[11px] font-bold uppercase tracking-[0.08em] text-slate-800">The Federal Democratic Republic of Ethiopia</p>
+            <p className="mt-1 text-sm font-extrabold text-slate-950">Mekdela Amba University</p>
+            <h1 className="mt-2 text-base font-extrabold uppercase text-slate-950">On Hand Quantity Report</h1>
+            <p className="mt-1 text-[10px] font-semibold text-slate-600">Dispensary Inventory · {new Intl.DateTimeFormat('en-GB').format(reportDate)}</p>
+          </div>
+        )}
         <button type="button" aria-label="Refresh inventory" disabled={loading} onClick={() => setRefreshKey((key) => key + 1)} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
           <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
         </button>
       </header>
 
+      {drugStoreMode && (
       <nav aria-label="Inventory sections" className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
         {tabs.map((tab) => (
           <button key={tab.id} type="button" onClick={() => { setActiveTab(tab.id); setError(''); setNotice(''); }} className={`rounded-lg px-3 py-2 text-xs font-bold transition ${activeTab === tab.id ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>
@@ -375,12 +391,14 @@ const DispensaryInventory = ({ drugStoreMode = false }) => {
           </button>
         ))}
       </nav>
+      )}
 
       {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
       {notice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
 
       {activeTab === 'stock' && (
         <>
+          {drugStoreMode && (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
             {[
               ['Total medicines', summary.total, 'bg-sky-50 text-sky-800'],
@@ -394,100 +412,62 @@ const DispensaryInventory = ({ drugStoreMode = false }) => {
               </article>
             ))}
           </div>
+          )}
 
           <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
               <div className="relative min-w-56 flex-1 sm:max-w-md">
                 <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" aria-hidden="true" />
-                <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search medicine, code, batch, or serial" aria-label="Search medicine inventory" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100" />
+                <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search item name or item code" aria-label="Search item name or item code" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100" />
               </div>
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+              {!drugStoreMode && (
+                <Link to="/dispensary/model20" className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-3 py-2 text-xs font-bold text-white hover:bg-orange-700">
+                  Request Low / Zero Stock · Model 20
+                </Link>
+              )}
+              {drugStoreMode && <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
                 Stock status
                 <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
                   <option value="all">All stock</option><option value="in_stock">In stock</option><option value="low_stock">Low stock</option><option value="out_of_stock">Out of stock</option><option value="expired">Expired</option>
                 </select>
-              </label>
-              <button
+              </label>}
+              {drugStoreMode && <button
                 type="button"
                 onClick={() => setExpirySort((current) => (current === 'asc' ? 'desc' : 'asc'))}
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Expiry date: {expirySort === 'asc' ? 'Soonest first' : 'Latest first'}
-              </button>
+              </button>}
               <button type="button" onClick={() => setPrintDocument({ kind: 'on-hand', reportDate: new Date().toISOString(), store: drugStoreMode ? 'Drug Store' : 'Clinical Pharmacy' })} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-sky-700 px-3 py-2 text-xs font-bold text-white hover:bg-sky-800 disabled:opacity-50">
                 <Printer className="h-4 w-4" /> Print On-Hand Report
               </button>
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[1420px] text-left text-xs">
-                <thead className="bg-slate-50 text-slate-600"><tr>
-                  <th className="p-3">S/No.</th><th className="p-3">Item Code</th><th className="p-3">Item Description</th><th className="p-3">UOM</th><th className="p-3">Sub Inventory / Category</th><th className="p-3">Lot / Batch No.</th><th className="p-3">Serial No.</th><th className="p-3">Quantity</th><th className="p-3">Reorder level</th><th className="p-3">Unit Price</th><th className="p-3">Total Amount</th><th className="p-3">Expiry</th><th className="p-3">Status</th>{canManageStock && <th className="p-3">Actions</th>}
+              <table className="w-full min-w-[900px] border-collapse text-center text-xs">
+                <thead className="bg-slate-100 text-slate-800"><tr>
+                  <th className="border border-slate-300 p-3">S/No.</th><th className="border border-slate-300 p-3">Item Code</th><th className="border border-slate-300 p-3">Item Description</th><th className="border border-slate-300 p-3">UOM</th><th className="border border-slate-300 p-3">Location</th><th className="border border-slate-300 p-3">Lot Number</th><th className="border border-slate-300 p-3">Qty</th><th className="border border-slate-300 p-3">Unit Price</th>
                 </tr></thead>
                 <tbody className="divide-y divide-slate-100">
-                  {loading ? <tr><td colSpan={canManageStock ? 14 : 13} className="p-8 text-center text-slate-500">Loading medicine stock…</td></tr>
+                  {loading ? <tr><td colSpan="8" className="border border-slate-300 p-8 text-center text-slate-500">Loading medicine stock…</td></tr>
                     : stockRows.length ? stockRows.map(({ item, batch }, index) => {
                       const unitPrice = Number(batch?.unitPrice) || 0;
-                      const batchExpired = Boolean(batch?.expired);
-                      const batchExpiringSoon = Boolean(batch?.expiringSoon);
                       const statusMatches = statusFilter === 'all'
-                        || (statusFilter === 'expired' ? batchExpired : item.computedStatus === statusFilter);
+                        || (statusFilter === 'expired' ? Boolean(batch?.expired) : item.computedStatus === statusFilter);
                       if (!statusMatches) return null;
                       return (
                         <tr key={`${item._id}-${batch?._id || 'unbatched'}`} className="align-top hover:bg-slate-50">
-                          <td className="p-3">{index + 1}</td>
-                          <td className="p-3 font-mono text-slate-600">{item.itemCode || '—'}</td>
-                          <td className="p-3 font-semibold text-slate-800">{item.itemName}</td>
-                          <td className="p-3 text-slate-600">{item.unit || '—'}</td>
-                          <td className="p-3 text-slate-600">{item.storageLocation || 'Clinical Pharmacy'}<span className="block text-[11px] text-slate-400">{item.category || 'Other'}</span></td>
-                          <td className="p-3 font-mono text-slate-600">{batch?.batchNumber || '—'}</td>
-                          <td className="p-3 text-slate-600">{batch?.serialNumber || '—'}</td>
-                          <td className="p-3 font-bold">{batch ? `${batch.quantity} ${item.unit || ''}` : `${item.quantity ?? 0} ${item.unit || ''}`}<span className="block text-[11px] font-normal text-slate-500">Available: {item.availableQuantity ?? 0}</span></td>
-                          <td className="p-3">{item.effectiveReorderLevel ?? item.reorderLevel ?? 0} {item.unit || ''}</td>
-                          <td className="p-3">{unitPrice ? `${unitPrice.toFixed(2)} ETB` : '—'}</td>
-                          <td className="p-3">{unitPrice && batch ? `${(unitPrice * batch.quantity).toFixed(2)} ETB` : '—'}</td>
-                          <td className="p-3"><CalendarDays className="mr-1 inline h-3 w-3" />{formatDate(batch?.expiryDate || item.expiryDate)}</td>
-                          <td className="p-3"><span className={`inline-flex rounded-full px-2 py-1 font-bold ${batchExpired ? 'bg-rose-100 text-rose-800' : statusStyles[item.computedStatus] || 'bg-slate-100 text-slate-700'}`}>{batchExpired ? 'Expired' : statusLabels[item.computedStatus] || 'Unknown'}</span>{batchExpiringSoon && <span className="mt-1 flex items-center gap-1 text-amber-700"><AlertTriangle className="h-3 w-3" />Expires within {expiryWarningDays} days</span>}</td>
-                          {canManageStock && (
-                            <td className="space-y-2 p-3">
-                              <button
-                                type="button"
-                                onClick={() => setStockAction({
-                                  type: 'adjust',
-                                  item,
-                                  batchId: batch?._id || '',
-                                  itemName: item.itemName,
-                                  category: item.category || 'Other',
-                                  unit: item.unit || 'units',
-                                  reorderLevel: item.reorderLevel ?? 0,
-                                  correctedQuantity: batch?.quantity ?? item.quantity ?? 0,
-                                  reason: '',
-                                })}
-                                className="block rounded border border-blue-200 px-2 py-1 font-semibold text-blue-700 hover:bg-blue-50"
-                              >
-                                Edit / Correct
-                              </button>
-                              {batchExpired && batch && (
-                                <button
-                                  type="button"
-                                  onClick={() => setStockAction({
-                                    type: 'dispose',
-                                    item,
-                                    batchId: batch._id,
-                                    quantity: batch.quantity,
-                                    disposalDate: new Date().toISOString().slice(0, 10),
-                                    reason: '',
-                                  })}
-                                  className="block rounded border border-rose-200 px-2 py-1 font-semibold text-rose-700 hover:bg-rose-50"
-                                >
-                                  Remove expired
-                                </button>
-                              )}
-                            </td>
-                          )}
+                          <td className="border border-slate-300 p-3">{index + 1}</td>
+                          <td className="border border-slate-300 p-3 font-mono text-slate-700">{item.itemCode || '—'}</td>
+                          <td className="border border-slate-300 p-3 text-left font-semibold text-slate-900">{item.itemName || '—'}</td>
+                          <td className="border border-slate-300 p-3 text-slate-700">{item.unit || '—'}</td>
+                          <td className="border border-slate-300 p-3 text-slate-700">{item.storageLocation || 'Clinical Pharmacy'}</td>
+                          <td className="border border-slate-300 p-3 font-mono text-slate-700">{batch?.batchNumber || '—'}</td>
+                          <td className="border border-slate-300 p-3 font-bold text-slate-950">{batch ? Number(batch.quantity) || 0 : Number(item.availableQuantity) || 0}</td>
+                          <td className="border border-slate-300 p-3">{unitPrice ? unitPrice.toFixed(2) : '—'}</td>
                         </tr>
                       );
-                    }).filter(Boolean) : <tr><td colSpan={canManageStock ? 14 : 13} className="p-8 text-center text-slate-500">{inventory.length ? 'No inventory items match these filters.' : 'No inventory items have been recorded.'}</td></tr>}
+                    }).filter(Boolean) : <tr><td colSpan="8" className="border border-slate-300 p-8 text-center text-slate-500">{inventory.length ? 'No inventory items match these filters.' : 'No inventory items have been recorded.'}</td></tr>}
                 </tbody>
               </table>
             </div>

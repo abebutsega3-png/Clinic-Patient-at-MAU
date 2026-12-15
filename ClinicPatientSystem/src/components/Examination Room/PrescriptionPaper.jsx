@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Printer, Plus, Trash2 } from 'lucide-react';
+import { Eraser, Printer, Plus, Trash2, Undo2 } from 'lucide-react';
 
 const formatDate = (value) => {
   if (!value) return '—';
@@ -49,6 +49,143 @@ function AutoGrowTextarea({ value, onChange, className = '', ...props }) {
   );
 }
 
+function HandwrittenSignaturePad({ existingDataUrl = '', onChange, disabled = false }) {
+  const canvasRef = useRef(null);
+  const drawingRef = useRef(false);
+  const historyRef = useRef([]);
+  const [hasSignature, setHasSignature] = useState(Boolean(existingDataUrl));
+
+  const exportSignature = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    let drawn = false;
+    for (let index = 0; index < pixels.length; index += 4) {
+      if (pixels[index] < 245 || pixels[index + 1] < 245 || pixels[index + 2] < 245) {
+        drawn = true;
+        break;
+      }
+    }
+    setHasSignature(drawn);
+    onChange(drawn ? canvas.toDataURL('image/png') : '');
+  };
+
+  const restoreSnapshot = (snapshot) => {
+    const canvas = canvasRef.current;
+    if (!canvas || !snapshot) return;
+    const context = canvas.getContext('2d');
+    context.putImageData(snapshot, 0, 0);
+    exportSignature();
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    if (existingDataUrl) {
+      const image = new Image();
+      image.onload = () => context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      image.src = existingDataUrl;
+    }
+  }, [existingDataUrl]);
+
+  const saveSnapshot = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const context = canvas.getContext('2d');
+    historyRef.current = [...historyRef.current.slice(-9), context.getImageData(0, 0, canvas.width, canvas.height)];
+  };
+
+  const pointerPosition = (event) => {
+    const canvas = canvasRef.current;
+    const bounds = canvas.getBoundingClientRect();
+    return {
+      x: ((event.clientX - bounds.left) / bounds.width) * canvas.width,
+      y: ((event.clientY - bounds.top) / bounds.height) * canvas.height,
+    };
+  };
+
+  const startDrawing = (event) => {
+    if (disabled) return;
+    event.preventDefault();
+    saveSnapshot();
+    drawingRef.current = true;
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    const canvas = canvasRef.current;
+    const context = canvas.getContext('2d');
+    const point = pointerPosition(event);
+    context.beginPath();
+    context.moveTo(point.x, point.y);
+  };
+
+  const draw = (event) => {
+    if (!drawingRef.current || disabled) return;
+    event.preventDefault();
+    const canvas = canvasRef.current;
+    const context = canvas.getContext('2d');
+    const point = pointerPosition(event);
+    context.lineTo(point.x, point.y);
+    context.lineWidth = 2;
+    context.lineCap = 'round';
+    context.lineJoin = 'round';
+    context.strokeStyle = '#111827';
+    context.stroke();
+  };
+
+  const stopDrawing = (event) => {
+    if (!drawingRef.current) return;
+    drawingRef.current = false;
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    exportSignature();
+  };
+
+  const clearSignature = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    saveSnapshot();
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    setHasSignature(false);
+    onChange('');
+  };
+
+  const undoSignature = () => {
+    const snapshot = historyRef.current.pop();
+    restoreSnapshot(snapshot);
+  };
+
+  return (
+    <div className="space-y-1">
+      {existingDataUrl && hasSignature && !disabled ? (
+        <img src={existingDataUrl} alt="Prescriber handwritten signature" className="h-16 w-full max-w-[220px] object-contain" />
+      ) : (
+        <canvas
+          ref={canvasRef}
+          width={280}
+          height={72}
+          aria-label="Prescriber handwritten signature pad"
+          onPointerDown={startDrawing}
+          onPointerMove={draw}
+          onPointerUp={stopDrawing}
+          onPointerCancel={stopDrawing}
+          className={`w-full max-w-[220px] touch-none rounded border border-slate-400 bg-white ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-crosshair'}`}
+        />
+      )}
+      {!disabled && (
+        <div className="flex gap-1">
+          <button type="button" onClick={undoSignature} disabled={!historyRef.current.length} className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[10px] font-bold text-slate-700 disabled:opacity-40"><Undo2 size={11} /> Undo</button>
+          <button type="button" onClick={clearSignature} disabled={!hasSignature && !historyRef.current.length} className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[10px] font-bold text-slate-700 disabled:opacity-40"><Eraser size={11} /> Clear</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function PrescriptionPaper({
   visit,
   doctor,
@@ -65,6 +202,9 @@ export default function PrescriptionPaper({
   const existingPrescriptions = examination.prescriptions || [];
   const prescriber = examination.prescriber || {};
   const paperRef = useRef(null);
+  const [prescriberSignature, setPrescriberSignature] = useState(
+    typeof prescriber.signatureDataUrl === 'string' ? prescriber.signatureDataUrl : ''
+  );
   const [prescriptions, setPrescriptions] = useState(() => existingPrescriptions.length
     ? existingPrescriptions.map((item) => ({ ...newMedicine(), ...item, dose: item.dose || item.dosage || '' }))
     : [newMedicine()]);
@@ -118,7 +258,13 @@ export default function PrescriptionPaper({
       quantityUnit: item.quantityUnit.trim(),
       instructions: item.instructions.trim(),
     }));
-    if (items.length) onSubmit?.({ prescriptions: items, diagnosis, weight, prescriptionPatientType: patientType });
+    if (items.length) onSubmit?.({
+      prescriptions: items,
+      diagnosis,
+      weight,
+      prescriptionPatientType: patientType,
+      prescriberSignature: prescriberSignature || '',
+    });
   };
   const printPaper = () => {
     paperRef.current?.classList.add('prescription-paper-print-target');
@@ -323,19 +469,29 @@ export default function PrescriptionPaper({
           </table>
         </div>
 
-        {onSubmit && <div className="mt-3 flex flex-wrap items-center justify-between gap-3 screen-only">
-          <p className="text-[11px] text-slate-500">Price, evaluation and dispensing information are managed by the pharmacy.</p>
-          <button type="submit" disabled={saving || !hasPrescription} className="rounded bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">{saving ? 'Adding…' : 'Add Prescription'}</button>
-        </div>}
-
         <footer className="mt-5 grid gap-x-3 gap-y-4 text-[11px] leading-relaxed print:text-[8px] sm:grid-cols-3">
           <div className="space-y-1">
             <strong className="underline">Prescriber’s</strong>
-            <p>Full Name: <span className="inline-block min-w-16 border-b border-slate-500">{prescriber.name || doctor?.name || ''}</span></p>
-            <p>Qualification: <span className="inline-block min-w-16 border-b border-slate-500">{prescriber.qualification || doctor?.qualification || ''}</span></p>
-            <p>Registration: <span className="inline-block min-w-16 border-b border-slate-500">{prescriber.registration || doctor?.registrationNo || doctor?.registration || doctor?.licenseNumber || ''}</span></p>
-            <p>Signature: <span className="inline-block min-w-16 border-b border-slate-500">{prescriber.signedAt ? 'Digitally signed' : hasPrescription ? 'Signature on submission' : ''}</span></p>
-            <p>Date: <span className="inline-block min-w-16 border-b border-slate-500">{blankTemplate && !visit?.visitDate ? '' : formatDate(prescriber.signedAt || visit?.visitDate)}</span></p>
+            <div style={{ fontFamily: '"Times New Roman", Times, serif', fontSize: '12pt' }} spellCheck={false}>
+              <p>Full Name: <span className="inline-block min-w-16 border-b border-slate-500">{prescriber.name || doctor?.name || '—'}</span></p>
+              <p>Qualification: <span className="inline-block min-w-16 border-b border-slate-500">{prescriber.qualification || doctor?.qualification || '—'}</span></p>
+              <p>Registration: <span className="inline-block min-w-16 border-b border-slate-500">{prescriber.registration || doctor?.registrationNo || doctor?.registration || doctor?.licenseNumber || '—'}</span></p>
+              <div className="mt-1">
+                <span className="block font-bold">Signature:</span>
+                {onSubmit ? (
+                  <HandwrittenSignaturePad
+                    existingDataUrl={prescriberSignature}
+                    onChange={setPrescriberSignature}
+                    disabled={saving}
+                  />
+                ) : prescriberSignature ? (
+                  <img src={prescriberSignature} alt="Prescriber handwritten signature" className="h-16 w-full max-w-[220px] object-contain" />
+                ) : (
+                  <span>—</span>
+                )}
+              </div>
+              <p>Date: <span className="inline-block min-w-16 border-b border-slate-500" spellCheck={false}>{blankTemplate && !visit?.visitDate ? '—' : formatDate(prescriber.signedAt || visit?.visitDate)}</span></p>
+            </div>
           </div>
           <div className="space-y-1">
             <strong className="underline">Evaluator’s (Pharmacist / Dispenser)</strong>
@@ -350,6 +506,11 @@ export default function PrescriptionPaper({
             <p>Date: <span className="inline-block min-w-16 border-b border-slate-500">{blankTemplate ? '' : formatDate(examination.prescriptionDispensedAt)}</span></p>
           </div>
         </footer>
+        {onSubmit && <div className="mt-4 flex justify-end border-t border-slate-300 pt-3 screen-only">
+          <button type="submit" disabled={saving || !hasPrescription} className="rounded-md bg-emerald-700 px-5 py-2.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">
+            {saving ? 'Sending…' : 'Send to Dispensary'}
+          </button>
+        </div>}
         {!hasPrescription && !onSubmit && !blankTemplate && <p className="mt-4 text-center text-xs text-slate-500">{visit ? 'No medicines are recorded for this visit.' : 'No patient is currently in consultation.'}</p>}
       </form>
 

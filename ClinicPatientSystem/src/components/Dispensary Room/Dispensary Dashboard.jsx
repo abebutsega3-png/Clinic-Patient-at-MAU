@@ -9,8 +9,10 @@ import {
   CalendarCheck,
   ClipboardList,
   Clock3,
+  FileText,
   Package,
   Pill,
+  ReceiptText,
   RefreshCw,
   TrendingUp,
 } from 'lucide-react';
@@ -127,6 +129,7 @@ const emptyDashboard = {
   pendingQueue: [],
   pendingPrescriptions: [],
   alerts: { lowStockItems: [], expiryItems: [] },
+  model22Alerts: [],
   weeklyTrend: [],
   topDispensed: [],
 };
@@ -138,10 +141,10 @@ const formatDate = (value) => {
 };
 
 const metricStyles = [
-  'border-blue-700 bg-gradient-to-br from-blue-600 to-blue-700 text-white',
-  'border-emerald-700 bg-gradient-to-br from-emerald-500 to-emerald-600 text-white',
-  'border-orange-600 bg-gradient-to-br from-orange-500 to-amber-500 text-white',
-  'border-violet-700 bg-gradient-to-br from-violet-600 to-violet-700 text-white',
+  'border-sky-300 bg-sky-50',
+  'border-emerald-300 bg-emerald-50',
+  'border-orange-300 bg-orange-50',
+  'border-violet-300 bg-violet-50',
 ];
 
 const DispensaryDashboard = ({ showAllPrescriptions = false }) => {
@@ -151,9 +154,9 @@ const DispensaryDashboard = ({ showAllPrescriptions = false }) => {
   const [error, setError] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [todayLabel] = useState(() => new Intl.DateTimeFormat(undefined, {
-    weekday: 'short',
     month: 'short',
     day: 'numeric',
+    year: 'numeric',
   }).format(new Date()));
   const [priceInputs, setPriceInputs] = useState({});
   const [processingVisitId, setProcessingVisitId] = useState('');
@@ -248,28 +251,28 @@ const DispensaryDashboard = ({ showAllPrescriptions = false }) => {
   const pendingPrescriptionCount = dashboard.summary.pendingDispenseCount ?? dashboard.pendingPrescriptions?.length ?? 0;
   const metrics = useMemo(() => [
     {
-      label: "Today's Pharmacy Queue",
-      value: dashboard.summary.todayQueueCount,
+      label: 'Pending Prescriptions',
+      value: dashboard.summary.pendingDispenseCount ?? 0,
       icon: Pill,
-      description: 'Patients routed to the pharmacy today',
+      description: 'Waiting from Exam & EM',
     },
     {
-      label: 'Pending Dispense',
-      value: pendingPrescriptionCount,
+      label: 'Dispensed Today',
+      value: dashboard.summary.dispensedTodayCount ?? 0,
       icon: Clock3,
-      description: 'Prescriptions awaiting pharmacy processing',
+      description: 'Completed Prescriptions',
     },
     {
-      label: 'Low Stock Items',
-      value: dashboard.summary.lowStockCount,
+      label: 'Low / Near-Expiry Stock',
+      value: (dashboard.summary.lowStockCount ?? 0) + (dashboard.summary.expiringSoonCount ?? 0),
       icon: Package,
-      description: 'At or below configured reorder level',
+      description: 'Items Need Attention',
     },
     {
-      label: 'Expiring Soon',
-      value: dashboard.summary.expiringSoonCount,
+      label: 'Pending Model 20 / Model 22',
+      value: (dashboard.summary.pendingModel20Count ?? 0) + (dashboard.summary.pendingModel22Count ?? 0),
       icon: AlertTriangle,
-      description: 'Expired or within the expiry warning period',
+      description: 'Requisition & Stock Issues',
     },
   ], [dashboard.summary, pendingPrescriptionCount]);
 
@@ -283,14 +286,13 @@ const DispensaryDashboard = ({ showAllPrescriptions = false }) => {
   const trendPath = trendPoints.map(({ x, y }, index) => `${index ? 'L' : 'M'} ${x} ${y}`).join(' ');
   return (
     <div className="mx-auto max-w-[1500px] space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-blue-100 bg-gradient-to-r from-blue-50 via-white to-sky-50 px-5 py-4">
+      <header className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white px-5 py-4 shadow-sm">
         <div>
           <div className="flex items-center gap-3">
-            <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-700 text-white shadow-sm"><Pill size={22} aria-hidden="true" /></span>
+            <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-blue-100 text-blue-700"><Pill size={22} aria-hidden="true" /></span>
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Pharmacy operations</p>
-              <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">Dispensary Dashboard</h1>
-              <p className="mt-0.5 text-xs text-slate-500">Monitor pharmacy operations, stock, and dispensing activity.</p>
+              <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">Dispensary Room Dashboard</h1>
+              <p className="mt-0.5 text-xs font-medium text-slate-500">Real-Time Pharmacy Operations Overview</p>
             </div>
           </div>
         </div>
@@ -314,17 +316,17 @@ const DispensaryDashboard = ({ showAllPrescriptions = false }) => {
 
       <section aria-label="Pharmacy daily summary" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {metrics.map(({ label, value, icon: Icon, description }, index) => (
-          <article key={label} className={`rounded-xl border p-4 shadow-sm ${metricStyles[index]}`}>
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="text-sm font-semibold text-white/90">{label}</p>
-                <p className="mt-1 text-3xl font-extrabold tracking-tight text-white">
+          <article key={label} className={`relative overflow-hidden rounded-lg border p-4 shadow-sm ${metricStyles[index]} ${index === 0 ? 'border-t-sky-600' : index === 1 ? 'border-t-emerald-600' : index === 2 ? 'border-t-orange-500' : 'border-t-violet-600'}`}>
+            <div className="flex items-center gap-3">
+              <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${index === 0 ? 'bg-sky-100 text-sky-700' : index === 1 ? 'bg-emerald-100 text-emerald-700' : index === 2 ? 'bg-orange-100 text-orange-700' : 'bg-violet-100 text-violet-700'}`}><Icon size={22} aria-hidden="true" /></span>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-slate-800">{label}</p>
+                <p className="mt-0.5 text-2xl font-extrabold tracking-tight text-slate-950">
                   {loading ? <span className="inline-block h-9 w-12 animate-pulse rounded bg-white/25" /> : value ?? '—'}
                 </p>
               </div>
-              <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-white/15 text-white"><Icon size={24} aria-hidden="true" /></span>
             </div>
-            <p className="mt-2 text-[11px] text-white/80">{description}</p>
+            <p className="mt-2 text-center text-[10px] font-semibold text-slate-600">{description}</p>
           </article>
         ))}
       </section>
@@ -349,9 +351,11 @@ const DispensaryDashboard = ({ showAllPrescriptions = false }) => {
               <table className="w-full min-w-[900px] text-left text-xs">
                 <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-600">
                   <tr>
-                    <th scope="col" className="px-3 py-3">Patient name &amp; MRN</th>
-                    <th scope="col" className="px-3 py-3">Prescriber</th>
-                    <th scope="col" className="px-3 py-3">Medicines, quantity &amp; price</th>
+                    <th scope="col" className="px-3 py-3">Card No.</th>
+                    <th scope="col" className="px-3 py-3">Patient&apos;s Full Name</th>
+                    <th scope="col" className="px-3 py-3">Diagnosis</th>
+                    <th scope="col" className="px-3 py-3">Prescriber&apos;s Name</th>
+                    <th scope="col" className="px-3 py-3">Source Room</th>
                     <th scope="col" className="px-3 py-3">Status</th>
                     <th scope="col" className="px-3 py-3">Action</th>
                   </tr>
@@ -385,70 +389,15 @@ const DispensaryDashboard = ({ showAllPrescriptions = false }) => {
                     return (
                       <tr key={visit.visitId} className="align-top hover:bg-slate-50/70">
                         <td className="min-w-[180px] px-3 py-3">
-                          <p className="font-semibold text-slate-800">{visit.patientName}</p>
-                          <p className="mt-0.5 text-[11px] text-slate-500">MRN: {visit.cardNumber}</p>
-                          <p className="text-[10px] text-slate-400">{visit.visitNumber || visit.visitId} · {formatDate(visit.visitDate)}</p>
-                          {hasDocumentedAllergies ? (
-                            <p role="alert" className="mt-1 flex items-start gap-1 text-[10px] font-semibold text-rose-700">
-                              <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
-                              Allergies: {visit.allergies.filter((allergy) => !/^(nka|no known allergies)$/i.test(allergy.trim())).join(', ')}
-                            </p>
-                          ) : (
-                            <p role="status" className={`mt-1 text-[10px] font-semibold ${allergyVerified ? 'text-emerald-700' : 'text-amber-700'}`}>
-                              {allergyVerified ? 'NKA verified' : 'Allergy verification required'}
-                            </p>
-                          )}
+                          <span className="font-bold text-slate-800">{visit.cardNumber || '—'}</span>
                         </td>
                         <td className="min-w-[110px] px-3 py-3 font-medium text-slate-700">
-                          {visit.prescriber?.name || '—'}
+                          <p className="font-semibold text-slate-800">{visit.patientName || '—'}</p>
+                          <p className="mt-0.5 text-[10px] text-slate-400">{visit.visitNumber || visit.visitId}</p>
                         </td>
-                        <td className="min-w-[300px] px-3 py-3">
-                          <ul className="space-y-3">
-                            {visit.prescriptions.map((item) => (
-                              <li key={item.id} className="border-b border-slate-100 pb-2 last:border-0 last:pb-0">
-                                <p className="font-semibold text-slate-800">{item.medicine} {item.strength} {item.form}</p>
-                                <p className="text-[10px] text-slate-500">{[item.dose, item.frequency, item.duration, item.instructions].filter(Boolean).join(' · ') || 'No usage instructions recorded'}</p>
-                                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-                                  <span className="text-[10px] text-slate-600">
-                                    Qty: {[item.quantity, item.quantityUnit].filter(Boolean).join(' ') || 'Not specified'}
-                                  </span>
-                                  <span className={`text-[10px] font-semibold ${item.stock?.quantity > 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                                    {item.stock?.quantity > 0
-                                      ? `Stock: ${item.stock.quantity} ${item.stock.unit || ''}`
-                                      : item.stock?.status === 'not_listed' ? 'Not listed in inventory' : 'Out of stock'}
-                                  </span>
-                                  <label className="flex items-center gap-1 text-[10px] text-slate-600">
-                                    Price
-                                    <input
-                                      aria-label={`${item.medicine} price in Birr`}
-                                      type="number"
-                                      min="0"
-                                      step="1"
-                                      value={priceInputs[item.id]?.birr ?? '0'}
-                                      onChange={(event) => setPriceInputs((current) => ({ ...current, [item.id]: { ...current[item.id], birr: event.target.value } }))}
-                                      className="w-14 rounded border border-slate-300 px-1.5 py-1 text-xs"
-                                    />
-                                    Birr
-                                    <input
-                                      aria-label={`${item.medicine} price in cents`}
-                                      type="number"
-                                      min="0"
-                                      max="99"
-                                      step="1"
-                                      value={priceInputs[item.id]?.cent ?? '00'}
-                                      onChange={(event) => setPriceInputs((current) => ({ ...current, [item.id]: { ...current[item.id], cent: event.target.value } }))}
-                                      className="w-12 rounded border border-slate-300 px-1.5 py-1 text-xs"
-                                    />
-                                    Cent
-                                  </label>
-                                </div>
-                              </li>
-                            ))}
-                          </ul>
-                          <p className="mt-2 text-right text-[11px] font-bold text-slate-700">
-                            Total: {Math.floor(cents / 100)} Birr {String(cents % 100).padStart(2, '0')} Cent
-                          </p>
-                        </td>
+                        <td className="min-w-[180px] px-3 py-3 text-slate-700">{visit.diagnosis || '—'}</td>
+                        <td className="min-w-[110px] px-3 py-3 font-medium text-slate-700">{visit.prescriber?.name || '—'}</td>
+                        <td className="min-w-[110px] px-3 py-3 text-slate-700">{visit.sourceRoom || '—'}</td>
                         <td className="whitespace-nowrap px-3 py-3">
                           <span className="rounded-full bg-amber-100 px-2.5 py-1 text-[10px] font-bold text-amber-800">{visit.status}</span>
                         </td>
@@ -458,7 +407,7 @@ const DispensaryDashboard = ({ showAllPrescriptions = false }) => {
                               to="/dispensary/pending-orders"
                               className="font-semibold text-blue-700 hover:text-blue-900 hover:underline"
                             >
-                              View
+                              Open Prescription
                             </Link>
                             <button
                               type="button"
@@ -468,14 +417,6 @@ const DispensaryDashboard = ({ showAllPrescriptions = false }) => {
                               className="rounded-md bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               {processingVisitId === visit.visitId ? 'Saving…' : 'Dispense'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={processingVisitId === visit.visitId}
-                              onClick={() => void updatePrescription(visit, 'Cancelled')}
-                              className="font-medium text-rose-700 hover:underline disabled:opacity-50"
-                            >
-                              Cancel
                             </button>
                           </div>
                         </td>
@@ -488,12 +429,10 @@ const DispensaryDashboard = ({ showAllPrescriptions = false }) => {
           )}
         </section>
 
-        <EmployeeAttendanceCard />
-
         <section className="overflow-hidden rounded-xl border border-rose-200 bg-white shadow-sm">
           <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-rose-700 to-red-600 px-4 py-3 text-white">
             <div className="flex items-center gap-2"><AlertTriangle size={18} aria-hidden="true" /><h2 className="font-bold">Alerts &amp; Notifications</h2></div>
-            <Link to="/dispensary/low-stock" className="inline-flex items-center gap-1 text-xs font-semibold text-white/90 hover:text-white">View all <ArrowRight size={14} aria-hidden="true" /></Link>
+            <Link to="/dispensary/stock" className="inline-flex items-center gap-1 text-xs font-semibold text-white/90 hover:text-white">Inventory <ArrowRight size={14} aria-hidden="true" /></Link>
           </div>
           <div className="space-y-2 p-3">
             <div>
@@ -507,6 +446,11 @@ const DispensaryDashboard = ({ showAllPrescriptions = false }) => {
                   ))}
                 </ul>
               ) : <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs text-slate-500">No low-stock items.</p>}
+              {dashboard.alerts.lowStockItems.length > 0 && (
+                <Link to="/dispensary/model20" className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 hover:underline">
+                  Submit Drug Requisition (Model 20) <ArrowRight size={12} aria-hidden="true" />
+                </Link>
+              )}
             </div>
             <div>
               {dashboard.alerts.expiryItems.length ? (
@@ -520,69 +464,36 @@ const DispensaryDashboard = ({ showAllPrescriptions = false }) => {
                 </ul>
               ) : <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs text-slate-500">No expired or soon-to-expire items.</p>}
             </div>
+            <div>
+              {(dashboard.model22Alerts || []).length ? (
+                <ul className="space-y-1.5">
+                  {(dashboard.model22Alerts || []).map((voucher) => (
+                    <li key={`${voucher.requisitionNo}-${voucher.model22Reference}`} className="rounded-lg bg-sky-50 px-2.5 py-2 text-[11px]">
+                      <strong className="block text-slate-800">Model 22 awaiting verification</strong>
+                      <span className="text-slate-600">Voucher: {voucher.model22Reference || '—'} · {voucher.requisitionNo || '—'}</span>
+                      <Link to="/dispensary/model22" className="mt-1 block font-bold text-sky-700 hover:underline">Open Stock Receiving (Model 22)</Link>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs text-slate-500">No Model 22 issues awaiting receipt.</p>}
+            </div>
           </div>
         </section>
       </div>
 
-      <div className="grid gap-4 2xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_220px]">
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="font-bold text-slate-900">Daily Dispensing Trend</h2>
-              <p className="mt-1 text-[11px] text-slate-500">Units issued each day · last 7 days</p>
-            </div>
-            <TrendingUp size={18} className="text-teal-700" aria-hidden="true" />
-          </div>
-          <div className="mt-3 flex items-baseline gap-2"><p className="text-xl font-bold text-slate-900">{loading ? '—' : totalDispensedThisWeek}</p><p className="text-[11px] text-slate-500">units this week</p></div>
-          <svg viewBox="0 0 300 145" role="img" aria-label="Daily medicine units dispensed over the last seven days" className="mt-2 h-36 w-full overflow-visible">
-            {[20, 50, 80, 110].map((y) => <g key={y}><line x1="12" y1={y} x2="288" y2={y} stroke="#e2e8f0" strokeDasharray="3 4" /><text x="0" y={y + 3} fontSize="8" fill="#64748b">{Math.round(((112 - y) / 92) * trendMaximum)}</text></g>)}
-            {trendPoints.length > 1 && <path d={trendPath} fill="none" stroke="#0284c7" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />}
-            {trendPoints.map((point) => (
-              <g key={point.date}>
-                <circle cx={point.x} cy={point.y} r="3.5" fill="#0284c7" />
-                <text x={point.x} y={Math.max(12, point.y - 8)} textAnchor="middle" fontSize="8" fill="#334155">{point.quantityDispensed}</text>
-                <text x={point.x} y="135" textAnchor="middle" fontSize="8" fill="#64748b">{new Date(`${point.date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short' })}</text>
-              </g>
-            ))}
-            {!trendPoints.length && <text x="150" y="70" textAnchor="middle" fontSize="11" fill="#64748b">{loading ? 'Loading activity…' : 'No dispensing activity recorded'}</text>}
-          </svg>
-        </section>
-
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="font-bold text-slate-900">Most Dispensed Medicines</h2>
-              <p className="mt-1 text-[11px] text-slate-500">Recorded issue quantity · last 7 days</p>
-            </div>
-            <Pill size={18} className="text-emerald-700" aria-hidden="true" />
-          </div>
-          <div className="mt-5 space-y-3">
-            {dashboard.topDispensed.map((item) => {
-              const maximum = Math.max(...dashboard.topDispensed.map((medicine) => medicine.quantityDispensed || 0), 1);
-              return (
-                <div key={item.name} className="grid grid-cols-[5.5rem_1fr_auto] items-center gap-2">
-                  <span className="truncate text-[11px] font-medium text-slate-700">{item.name}</span>
-                  <div className="h-2.5 overflow-hidden rounded-r-full bg-slate-100">
-                    <div className="h-full rounded-r-full bg-gradient-to-r from-blue-500 to-blue-700" style={{ width: `${Math.max(3, (item.quantityDispensed / maximum) * 100)}%` }} />
-                  </div>
-                  <span className="text-[10px] text-slate-500">{item.quantityDispensed}</span>
-                </div>
-              );
-            })}
-            {!dashboard.topDispensed.length && !loading && <p className="rounded-lg bg-slate-50 px-3 py-4 text-center text-xs text-slate-500">No medicine issue logs recorded in the last 7 days.</p>}
-          </div>
-        </section>
-
-        <section className="rounded-xl border border-orange-100 bg-orange-50/70 p-4 shadow-sm">
-          <h2 className="font-bold text-slate-900">Quick Actions</h2>
-          <p className="mt-1 text-[11px] text-slate-500">Open a pharmacy workspace.</p>
-          <div className="mt-4 space-y-2">
-            <Link to="/dispensary/dispense" className="flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2.5 text-xs font-semibold text-blue-800 shadow-sm hover:bg-blue-50"><Pill size={15} aria-hidden="true" />New Dispense</Link>
-            <Link to="/dispensary/stock" className="flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2.5 text-xs font-semibold text-blue-800 shadow-sm hover:bg-blue-50"><Package size={15} aria-hidden="true" />Manage Stock</Link>
-            <Link to="/dispensary/reports/daily" className="flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2.5 text-xs font-semibold text-blue-800 shadow-sm hover:bg-blue-50"><ClipboardList size={15} aria-hidden="true" />View Reports</Link>
-          </div>
-        </section>
-      </div>
+      <section className="overflow-hidden rounded-lg border border-sky-900 bg-white shadow-sm">
+        <header className="flex items-center justify-between bg-gradient-to-r from-blue-950 to-blue-800 px-4 py-3 text-white">
+          <div className="flex items-center gap-2"><span className="text-lg">⚡</span><h2 className="text-sm font-bold">Quick Shortcuts</h2></div>
+        </header>
+        <div className="grid grid-cols-2 gap-2 p-3 sm:grid-cols-3 xl:grid-cols-6">
+          <Link to="/dispensary/pending-orders" className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-2 py-3 text-center text-xs font-bold text-slate-700 shadow-sm hover:border-sky-300 hover:bg-sky-50"><Pill size={19} className="text-blue-700" aria-hidden="true" />Prescription Queue<span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-blue-600 px-1 text-[10px] text-white">{dashboard.summary.pendingDispenseCount ?? 0}</span></Link>
+          <Link to="/dispensary/history" className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-2 py-3 text-center text-xs font-bold text-slate-700 shadow-sm hover:border-emerald-300 hover:bg-emerald-50"><Clock3 size={19} className="text-emerald-700" aria-hidden="true" />Dispensing History<span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] text-white">{dashboard.summary.dispensedTodayCount ?? 0}</span></Link>
+          <Link to="/dispensary/stock" className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-2 py-3 text-center text-xs font-bold text-slate-700 shadow-sm hover:border-violet-300 hover:bg-violet-50"><Package size={19} className="text-violet-700" aria-hidden="true" />Dispensary Inventory<span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-violet-600 px-1 text-[10px] text-white">{dashboard.summary.totalStockItems ?? 0}</span></Link>
+          <Link to="/dispensary/model20" className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-2 py-3 text-center text-xs font-bold text-slate-700 shadow-sm hover:border-orange-300 hover:bg-orange-50"><ReceiptText size={19} className="text-orange-600" aria-hidden="true" />Drug Requisition (Model 20)<span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-orange-500 px-1 text-[10px] text-white">{dashboard.summary.pendingModel20Count ?? 0}</span></Link>
+          <Link to="/dispensary/model22" className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-2 py-3 text-center text-xs font-bold text-slate-700 shadow-sm hover:border-sky-300 hover:bg-sky-50"><Package size={19} className="text-sky-600" aria-hidden="true" />Stock Receiving (Model 22)<span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-sky-600 px-1 text-[10px] text-white">{dashboard.summary.pendingModel22Count ?? 0}</span></Link>
+          <Link to="/dispensary/department-report" className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-2 py-3 text-center text-xs font-bold text-slate-700 shadow-sm hover:border-teal-300 hover:bg-teal-50"><FileText size={19} className="text-teal-700" aria-hidden="true" />Department Report<span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-cyan-600 px-1 text-[10px] text-white">—</span></Link>
+        </div>
+      </section>
     </div>
   );
 };

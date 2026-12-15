@@ -2430,6 +2430,20 @@ export const submitPrescription = async (req, res) => {
   const reference = trimString(req.params?.visitId, 128);
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const prescriptions = getExaminationData(body, req.user).prescriptions;
+  const prescriberSignature =
+    typeof body.prescriberSignature === 'string' ? body.prescriberSignature.trim() : '';
+  if (
+    prescriberSignature &&
+    (
+      prescriberSignature.length > 150000
+      || !/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(prescriberSignature)
+    )
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: 'Prescriber signature must be a valid PNG image smaller than 150 KB.',
+    });
+  }
   if (
     !isValidRecordId(reference) ||
     !Array.isArray(body.prescriptions) ||
@@ -2510,6 +2524,7 @@ export const submitPrescription = async (req, res) => {
             120
           ),
           signedAt: now,
+          signatureDataUrl: prescriberSignature,
         },
         prescriptionEvaluatedBy: '',
         prescriptionEvaluatedAt: null,

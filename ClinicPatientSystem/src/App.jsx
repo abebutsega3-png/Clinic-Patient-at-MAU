@@ -184,6 +184,21 @@ function MyShiftRequestsPage() {
 function DispensarySection() {
   const { pathname } = useLocation();
   const currentPath = pathname.replace(/\/+$/, '');
+  if (currentPath === '/dispensary/model20') {
+    return <StoreRequisition initialTab="new" />;
+  }
+  if (currentPath === '/dispensary/model22') {
+    return <StoreRequisition initialTab="history" receivingOnly />;
+  }
+  if (currentPath === '/dispensary/requisitions') {
+    return <StoreRequisition initialTab="new" />;
+  }
+  if (currentPath === '/dispensary/history') {
+    return <PrescriptionsDispensing initialTab="history" />;
+  }
+  if (currentPath === '/dispensary/department-report') {
+    return <DepartmentReportSubmission />;
+  }
   if (currentPath === '/dispensary/stock') {
     return <DispensaryInventory />;
   }

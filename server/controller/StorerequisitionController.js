@@ -111,7 +111,7 @@ const recordWorkflowAudit = async (event) => {
 };
 
 export const createRequisition = async (req, res) => {
-  const { reason, items } = req.body || {};
+  const { reason, items, model20Number } = req.body || {};
   const requestedBy = String(req.user?.name || '').trim();
   if (
     !requestedBy ||
@@ -139,16 +139,29 @@ export const createRequisition = async (req, res) => {
 
   try {
     const year = new Date().getFullYear();
+    const suppliedModel20 = typeof model20Number === 'string' ? model20Number.trim() : '';
+    if (suppliedModel20 && !/^[A-Za-z0-9_-]{3,100}$/.test(suppliedModel20)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Model 20 Number must contain only letters, numbers, hyphen, or underscore.',
+      });
+    }
     let sequence = await nextRequisitionSequence(year);
-    let requisitionNo = `REQ-${year}-${String(sequence).padStart(3, '0')}`;
+    let requisitionNo = suppliedModel20 || `M20-${year}-${String(sequence).padStart(3, '0')}`;
     while (
       await prisma.storeRequisition.findFirst({
         where: { requisitionNo },
         select: { id: true },
       })
     ) {
+      if (suppliedModel20) {
+        return res.status(409).json({
+          success: false,
+          message: 'That Model 20 Number is already in use.',
+        });
+      }
       sequence = await nextRequisitionSequence(year);
-      requisitionNo = `REQ-${year}-${String(sequence).padStart(3, '0')}`;
+      requisitionNo = `M20-${year}-${String(sequence).padStart(3, '0')}`;
     }
 
     const formattedItems = items.map((item, idx) => {
@@ -162,6 +175,8 @@ export const createRequisition = async (req, res) => {
         itemCategory: isNonEmptyString(item.itemCategory, 120)
           ? item.itemCategory.trim()
           : 'Medical Supplies',
+        dateRequired: typeof item.dateRequired === 'string' ? item.dateRequired.trim() : '',
+        remark: typeof item.remark === 'string' ? item.remark.trim().slice(0, 250) : '',
         requestedQty: Number(item.requestedQty),
         approvedQty: 0,
         issuedQty: 0,
@@ -188,6 +203,10 @@ export const createRequisition = async (req, res) => {
       entityType: 'store_requisition',
       entityId: normalized.id,
       details: `Submitted ${normalized.requisitionNo} with ${items.length} requested item(s).`,
+    });
+    req.app.get('io')?.emit('store-requisition-updated', {
+      requisitionId: normalized.id,
+      status: normalized.status,
     });
 
     return res.status(201).json({
@@ -344,6 +363,10 @@ export const decideRequisition = async (req, res) => {
         updated.requisitionNo
       }.`,
     });
+    req.app.get('io')?.emit('store-requisition-updated', {
+      requisitionId: updated.id,
+      status: updated.status,
+    });
 
     return res.status(200).json({
       success: true,
@@ -481,6 +504,10 @@ export const issueRequisition = async (req, res) => {
       entityType: 'store_requisition',
       entityId: updated.id,
       details: `Recorded Model 22 ${cleanModel22} for ${updated.requisitionNo}.`,
+    });
+    req.app.get('io')?.emit('store-requisition-updated', {
+      requisitionId: updated.id,
+      status: updated.status,
     });
 
     return res.status(200).json({
@@ -793,6 +820,11 @@ export const receiveRequisition = async (req, res) => {
       entityId: savedRequisition.id,
       details: `Confirmed receipt for ${savedRequisition.requisitionNo}; dispensary inventory updated.`,
     });
+    req.app.get('io')?.emit('store-requisition-updated', {
+      requisitionId: savedRequisition.id,
+      status: savedRequisition.status,
+    });
+    req.app.get('io')?.emit('clinic:inventory-updated');
 
     return res.status(200).json({
       success: true,
